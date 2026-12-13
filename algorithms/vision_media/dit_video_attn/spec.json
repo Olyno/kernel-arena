@@ -1,0 +1,125 @@
+{
+  "id": "dit_video_attn",
+  "category": "vision_media",
+  "title": "ZenAttention Mixed 4/8-bit Video DiT Attention",
+  "priority": "sm121_priority",
+  "summary": "Mixed 4/8-bit streaming tiled video DiT attention with online softmax and per-tile precision gating.",
+  "engine_sources": [
+    "engine/cuda/nie_vision.cu",
+    "engine/backend/metal_kernels.metal"
+  ],
+  "shapes": {
+    "target": {
+      "seq_len": 2048,
+      "heads": 16,
+      "D": 128,
+      "tile_tokens": 32
+    },
+    "verify": {
+      "seq_len": 64,
+      "heads": 4,
+      "D": 32,
+      "tile_tokens": 16
+    }
+  },
+  "seed": 4221,
+  "bytes_moved_target": 41952256,
+  "tolerances": {
+    "max_abs_err": 0.0005,
+    "rel_l2": 0.0005
+  },
+  "metric_unit": "TFLOP/s",
+  "target_backends": [
+    "cuda_sm121",
+    "metal",
+    "rocm",
+    "cpu"
+  ],
+  "c_abi": {
+    "symbol": "dit_video_attn_run",
+    "args": [
+      {
+        "name": "seq_len",
+        "type": "int"
+      },
+      {
+        "name": "heads",
+        "type": "int"
+      },
+      {
+        "name": "D",
+        "type": "int"
+      },
+      {
+        "name": "tile_tokens",
+        "type": "int"
+      },
+      {
+        "name": "q",
+        "type": "float*",
+        "len_expr": "seq_len*heads*D",
+        "init": {
+          "kind": "uniform",
+          "low": -0.5,
+          "high": 0.5
+        }
+      },
+      {
+        "name": "k_q",
+        "type": "int8*",
+        "len_expr": "seq_len*heads*D",
+        "init": {
+          "kind": "randint",
+          "low": -120,
+          "high": 120
+        }
+      },
+      {
+        "name": "v_q",
+        "type": "int8*",
+        "len_expr": "seq_len*heads*D",
+        "init": {
+          "kind": "randint",
+          "low": -120,
+          "high": 120
+        }
+      },
+      {
+        "name": "k_scale",
+        "type": "float*",
+        "len_expr": "(seq_len/tile_tokens)*heads",
+        "init": {
+          "kind": "uniform",
+          "low": 0.005,
+          "high": 0.02
+        }
+      },
+      {
+        "name": "v_scale",
+        "type": "float*",
+        "len_expr": "(seq_len/tile_tokens)*heads",
+        "init": {
+          "kind": "uniform",
+          "low": 0.005,
+          "high": 0.02
+        }
+      },
+      {
+        "name": "tile_prec",
+        "type": "uint8*",
+        "len_expr": "(seq_len/tile_tokens)*heads",
+        "init": {
+          "kind": "randint",
+          "low": 0,
+          "high": 1
+        }
+      },
+      {
+        "name": "out",
+        "type": "float*",
+        "role": "output",
+        "len_expr": "seq_len*heads*D"
+      }
+    ]
+  }
+}

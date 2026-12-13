@@ -76,6 +76,7 @@
     ]
   },
   "target_backends": [
+    "cuda_sm121",
     "cuda",
     "metal",
     "cpu"

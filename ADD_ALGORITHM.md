@@ -12,7 +12,7 @@ Kernel Arena is the **gatekeeper** for every kernel entering the engine across a
 3. **Head-to-Head Benchmark vs Current Best:**
    `scripts/bench.py` compiles both the current arena champion (`backends/<backend>/champion.<ext>`) and the challenger using native toolchains (`gcc -O3` for C99, `nvcc -O3 --use_fast_math -arch=sm_121a -Xptxas -v` for SM121 with 0-spill enforcement when `NIE_STRICT_PTX=1`, `hipcc` for ROCm), verifies numerical tolerances + zero NaN/Inf against `backends/cpu/champion.c`, and reports head-to-head speedup (`+X.X% faster`).
 4. **Engine Integration:**
-   Only challengers that pass tolerances and decisively beat the active arena champion are promoted into `champion.<ext>` and integrated into the engine.
+   Every challenger that passes tolerances with `0` PTX spills and reproduces any clean positive gain (`>= 1.001x` / `> +0.1%`, zero regressions or cons — zero-con free gains like `+0.7%` are promoted) is promoted into `champion.<ext>` and integrated into the engine.
 
 ---
 

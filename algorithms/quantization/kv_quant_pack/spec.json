@@ -69,6 +69,8 @@
   },
   "target_backends": [
     "cuda_sm121",
+    "rocm",
+    "metal",
     "cpu"
   ]
 }

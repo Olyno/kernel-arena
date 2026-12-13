@@ -42,6 +42,7 @@ EXPECTED_ALGORITHMS = [
     ("quantization/wht_hadamard", "sm121_priority"),
     ("spec/dflash2_dspine", "sm121_priority"),
     ("vision_media/vit_vision", "general"),
+    ("vision_media/dit_video_attn", "sm121_priority"),
 ]
 
 FORBIDDEN_INTERNAL_TOKENS = re.compile(
@@ -66,7 +67,7 @@ class TestArenaPolicyAndSync(unittest.TestCase):
     def test_sync_check_passes_for_all_20_engine_algorithms(self) -> None:
         report = bench.run_sync_check(ARENA_ROOT, REPO_ROOT)
         self.assertTrue(report["ok"], f"sync-check errors: {report['errors']}")
-        self.assertEqual(report["algorithm_count"], 20)
+        self.assertEqual(report["algorithm_count"], len(EXPECTED_ALGORITHMS))
 
     def test_zero_python_files_in_algorithms_or_submissions(self) -> None:
         py_in_algos = list((ARENA_ROOT / "algorithms").rglob("*.py"))
@@ -77,7 +78,7 @@ class TestArenaPolicyAndSync(unittest.TestCase):
     def test_discovery_matches_expected_20_algorithms_and_engine_sources(self) -> None:
         discovered = bench.discover_algorithms(ARENA_ROOT)
         algo_map = {entry["algo"]: entry for entry in discovered}
-        self.assertEqual(len(algo_map), 20)
+        self.assertEqual(len(algo_map), len(EXPECTED_ALGORITHMS))
 
         for algo_path, expected_priority in EXPECTED_ALGORITHMS:
             with self.subTest(algo=algo_path):
@@ -368,7 +369,7 @@ class TestCiBot(unittest.TestCase):
 class TestCudaRunnerAndSpillPolicy(unittest.TestCase):
     def test_cuda_runner_generation_and_bench_params_for_all_20_algos(self) -> None:
         discovered = bench.discover_algorithms(ARENA_ROOT)
-        self.assertEqual(len(discovered), 20)
+        self.assertEqual(len(discovered), len(EXPECTED_ALGORITHMS))
 
         stub_hdr = (
             "#pragma once\n#include <stddef.h>\n"
@@ -529,7 +530,7 @@ class TestCudaRunnerAndSpillPolicy(unittest.TestCase):
                 self.assertIn("Champion check failed", res_champ_spill["reason"])
                 self.assertIn("NIE_STRICT_PTX=1", res_champ_spill["reason"])
 
-        # Verify real GPU timing & throughput & NEW_CHAMPION (>= 1.02x) logic
+        # Verify real GPU timing & throughput & NEW_CHAMPION (>= 1.001x zero-con free-gain) logic
         spec = json.loads((ARENA_ROOT / "algorithms" / "quantization" / "wht_hadamard" / "spec.json").read_text())
         oracle_inputs = bench.generate_inputs_from_spec(spec)
         with tempfile.TemporaryDirectory() as td:
@@ -555,18 +556,20 @@ class TestCudaRunnerAndSpillPolicy(unittest.TestCase):
                 "reason": "ok",
             }
 
-        def fake_execute_runner(
-            so_path: Path, spec_arg: dict, verify_inputs: dict, bench_shape: dict, warmup: int, iters: int, verify_shape: dict | None = None
-        ) -> dict:
-            is_champ = so_path.name.startswith("champ")
-            return {
-                "device_available": True,
-                "ok": True,
-                "out": exact_out,
-                "verify_gpu_us": 10.0,
-                "bench_gpu_us": 20.0 if is_champ else 10.0,
-                "bench_shape_used": bench_shape,
-            }
+        def make_exec(champ_us: float, cand_us: float):
+            def _exec(
+                so_path: Path, spec_arg: dict, verify_inputs: dict, bench_shape: dict, warmup: int, iters: int, verify_shape: dict | None = None
+            ) -> dict:
+                is_champ = so_path.name.startswith("champ")
+                return {
+                    "device_available": True,
+                    "ok": True,
+                    "out": exact_out,
+                    "verify_gpu_us": 10.0,
+                    "bench_gpu_us": champ_us if is_champ else cand_us,
+                    "bench_shape_used": bench_shape,
+                }
+            return _exec
 
         with tempfile.TemporaryDirectory() as td:
             wht_sub = Path(td) / "cand.cu"
@@ -576,7 +579,7 @@ class TestCudaRunnerAndSpillPolicy(unittest.TestCase):
             )
             with mock.patch("bench.shutil.which", side_effect=fake_which_nvcc), mock.patch(
                 "bench.compile_cuda_shared_runner", side_effect=fake_compile_runner
-            ), mock.patch("bench.execute_cuda_runner", side_effect=fake_execute_runner):
+            ), mock.patch("bench.execute_cuda_runner", side_effect=make_exec(20.0, 10.0)):
                 res_win = bench.run_benchmark(
                     algo_id="quantization/wht_hadamard",
                     submission_path=wht_sub,
@@ -594,6 +597,38 @@ class TestCudaRunnerAndSpillPolicy(unittest.TestCase):
                 self.assertEqual(res_win["speedup_vs_champion_x"], 2.0)
                 expected_gbps = round((spec["bytes_moved_target"] / (10.0 * 1e-6)) / 1e9, 1)
                 self.assertEqual(res_win["throughput"], f"{expected_gbps} GB/s")
+
+            # Verify zero-con +0.7% gain (4.608 -> 4.576 us) promotes as NEW_CHAMPION (>= 1.001x)
+            with mock.patch("bench.shutil.which", side_effect=fake_which_nvcc), mock.patch(
+                "bench.compile_cuda_shared_runner", side_effect=fake_compile_runner
+            ), mock.patch("bench.execute_cuda_runner", side_effect=make_exec(4.608, 4.576)):
+                res_free_gain = bench.run_benchmark(
+                    algo_id="quantization/wht_hadamard",
+                    submission_path=wht_sub,
+                    backend="cuda_sm121",
+                    arena_root=ARENA_ROOT,
+                    warmup=1,
+                    iters=3,
+                )
+                self.assertTrue(res_free_gain["passed"])
+                self.assertTrue(res_free_gain["beats_champion"])
+                self.assertEqual(res_free_gain["verdict"], "NEW_CHAMPION")
+
+            # Verify within-noise +0.05% (10.005 -> 10.000 us) stays VERIFIED
+            with mock.patch("bench.shutil.which", side_effect=fake_which_nvcc), mock.patch(
+                "bench.compile_cuda_shared_runner", side_effect=fake_compile_runner
+            ), mock.patch("bench.execute_cuda_runner", side_effect=make_exec(10.005, 10.000)):
+                res_noise = bench.run_benchmark(
+                    algo_id="quantization/wht_hadamard",
+                    submission_path=wht_sub,
+                    backend="cuda_sm121",
+                    arena_root=ARENA_ROOT,
+                    warmup=1,
+                    iters=3,
+                )
+                self.assertTrue(res_noise["passed"])
+                self.assertFalse(res_noise["beats_champion"])
+                self.assertEqual(res_noise["verdict"], "VERIFIED")
 
     def test_paired_fa2_challenger_avoids_register_spill_bounds(self) -> None:
         challenger_path = (

@@ -79,6 +79,9 @@ DEFAULT_HARDWARE = {
     "cpu": "Zen5",
 }
 
+# Accept any reproducible, zero-spill, zero-con GPU speedup (e.g. +0.7% free gain -> 1.007x >= 1.001x)
+MIN_GPU_CHAMPION_SPEEDUP = 1.001
+
 CTYPE_MAP: dict[str, Any] = {
     "int": ctypes.c_int,
     "float": ctypes.c_float,
@@ -1118,6 +1121,7 @@ def run_benchmark(
     warmup: int = 3,
     iters: int = 11,
     challenge_id: str | None = None,
+    min_speedup: float = MIN_GPU_CHAMPION_SPEEDUP,
 ) -> dict[str, Any]:
     target_algo = algo_id or challenge_id
     if not target_algo:
@@ -1314,7 +1318,9 @@ def run_benchmark(
                 if (champion_path.exists() and not is_self)
                 else 1.0
             )
-            beats_champion = bool(passed and champion_path.exists() and (not is_self) and (speedup_vs_champ >= 1.02))
+            beats_champion = bool(
+                passed and champion_path.exists() and (not is_self) and (speedup_vs_champ >= min_speedup)
+            )
             verdict = (
                 "REJECTED"
                 if not passed
@@ -1494,6 +1500,12 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--hardware", default=None, help="Hardware label (e.g. SM121, MI300X, M4 Max, Zen5)")
     parser.add_argument("--warmup", type=int, default=3)
     parser.add_argument("--iters", type=int, default=11)
+    parser.add_argument(
+        "--min-speedup",
+        type=float,
+        default=MIN_GPU_CHAMPION_SPEEDUP,
+        help=f"Minimum head-to-head GPU speedup factor to promote NEW_CHAMPION (default: {MIN_GPU_CHAMPION_SPEEDUP})",
+    )
     parser.add_argument("--output", type=Path, default=None, help="Optional JSON output file path")
     parser.add_argument("--strict", action="store_true", help="Exit non-zero if verification fails")
     parser.add_argument(
@@ -1531,6 +1543,7 @@ def main(argv: list[str] | None = None) -> int:
         hardware=args.hardware,
         warmup=args.warmup,
         iters=args.iters,
+        min_speedup=args.min_speedup,
     )
 
     payload = json.dumps(result, indent=2)
