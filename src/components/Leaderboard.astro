@@ -1,0 +1,133 @@
+---
+interface Submission {
+  id: string;
+  algo?: string;
+  challenge: string;
+  category?: string;
+  priority?: string;
+  backend: string;
+  hardware: string;
+  contributor: string;
+  pr_number: number;
+  pr_url: string;
+  latency_us: number;
+  throughput: string;
+  speedup_x: number;
+  gain_label: string;
+  max_abs_err: number;
+  rel_l2: number;
+  is_champion: boolean;
+  badges: string[];
+  date: string;
+  notes: string;
+}
+
+interface Props {
+  submissions: Submission[];
+}
+
+const { submissions } = Astro.props;
+const sorted = [...submissions].sort((a, b) => b.speedup_x - a.speedup_x);
+
+const BACKEND_DISPLAY: Record<string, string> = {
+  cuda_sm121: "SM121 (DGX Spark)",
+  cuda: "CUDA",
+  rocm: "ROCm",
+  metal: "Metal",
+  sycl: "SYCL",
+  cpu: "CPU",
+};
+---
+
+<section id="leaderboard" class="section-band">
+  <div class="container">
+    <div class="section-header-asym">
+      <div>
+        <span class="section-kicker bg-yellow">HALL OF KERNELS</span>
+      </div>
+      <div>
+        <h2 class="section-title">Verified Contributor Leaderboard</h2>
+        <p class="section-subtitle">
+          Ranked by verified positive speedup over algorithm baselines. Filter by hardware backend, category, or <span class="tnum">SM121 DGX Spark Priority</span> above.
+        </p>
+      </div>
+    </div>
+
+    <div class="leaderboard-wrap">
+      <table class="arena-table" id="leaderboard-table">
+        <thead>
+          <tr>
+            <th>Rank</th>
+            <th>Contributor</th>
+            <th>Algorithm / Tier</th>
+            <th>Backend / Arch</th>
+            <th>Latency</th>
+            <th>Bandwidth</th>
+            <th>Speedup Gain</th>
+            <th>Badges</th>
+            <th>PR</th>
+          </tr>
+        </thead>
+        <tbody>
+          {sorted.map((row, idx) => {
+            const bKey = row.backend.toLowerCase();
+            const catKey = (row.category || "general").toLowerCase();
+            const prioKey = (row.priority || "general").toLowerCase();
+            return (
+              <tr
+                data-backend={bKey}
+                data-category={catKey}
+                data-priority={prioKey}
+                data-challenge={row.challenge}
+              >
+                <td class="tnum" style="font-weight: 900;">#{idx + 1}</td>
+                <td>
+                  <strong class="tnum">{row.contributor}</strong>
+                  <div style="font-size: 0.78rem; opacity: 0.8; max-width: 30ch;">{row.notes}</div>
+                </td>
+                <td>
+                  <div class="tnum" style="font-weight: 800;">{row.algo ?? row.challenge}</div>
+                  <div style="margin-top: 0.25rem; display: flex; gap: 0.3rem; flex-wrap: wrap;">
+                    <span class="badge-pill">{catKey.toUpperCase()}</span>
+                    {prioKey === "sm121_priority" && (
+                      <span class="sm121-priority-pill">
+                        <span class="pill-hot">SM121</span>
+                        <span class="pill-tag">PRIORITY</span>
+                      </span>
+                    )}
+                  </div>
+                </td>
+                <td>
+                  <span class="badge-pill">{BACKEND_DISPLAY[bKey] ?? row.backend}</span>
+                  <span class="tnum" style="font-weight: 800; font-size: 0.82rem;">{row.hardware}</span>
+                </td>
+                <td class="tnum" style="font-weight: 800;">{row.latency_us.toFixed(1)} us</td>
+                <td class="tnum">{row.throughput}</td>
+                <td>
+                  <span class="gain-chip">{row.gain_label}</span>
+                  <div class="tnum" style="font-size: 0.74rem; margin-top: 0.2rem; font-weight: 800;">
+                    {row.speedup_x.toFixed(2)}x
+                  </div>
+                </td>
+                <td>
+                  {row.badges.map((badge) => (
+                    <span class={`badge-pill ${badge}`}>{badge}</span>
+                  ))}
+                </td>
+                <td>
+                  <a class="pr-link" href={row.pr_url} target="_blank" rel="noopener noreferrer">
+                    PR #{row.pr_number}
+                  </a>
+                  <div class="tnum" style="font-size: 0.72rem; opacity: 0.75;">{row.date}</div>
+                </td>
+              </tr>
+            );
+          })}
+        </tbody>
+      </table>
+    </div>
+    <div id="leaderboard-empty-msg" class="empty-filter-banner" style="display: none;">
+      No verified submissions match this Backend + Category + SM121 Priority filter combination yet — claim the open target in <code>submissions/</code>!
+    </div>
+  </div>
+</section>

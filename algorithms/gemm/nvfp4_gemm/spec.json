@@ -1,0 +1,98 @@
+{
+  "id": "nvfp4_gemm",
+  "category": "gemm",
+  "title": "NVFP4 Tensor-Core GEMM",
+  "priority": "sm121_priority",
+  "summary": "Prefill/multi-token NVFP4 E2M1 matrix multiplication with group-16 scales and PTX mma.sync.aligned.m16n8k16 tensor-core tiling.",
+  "engine_sources": [
+    "engine/cuda/nie_nvfp4_gemm.cu",
+    "engine/cuda/nie_decode_fp4_gemm.cu",
+    "engine/cuda/nie_pws_dense_fp4.cu",
+    "engine/backend/hip_kernels.hip",
+    "engine/backend/metal_kernels.metal"
+  ],
+  "shapes": {
+    "target": {
+      "M": 64,
+      "N": 4096,
+      "K": 4096,
+      "group_size": 16
+    },
+    "verify": {
+      "M": 16,
+      "N": 64,
+      "K": 128,
+      "group_size": 16
+    }
+  },
+  "seed": 4202,
+  "bytes_moved_target": 1207959552,
+  "tolerances": {
+    "max_abs_err": 0.025,
+    "rel_l2": 0.005
+  },
+  "metric_unit": "TFLOP/s",
+  "c_abi": {
+    "symbol": "nvfp4_gemm_run",
+    "args": [
+      {
+        "name": "M",
+        "type": "int"
+      },
+      {
+        "name": "N",
+        "type": "int"
+      },
+      {
+        "name": "K",
+        "type": "int"
+      },
+      {
+        "name": "group_size",
+        "type": "int"
+      },
+      {
+        "name": "a",
+        "type": "float*",
+        "len_expr": "M*K",
+        "init": {
+          "kind": "uniform",
+          "low": -1.0,
+          "high": 1.0
+        }
+      },
+      {
+        "name": "b_packed",
+        "type": "uint8*",
+        "len_expr": "N*K/2",
+        "init": {
+          "kind": "randint",
+          "low": 0,
+          "high": 255
+        }
+      },
+      {
+        "name": "b_scales",
+        "type": "float*",
+        "len_expr": "N*K/group_size",
+        "init": {
+          "kind": "uniform",
+          "low": 0.05,
+          "high": 0.45
+        }
+      },
+      {
+        "name": "out",
+        "type": "float*",
+        "role": "output",
+        "len_expr": "M*N"
+      }
+    ]
+  },
+  "target_backends": [
+    "cuda_sm121",
+    "rocm",
+    "metal",
+    "cpu"
+  ]
+}

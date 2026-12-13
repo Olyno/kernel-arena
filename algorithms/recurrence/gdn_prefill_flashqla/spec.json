@@ -1,0 +1,119 @@
+{
+  "id": "gdn_prefill_flashqla",
+  "category": "recurrence",
+  "title": "Chunked WY FlashQLA GDN Prefill",
+  "priority": "sm121_priority",
+  "summary": "Multi-token FlashQLA Gated DeltaNet prefill over chunked WY recurrence state propagation.",
+  "engine_sources": [
+    "engine/cuda/nie_prefill_gdn_flashqla.cu",
+    "engine/cuda/nie_prefill_gdn_wy1.cu",
+    "engine/cuda/nie_prefill_gdn_wy2.cu",
+    "engine/cuda/nie_prefill_gdn_wy3.cu"
+  ],
+  "shapes": {
+    "target": {
+      "seq_len": 1024,
+      "H": 16,
+      "D": 128
+    },
+    "verify": {
+      "seq_len": 16,
+      "H": 4,
+      "D": 32
+    }
+  },
+  "seed": 4211,
+  "bytes_moved_target": 67108864,
+  "tolerances": {
+    "max_abs_err": 0.0005,
+    "rel_l2": 0.0005
+  },
+  "metric_unit": "GB/s",
+  "c_abi": {
+    "symbol": "gdn_prefill_flashqla_run",
+    "args": [
+      {
+        "name": "seq_len",
+        "type": "int"
+      },
+      {
+        "name": "H",
+        "type": "int"
+      },
+      {
+        "name": "D",
+        "type": "int"
+      },
+      {
+        "name": "state0",
+        "type": "float*",
+        "len_expr": "H*D*D",
+        "init": {
+          "kind": "uniform",
+          "low": -0.1,
+          "high": 0.1
+        }
+      },
+      {
+        "name": "q",
+        "type": "float*",
+        "len_expr": "seq_len*H*D",
+        "init": {
+          "kind": "uniform",
+          "low": -0.5,
+          "high": 0.5
+        }
+      },
+      {
+        "name": "k",
+        "type": "float*",
+        "len_expr": "seq_len*H*D",
+        "init": {
+          "kind": "uniform",
+          "low": -0.3,
+          "high": 0.3
+        }
+      },
+      {
+        "name": "v",
+        "type": "float*",
+        "len_expr": "seq_len*H*D",
+        "init": {
+          "kind": "uniform",
+          "low": -0.5,
+          "high": 0.5
+        }
+      },
+      {
+        "name": "alpha",
+        "type": "float*",
+        "len_expr": "seq_len*H",
+        "init": {
+          "kind": "uniform",
+          "low": 0.75,
+          "high": 0.98
+        }
+      },
+      {
+        "name": "beta",
+        "type": "float*",
+        "len_expr": "seq_len*H",
+        "init": {
+          "kind": "uniform",
+          "low": 0.05,
+          "high": 0.35
+        }
+      },
+      {
+        "name": "out",
+        "type": "float*",
+        "role": "output",
+        "len_expr": "seq_len*H*D"
+      }
+    ]
+  },
+  "target_backends": [
+    "cuda_sm121",
+    "cpu"
+  ]
+}

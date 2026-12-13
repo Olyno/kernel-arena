@@ -1,0 +1,1166 @@
+[
+  {
+    "id": "nvfp4_gemv",
+    "algo": "gemm/nvfp4_gemv",
+    "issue": "CH-01",
+    "title": "NVFP4 Group-Quantized GEMV",
+    "subtitle": "Decode-bound NVFP4 (E2M1) matrix-vector product with group-16 micro-scaling and dp4a/uint4 vectorized nibble decode.",
+    "category": "gemm",
+    "category_label": "GEMM",
+    "priority": "sm121_priority",
+    "metric_unit": "GB/s",
+    "geometry": {
+      "M": 1,
+      "K": 4096,
+      "N": 14336,
+      "group_size": 16
+    },
+    "tolerances": {
+      "max_abs_err": 0.025,
+      "rel_l2": 0.005
+    },
+    "roofline_target": "92% DRAM Bandwidth",
+    "accent": "vermilion",
+    "engine_sources": [
+      "engine/cuda/nie_nvfp4_gemv.cu",
+      "engine/backend/hip_kernels.hip",
+      "engine/backend/metal_kernels.metal",
+      "engine/backend/cpu_backend.c"
+    ],
+    "champion_files": {
+      "cuda_sm121": "champion.cu",
+      "rocm": "champion.hip",
+      "metal": "champion.metal",
+      "cpu": "champion.c"
+    },
+    "baselines": {
+      "cuda_sm121": {
+        "hardware": "SM121",
+        "latency_us": 112.0,
+        "throughput": "240 GB/s",
+        "champion_file": "champion.cu"
+      },
+      "rocm": {
+        "hardware": "MI300X",
+        "latency_us": 65.0,
+        "throughput": "420 GB/s",
+        "champion_file": "champion.hip"
+      },
+      "metal": {
+        "hardware": "M4 Max",
+        "latency_us": 107.5,
+        "throughput": "250 GB/s",
+        "champion_file": "champion.metal"
+      },
+      "cpu": {
+        "hardware": "Zen5",
+        "latency_us": 694.4,
+        "throughput": "38 GB/s",
+        "champion_file": "champion.c"
+      }
+    }
+  },
+  {
+    "id": "nvfp4_gemm",
+    "algo": "gemm/nvfp4_gemm",
+    "issue": "CH-02",
+    "title": "NVFP4 Tensor-Core GEMM",
+    "subtitle": "Prefill/multi-token NVFP4 E2M1 matrix multiplication with group-16 scales and PTX mma.sync.aligned.m16n8k16 tensor-core tiling.",
+    "category": "gemm",
+    "category_label": "GEMM",
+    "priority": "sm121_priority",
+    "metric_unit": "TFLOP/s",
+    "geometry": {
+      "M": 64,
+      "N": 4096,
+      "K": 4096,
+      "group_size": 16
+    },
+    "tolerances": {
+      "max_abs_err": 0.025,
+      "rel_l2": 0.005
+    },
+    "roofline_target": "Blackwell FP4 MMA",
+    "accent": "cyan",
+    "engine_sources": [
+      "engine/cuda/nie_nvfp4_gemm.cu",
+      "engine/cuda/nie_decode_fp4_gemm.cu",
+      "engine/cuda/nie_pws_dense_fp4.cu",
+      "engine/backend/hip_kernels.hip",
+      "engine/backend/metal_kernels.metal"
+    ],
+    "champion_files": {
+      "cuda_sm121": "champion.cu",
+      "rocm": "champion.hip",
+      "metal": "champion.metal",
+      "cpu": "champion.c"
+    },
+    "baselines": {
+      "cuda_sm121": {
+        "hardware": "SM121",
+        "latency_us": 124.0,
+        "throughput": "240 GB/s",
+        "champion_file": "champion.cu"
+      },
+      "rocm": {
+        "hardware": "MI300X",
+        "latency_us": 71.9,
+        "throughput": "420 GB/s",
+        "champion_file": "champion.hip"
+      },
+      "metal": {
+        "hardware": "M4 Max",
+        "latency_us": 119.0,
+        "throughput": "250 GB/s",
+        "champion_file": "champion.metal"
+      },
+      "cpu": {
+        "hardware": "Zen5",
+        "latency_us": 768.8,
+        "throughput": "38 GB/s",
+        "champion_file": "champion.c"
+      }
+    }
+  },
+  {
+    "id": "fp8_gemv_gemm",
+    "algo": "gemm/fp8_gemv_gemm",
+    "issue": "CH-03",
+    "title": "FP8 E4M3 / MXFP8 GEMV & GEMM",
+    "subtitle": "FP8 E4M3FN matrix-vector & tiled matrix multiplication with block-scaled micro-exponents and SMEM scale staging.",
+    "category": "gemm",
+    "category_label": "GEMM",
+    "priority": "sm121_priority",
+    "metric_unit": "GB/s",
+    "geometry": {
+      "M": 16,
+      "N": 4096,
+      "K": 4096,
+      "block_size": 128
+    },
+    "tolerances": {
+      "max_abs_err": 0.025,
+      "rel_l2": 0.005
+    },
+    "roofline_target": "90% DRAM + E4M3",
+    "accent": "yellow",
+    "engine_sources": [
+      "engine/cuda/nie_fp8_gemv.cu",
+      "engine/cuda/nie_fp8_gemm.cu",
+      "engine/cuda/nie_mxfp8.cu",
+      "engine/cuda/nie_mxfp8_tc.cu",
+      "engine/backend/hip_kernels.hip",
+      "engine/backend/metal_kernels.metal",
+      "engine/backend/sycl_xmx_kernels.hpp"
+    ],
+    "champion_files": {
+      "cuda_sm121": "champion.cu",
+      "rocm": "champion.hip",
+      "metal": "champion.metal",
+      "sycl": "champion.hpp",
+      "cpu": "champion.c"
+    },
+    "baselines": {
+      "cuda_sm121": {
+        "hardware": "SM121",
+        "latency_us": 136.0,
+        "throughput": "240 GB/s",
+        "champion_file": "champion.cu"
+      },
+      "rocm": {
+        "hardware": "MI300X",
+        "latency_us": 78.9,
+        "throughput": "420 GB/s",
+        "champion_file": "champion.hip"
+      },
+      "metal": {
+        "hardware": "M4 Max",
+        "latency_us": 130.6,
+        "throughput": "250 GB/s",
+        "champion_file": "champion.metal"
+      },
+      "sycl": {
+        "hardware": "PVC Max 1550",
+        "latency_us": 114.2,
+        "throughput": "290 GB/s",
+        "champion_file": "champion.hpp"
+      },
+      "cpu": {
+        "hardware": "Zen5",
+        "latency_us": 843.2,
+        "throughput": "38 GB/s",
+        "champion_file": "champion.c"
+      }
+    }
+  },
+  {
+    "id": "bf16_gemv_gemm",
+    "algo": "gemm/bf16_gemv_gemm",
+    "issue": "CH-04",
+    "title": "BF16 Batched GEMV & Prefill GEMM",
+    "subtitle": "Multi-input batched BF16 GEMV & tiled prefill GEMM reusing weight rows across K tokens in registers.",
+    "category": "gemm",
+    "category_label": "GEMM",
+    "priority": "sm121_priority",
+    "metric_unit": "GB/s",
+    "geometry": {
+      "M": 4,
+      "N": 4096,
+      "K": 4096
+    },
+    "tolerances": {
+      "max_abs_err": 0.05,
+      "rel_l2": 0.005
+    },
+    "roofline_target": "Batch-Reuse Bus Peak",
+    "accent": "vermilion",
+    "engine_sources": [
+      "engine/cuda/nie_gemv_bf16.cu",
+      "engine/cuda/nie_prefill_gemm_bf16.cu",
+      "engine/cuda/nie_prefill_gemm_w4a16.cu",
+      "engine/backend/hip_kernels.hip",
+      "engine/backend/sycl_xmx_kernels.hpp"
+    ],
+    "champion_files": {
+      "cuda_sm121": "champion.cu",
+      "rocm": "champion.hip",
+      "sycl": "champion.hpp",
+      "cpu": "champion.c"
+    },
+    "baselines": {
+      "cuda_sm121": {
+        "hardware": "SM121",
+        "latency_us": 148.0,
+        "throughput": "240 GB/s",
+        "champion_file": "champion.cu"
+      },
+      "rocm": {
+        "hardware": "MI300X",
+        "latency_us": 85.8,
+        "throughput": "420 GB/s",
+        "champion_file": "champion.hip"
+      },
+      "sycl": {
+        "hardware": "PVC Max 1550",
+        "latency_us": 124.3,
+        "throughput": "290 GB/s",
+        "champion_file": "champion.hpp"
+      },
+      "cpu": {
+        "hardware": "Zen5",
+        "latency_us": 917.6,
+        "throughput": "38 GB/s",
+        "champion_file": "champion.c"
+      }
+    }
+  },
+  {
+    "id": "grouped_moe_fp4",
+    "algo": "moe/grouped_moe_fp4",
+    "issue": "CH-05",
+    "title": "Grouped MoE FP4 SwiGLU FFN",
+    "subtitle": "Fused NVFP4 grouped Mixture-of-Experts Gate+Up SwiGLU and weighted Down projection across top-K active experts.",
+    "category": "moe",
+    "category_label": "MoE",
+    "priority": "sm121_priority",
+    "metric_unit": "GB/s",
+    "geometry": {
+      "tokens": 8,
+      "hidden": 2048,
+      "inter": 1024,
+      "n_experts": 64,
+      "top_k": 4,
+      "group_size": 16
+    },
+    "tolerances": {
+      "max_abs_err": 0.03,
+      "rel_l2": 0.005
+    },
+    "roofline_target": "Fused MonoMoE SMEM",
+    "accent": "cyan",
+    "engine_sources": [
+      "engine/cuda/nie_cuda_mma.cu",
+      "engine/cuda/nie_pws_moe_fp4.cu",
+      "engine/cuda/nie_pws_moe_fp4_m16.cu",
+      "engine/cuda/nie_monomoe.cu",
+      "engine/cuda/nie_cuda_group.cu",
+      "engine/cuda/nie_cuda_group_kernels.cu",
+      "engine/backend/hip_kernels.hip",
+      "engine/backend/metal_kernels.metal"
+    ],
+    "champion_files": {
+      "cuda_sm121": "champion.cu",
+      "rocm": "champion.hip",
+      "metal": "champion.metal",
+      "cpu": "champion.c"
+    },
+    "baselines": {
+      "cuda_sm121": {
+        "hardware": "SM121",
+        "latency_us": 100.0,
+        "throughput": "240 GB/s",
+        "champion_file": "champion.cu"
+      },
+      "rocm": {
+        "hardware": "MI300X",
+        "latency_us": 58.0,
+        "throughput": "420 GB/s",
+        "champion_file": "champion.hip"
+      },
+      "metal": {
+        "hardware": "M4 Max",
+        "latency_us": 96.0,
+        "throughput": "250 GB/s",
+        "champion_file": "champion.metal"
+      },
+      "cpu": {
+        "hardware": "Zen5",
+        "latency_us": 620.0,
+        "throughput": "38 GB/s",
+        "champion_file": "champion.c"
+      }
+    }
+  },
+  {
+    "id": "topk_router",
+    "algo": "moe/topk_router",
+    "issue": "CH-06",
+    "title": "Fused Softmax + Top-K Expert Router",
+    "subtitle": "Register-resident single-warp softmax + Top-K expert selection and weight renormalization with zero SMEM spills.",
+    "category": "moe",
+    "category_label": "MoE",
+    "priority": "general",
+    "metric_unit": "us",
+    "geometry": {
+      "num_tokens": 128,
+      "num_experts": 128,
+      "top_k": 8
+    },
+    "tolerances": {
+      "max_abs_err": 0.0001,
+      "rel_l2": 0.0001
+    },
+    "roofline_target": "Zero-Spill Warp Select",
+    "accent": "yellow",
+    "engine_sources": [
+      "engine/cuda/nie_act_router.cu",
+      "engine/backend/hip_kernels.hip",
+      "engine/backend/metal_kernels.metal",
+      "engine/backend/cpu_backend.c"
+    ],
+    "champion_files": {
+      "cuda_sm121": "champion.cu",
+      "rocm": "champion.hip",
+      "metal": "champion.metal",
+      "cpu": "champion.c"
+    },
+    "baselines": {
+      "cuda_sm121": {
+        "hardware": "SM121",
+        "latency_us": 112.0,
+        "throughput": "240 GB/s",
+        "champion_file": "champion.cu"
+      },
+      "rocm": {
+        "hardware": "MI300X",
+        "latency_us": 65.0,
+        "throughput": "420 GB/s",
+        "champion_file": "champion.hip"
+      },
+      "metal": {
+        "hardware": "M4 Max",
+        "latency_us": 107.5,
+        "throughput": "250 GB/s",
+        "champion_file": "champion.metal"
+      },
+      "cpu": {
+        "hardware": "Zen5",
+        "latency_us": 694.4,
+        "throughput": "38 GB/s",
+        "champion_file": "champion.c"
+      }
+    }
+  },
+  {
+    "id": "qsa_decode",
+    "algo": "attention/qsa_decode",
+    "issue": "CH-07",
+    "title": "Quantized Sparse-KV Decode Attn",
+    "subtitle": "Split-KV GQA 8:1 decode attention over per-token quantized INT8 KV caches with online softmax.",
+    "category": "attention",
+    "category_label": "Attention",
+    "priority": "sm121_priority",
+    "metric_unit": "GB/s",
+    "geometry": {
+      "B": 1,
+      "Q_heads": 32,
+      "KV_heads": 4,
+      "D": 128,
+      "seq_len": 4096
+    },
+    "tolerances": {
+      "max_abs_err": 0.0005,
+      "rel_l2": 0.0005
+    },
+    "roofline_target": "88% KV Read Efficiency",
+    "accent": "vermilion",
+    "engine_sources": [
+      "engine/cuda/nie_qsa_decode.cu",
+      "engine/cuda/nie_qsa_lanes_dpos.cu",
+      "engine/cuda/nie_qsa_tc_helpers.cuh",
+      "engine/backend/hip_kernels.hip",
+      "engine/backend/metal_kernels.metal",
+      "engine/backend/cpu_backend.c"
+    ],
+    "champion_files": {
+      "cuda_sm121": "champion.cu",
+      "rocm": "champion.hip",
+      "metal": "champion.metal",
+      "cpu": "champion.c"
+    },
+    "baselines": {
+      "cuda_sm121": {
+        "hardware": "SM121",
+        "latency_us": 124.0,
+        "throughput": "240 GB/s",
+        "champion_file": "champion.cu"
+      },
+      "rocm": {
+        "hardware": "MI300X",
+        "latency_us": 71.9,
+        "throughput": "420 GB/s",
+        "champion_file": "champion.hip"
+      },
+      "metal": {
+        "hardware": "M4 Max",
+        "latency_us": 119.0,
+        "throughput": "250 GB/s",
+        "champion_file": "champion.metal"
+      },
+      "cpu": {
+        "hardware": "Zen5",
+        "latency_us": 768.8,
+        "throughput": "38 GB/s",
+        "champion_file": "champion.c"
+      }
+    }
+  },
+  {
+    "id": "qsa_prefill_fa2",
+    "algo": "attention/qsa_prefill_fa2",
+    "issue": "CH-08",
+    "title": "Causal GQA FlashAttention-2 Prefill",
+    "subtitle": "Causal grouped-query FlashAttention-2 prefill using online softmax and shared-memory KV tile reuse.",
+    "category": "attention",
+    "category_label": "Attention",
+    "priority": "sm121_priority",
+    "metric_unit": "TFLOP/s",
+    "geometry": {
+      "seq_len": 2048,
+      "Q_heads": 32,
+      "KV_heads": 4,
+      "D": 128
+    },
+    "tolerances": {
+      "max_abs_err": 0.0005,
+      "rel_l2": 0.0005
+    },
+    "roofline_target": "FlashAttention-2 Tile",
+    "accent": "cyan",
+    "engine_sources": [
+      "engine/cuda/nie_qsa_prefill_fa2.cu",
+      "engine/cuda/inkling2_fa2.cu",
+      "engine/backend/metal_kernels.metal"
+    ],
+    "champion_files": {
+      "cuda_sm121": "champion.cu",
+      "cuda": "champion.cu",
+      "metal": "champion.metal",
+      "cpu": "champion.c"
+    },
+    "baselines": {
+      "cuda_sm121": {
+        "hardware": "SM121",
+        "latency_us": 136.0,
+        "throughput": "240 GB/s",
+        "champion_file": "champion.cu"
+      },
+      "cuda": {
+        "hardware": "H100",
+        "latency_us": 43.5,
+        "throughput": "760 GB/s",
+        "champion_file": "champion.cu"
+      },
+      "metal": {
+        "hardware": "M4 Max",
+        "latency_us": 130.6,
+        "throughput": "250 GB/s",
+        "champion_file": "champion.metal"
+      },
+      "cpu": {
+        "hardware": "Zen5",
+        "latency_us": 843.2,
+        "throughput": "38 GB/s",
+        "champion_file": "champion.c"
+      }
+    }
+  },
+  {
+    "id": "qsa_verify_sparse",
+    "algo": "attention/qsa_verify_sparse",
+    "issue": "CH-09",
+    "title": "Sparse Block-Indexed QSA Verify Attn",
+    "subtitle": "Speculative multi-token sparse paged-KV verification attention over selected block indices.",
+    "category": "attention",
+    "category_label": "Attention",
+    "priority": "sm121_priority",
+    "metric_unit": "GB/s",
+    "geometry": {
+      "q_tokens": 8,
+      "Q_heads": 32,
+      "KV_heads": 4,
+      "D": 128,
+      "n_pages": 64,
+      "page_tokens": 64,
+      "n_sel_pages": 16
+    },
+    "tolerances": {
+      "max_abs_err": 0.0005,
+      "rel_l2": 0.0005
+    },
+    "roofline_target": "70%+ Block Sparsity",
+    "accent": "yellow",
+    "engine_sources": [
+      "engine/cuda/nie_qsa_verify_kernels.cu",
+      "engine/cuda/nie_qsa_sparse_attn.cu",
+      "engine/cuda/nie_qsa_sparse_verify.cu",
+      "engine/cuda/nie_qsa_indexer_kernels.cu",
+      "engine/cuda/nie_qsa_ark.cu",
+      "engine/cuda/nie_jet_qsparse.cu",
+      "engine/cuda/nie_qsa_mola_loom.cu",
+      "engine/backend/hip_kernels.hip",
+      "engine/backend/metal_kernels.metal"
+    ],
+    "champion_files": {
+      "cuda_sm121": "champion.cu",
+      "rocm": "champion.hip",
+      "metal": "champion.metal",
+      "cpu": "champion.c"
+    },
+    "baselines": {
+      "cuda_sm121": {
+        "hardware": "SM121",
+        "latency_us": 148.0,
+        "throughput": "240 GB/s",
+        "champion_file": "champion.cu"
+      },
+      "rocm": {
+        "hardware": "MI300X",
+        "latency_us": 85.8,
+        "throughput": "420 GB/s",
+        "champion_file": "champion.hip"
+      },
+      "metal": {
+        "hardware": "M4 Max",
+        "latency_us": 142.1,
+        "throughput": "250 GB/s",
+        "champion_file": "champion.metal"
+      },
+      "cpu": {
+        "hardware": "Zen5",
+        "latency_us": 917.6,
+        "throughput": "38 GB/s",
+        "champion_file": "champion.c"
+      }
+    }
+  },
+  {
+    "id": "gdn_step",
+    "algo": "recurrence/gdn_step",
+    "issue": "CH-10",
+    "title": "Gated DeltaNet Recurrence Step",
+    "subtitle": "Register-tiled single-pass Gated DeltaNet recurrence S_t = alpha * S_{t-1} + beta * k_t (v_t - alpha * S_{t-1} k_t).",
+    "category": "recurrence",
+    "category_label": "Recurrence",
+    "priority": "sm121_priority",
+    "metric_unit": "GB/s",
+    "geometry": {
+      "B": 1,
+      "H": 16,
+      "D": 128
+    },
+    "tolerances": {
+      "max_abs_err": 0.0005,
+      "rel_l2": 0.0005
+    },
+    "roofline_target": "Register State Tile",
+    "accent": "vermilion",
+    "engine_sources": [
+      "engine/cuda/nie_gdn_step.cu",
+      "engine/cuda/nie_gdn_bf16.cu",
+      "engine/cuda/nie_gdn_bf16_kernels.cu",
+      "engine/cuda/nie_gdn_flashqla.cu",
+      "engine/cuda/nie_gdn_arena.cu",
+      "engine/backend/hip_kernels.hip",
+      "engine/backend/metal_kernels.metal"
+    ],
+    "champion_files": {
+      "cuda_sm121": "champion.cu",
+      "rocm": "champion.hip",
+      "metal": "champion.metal",
+      "cpu": "champion.c"
+    },
+    "baselines": {
+      "cuda_sm121": {
+        "hardware": "SM121",
+        "latency_us": 100.0,
+        "throughput": "240 GB/s",
+        "champion_file": "champion.cu"
+      },
+      "rocm": {
+        "hardware": "MI300X",
+        "latency_us": 58.0,
+        "throughput": "420 GB/s",
+        "champion_file": "champion.hip"
+      },
+      "metal": {
+        "hardware": "M4 Max",
+        "latency_us": 96.0,
+        "throughput": "250 GB/s",
+        "champion_file": "champion.metal"
+      },
+      "cpu": {
+        "hardware": "Zen5",
+        "latency_us": 620.0,
+        "throughput": "38 GB/s",
+        "champion_file": "champion.c"
+      }
+    }
+  },
+  {
+    "id": "gdn_prefill_flashqla",
+    "algo": "recurrence/gdn_prefill_flashqla",
+    "issue": "CH-11",
+    "title": "Chunked WY FlashQLA GDN Prefill",
+    "subtitle": "Multi-token FlashQLA Gated DeltaNet prefill over chunked WY recurrence state propagation.",
+    "category": "recurrence",
+    "category_label": "Recurrence",
+    "priority": "sm121_priority",
+    "metric_unit": "GB/s",
+    "geometry": {
+      "seq_len": 1024,
+      "H": 16,
+      "D": 128
+    },
+    "tolerances": {
+      "max_abs_err": 0.0005,
+      "rel_l2": 0.0005
+    },
+    "roofline_target": "Chunked WY Recurrence",
+    "accent": "cyan",
+    "engine_sources": [
+      "engine/cuda/nie_prefill_gdn_flashqla.cu",
+      "engine/cuda/nie_prefill_gdn_wy1.cu",
+      "engine/cuda/nie_prefill_gdn_wy2.cu",
+      "engine/cuda/nie_prefill_gdn_wy3.cu"
+    ],
+    "champion_files": {
+      "cuda_sm121": "champion.cu",
+      "cpu": "champion.c"
+    },
+    "baselines": {
+      "cuda_sm121": {
+        "hardware": "SM121",
+        "latency_us": 112.0,
+        "throughput": "240 GB/s",
+        "champion_file": "champion.cu"
+      },
+      "cpu": {
+        "hardware": "Zen5",
+        "latency_us": 694.4,
+        "throughput": "38 GB/s",
+        "champion_file": "champion.c"
+      }
+    }
+  },
+  {
+    "id": "short_conv",
+    "algo": "recurrence/short_conv",
+    "issue": "CH-12",
+    "title": "4-Tap Causal Depthwise Short Conv + SiLU",
+    "subtitle": "Causal 4-tap depthwise temporal convolution over rolling 3-row state and SiLU activation.",
+    "category": "recurrence",
+    "category_label": "Recurrence",
+    "priority": "general",
+    "metric_unit": "GB/s",
+    "geometry": {
+      "rows": 64,
+      "C": 4096
+    },
+    "tolerances": {
+      "max_abs_err": 0.0001,
+      "rel_l2": 0.0001
+    },
+    "roofline_target": "Vec8 Rolling State",
+    "accent": "yellow",
+    "engine_sources": [
+      "engine/cuda/inkling2_short_conv.cu",
+      "engine/cuda/inkling2_loop_conv.cu",
+      "engine/backend/metal_kernels.metal"
+    ],
+    "champion_files": {
+      "cuda": "champion.cu",
+      "metal": "champion.metal",
+      "cpu": "champion.c"
+    },
+    "baselines": {
+      "cuda": {
+        "hardware": "H100",
+        "latency_us": 39.7,
+        "throughput": "760 GB/s",
+        "champion_file": "champion.cu"
+      },
+      "metal": {
+        "hardware": "M4 Max",
+        "latency_us": 119.0,
+        "throughput": "250 GB/s",
+        "champion_file": "champion.metal"
+      },
+      "cpu": {
+        "hardware": "Zen5",
+        "latency_us": 768.8,
+        "throughput": "38 GB/s",
+        "champion_file": "champion.c"
+      }
+    }
+  },
+  {
+    "id": "rmsnorm_rope",
+    "algo": "norms/rmsnorm_rope",
+    "issue": "CH-13",
+    "title": "Fused RMSNorm + Partial RoPE",
+    "subtitle": "Single-pass RMS normalization, interleaved rotary embedding on D/2 slice, and head layout pass-through.",
+    "category": "norms",
+    "category_label": "Norms",
+    "priority": "sm121_priority",
+    "metric_unit": "us",
+    "geometry": {
+      "B": 4,
+      "H": 32,
+      "D": 128,
+      "rope_dim": 64,
+      "eps": 1e-06
+    },
+    "tolerances": {
+      "max_abs_err": 0.0001,
+      "rel_l2": 0.0001
+    },
+    "roofline_target": "1-Kernel Launch",
+    "accent": "vermilion",
+    "engine_sources": [
+      "engine/cuda/nie_act_norms.cu",
+      "engine/backend/hip_kernels.hip",
+      "engine/backend/metal_kernels.metal",
+      "engine/backend/sycl_xmx_kernels.hpp",
+      "engine/backend/cpu_backend.c"
+    ],
+    "champion_files": {
+      "cuda_sm121": "champion.cu",
+      "rocm": "champion.hip",
+      "metal": "champion.metal",
+      "sycl": "champion.hpp",
+      "cpu": "champion.c"
+    },
+    "baselines": {
+      "cuda_sm121": {
+        "hardware": "SM121",
+        "latency_us": 136.0,
+        "throughput": "240 GB/s",
+        "champion_file": "champion.cu"
+      },
+      "rocm": {
+        "hardware": "MI300X",
+        "latency_us": 78.9,
+        "throughput": "420 GB/s",
+        "champion_file": "champion.hip"
+      },
+      "metal": {
+        "hardware": "M4 Max",
+        "latency_us": 130.6,
+        "throughput": "250 GB/s",
+        "champion_file": "champion.metal"
+      },
+      "sycl": {
+        "hardware": "PVC Max 1550",
+        "latency_us": 114.2,
+        "throughput": "290 GB/s",
+        "champion_file": "champion.hpp"
+      },
+      "cpu": {
+        "hardware": "Zen5",
+        "latency_us": 843.2,
+        "throughput": "38 GB/s",
+        "champion_file": "champion.c"
+      }
+    }
+  },
+  {
+    "id": "hyper_mixer",
+    "algo": "norms/hyper_mixer",
+    "issue": "CH-14",
+    "title": "Fused Hyper-Connection Norm + Down Mix",
+    "subtitle": "Single-pass GemmaRMSNorm (1 + w) per stream fused with hyper-connection down projection and scaled SiLU.",
+    "category": "norms",
+    "category_label": "Norms",
+    "priority": "sm121_priority",
+    "metric_unit": "GB/s",
+    "geometry": {
+      "rows": 32,
+      "hc": 4,
+      "hidden_size": 2048,
+      "low_rank": 32,
+      "eps": 1e-06
+    },
+    "tolerances": {
+      "max_abs_err": 0.0002,
+      "rel_l2": 0.0002
+    },
+    "roofline_target": "Fused Norm + Down Mix",
+    "accent": "cyan",
+    "engine_sources": [
+      "engine/cuda/nie_act_hc.cu",
+      "engine/cuda/nie_prefill_hyper.cu",
+      "engine/cuda/nie_act_arena.cu",
+      "engine/backend/hip_kernels.hip",
+      "engine/backend/metal_kernels.metal"
+    ],
+    "champion_files": {
+      "cuda_sm121": "champion.cu",
+      "rocm": "champion.hip",
+      "metal": "champion.metal",
+      "cpu": "champion.c"
+    },
+    "baselines": {
+      "cuda_sm121": {
+        "hardware": "SM121",
+        "latency_us": 148.0,
+        "throughput": "240 GB/s",
+        "champion_file": "champion.cu"
+      },
+      "rocm": {
+        "hardware": "MI300X",
+        "latency_us": 85.8,
+        "throughput": "420 GB/s",
+        "champion_file": "champion.hip"
+      },
+      "metal": {
+        "hardware": "M4 Max",
+        "latency_us": 142.1,
+        "throughput": "250 GB/s",
+        "champion_file": "champion.metal"
+      },
+      "cpu": {
+        "hardware": "Zen5",
+        "latency_us": 917.6,
+        "throughput": "38 GB/s",
+        "champion_file": "champion.c"
+      }
+    }
+  },
+  {
+    "id": "vhead_bitplane",
+    "algo": "sampling/vhead_bitplane",
+    "issue": "CH-15",
+    "title": "Bitplane-Exact Vocab Head Argmax",
+    "subtitle": "Two-stage bitplane-pruned vocabulary head projection & exact argmax avoiding full logit materialization.",
+    "category": "sampling",
+    "category_label": "Sampling",
+    "priority": "sm121_priority",
+    "metric_unit": "GB/s",
+    "geometry": {
+      "rows": 4,
+      "vocab": 151936,
+      "dim": 2048
+    },
+    "tolerances": {
+      "max_abs_err": 0.001,
+      "rel_l2": 0.0005
+    },
+    "roofline_target": "Exact Bitplane Prune",
+    "accent": "yellow",
+    "engine_sources": [
+      "engine/cuda/nie_vhead_bitplane_argmax.cu",
+      "engine/cuda/nie_vhead_bitplane_topk.cu"
+    ],
+    "champion_files": {
+      "cuda_sm121": "champion.cu",
+      "cpu": "champion.c"
+    },
+    "baselines": {
+      "cuda_sm121": {
+        "hardware": "SM121",
+        "latency_us": 100.0,
+        "throughput": "240 GB/s",
+        "champion_file": "champion.cu"
+      },
+      "cpu": {
+        "hardware": "Zen5",
+        "latency_us": 620.0,
+        "throughput": "38 GB/s",
+        "champion_file": "champion.c"
+      }
+    }
+  },
+  {
+    "id": "fused_sampler",
+    "algo": "sampling/fused_sampler",
+    "issue": "CH-16",
+    "title": "Fused Temperature + Top-K + Top-P Sampler",
+    "subtitle": "Single-pass fused temperature scaling, Top-K softmax renormalization, and top-1 token selection.",
+    "category": "sampling",
+    "category_label": "Sampling",
+    "priority": "general",
+    "metric_unit": "us",
+    "geometry": {
+      "rows": 8,
+      "vocab": 151936,
+      "top_k": 50,
+      "temp": 0.8
+    },
+    "tolerances": {
+      "max_abs_err": 0.0001,
+      "rel_l2": 0.0001
+    },
+    "roofline_target": "Single-Pass Top-K/P",
+    "accent": "vermilion",
+    "engine_sources": [
+      "engine/cuda/nie_sampler_fused.cu",
+      "engine/cuda/nie_sampler_kernels.cu",
+      "engine/backend/cpu_backend.c"
+    ],
+    "champion_files": {
+      "cuda": "champion.cu",
+      "cpu": "champion.c"
+    },
+    "baselines": {
+      "cuda": {
+        "hardware": "H100",
+        "latency_us": 35.8,
+        "throughput": "760 GB/s",
+        "champion_file": "champion.cu"
+      },
+      "cpu": {
+        "hardware": "Zen5",
+        "latency_us": 694.4,
+        "throughput": "38 GB/s",
+        "champion_file": "champion.c"
+      }
+    }
+  },
+  {
+    "id": "kv_quant_pack",
+    "algo": "quantization/kv_quant_pack",
+    "issue": "CH-17",
+    "title": "Per-Group Symmetric KV Quant & Pack",
+    "subtitle": "Per-64 symmetric INT8 KV-cache quantization and dequantization roundtrip matching QSA KV tier storage.",
+    "category": "quantization",
+    "category_label": "Quantization",
+    "priority": "sm121_priority",
+    "metric_unit": "GB/s",
+    "geometry": {
+      "rows": 64,
+      "n_kv_heads": 4,
+      "head_dim": 128,
+      "group_size": 64
+    },
+    "tolerances": {
+      "max_abs_err": 0.0001,
+      "rel_l2": 0.0001
+    },
+    "roofline_target": "Warp INT8 Group Pack",
+    "accent": "cyan",
+    "engine_sources": [
+      "engine/cuda/nie_qsa_kv_tier.cu",
+      "engine/cuda/nie_qsa_pages.cu",
+      "engine/cuda/nie_qsa_common.cuh"
+    ],
+    "champion_files": {
+      "cuda_sm121": "champion.cu",
+      "cpu": "champion.c"
+    },
+    "baselines": {
+      "cuda_sm121": {
+        "hardware": "SM121",
+        "latency_us": 124.0,
+        "throughput": "240 GB/s",
+        "champion_file": "champion.cu"
+      },
+      "cpu": {
+        "hardware": "Zen5",
+        "latency_us": 768.8,
+        "throughput": "38 GB/s",
+        "champion_file": "champion.c"
+      }
+    }
+  },
+  {
+    "id": "wht_hadamard",
+    "algo": "quantization/wht_hadamard",
+    "issue": "CH-18",
+    "title": "Fast Walsh-Hadamard Transform (Block-64)",
+    "subtitle": "Orthonormal 64-point Fast Walsh-Hadamard Transform (FWHT) for incoherent outlier rotation prior to FP4/KV quantization.",
+    "category": "quantization",
+    "category_label": "Quantization",
+    "priority": "sm121_priority",
+    "metric_unit": "GB/s",
+    "geometry": {
+      "num_vectors": 4096,
+      "block_size": 64
+    },
+    "tolerances": {
+      "max_abs_err": 0.0001,
+      "rel_l2": 0.0001
+    },
+    "roofline_target": "0-SMEM Shuffle FWHT",
+    "accent": "yellow",
+    "engine_sources": [
+      "engine/cuda/nie_qsa_common.cuh",
+      "engine/cuda/nie_qsa_tc_helpers.cuh"
+    ],
+    "champion_files": {
+      "cuda_sm121": "champion.cu",
+      "cpu": "champion.c"
+    },
+    "baselines": {
+      "cuda_sm121": {
+        "hardware": "SM121",
+        "latency_us": 136.0,
+        "throughput": "240 GB/s",
+        "champion_file": "champion.cu"
+      },
+      "cpu": {
+        "hardware": "Zen5",
+        "latency_us": 843.2,
+        "throughput": "38 GB/s",
+        "champion_file": "champion.c"
+      }
+    }
+  },
+  {
+    "id": "dflash2_dspine",
+    "algo": "spec/dflash2_dspine",
+    "issue": "CH-19",
+    "title": "Speculative Tree Verification & Early Probe",
+    "subtitle": "Speculative tree hidden-state RMS & parent cosine similarity probe for DFlash2 / DSpine early-divergence abort.",
+    "category": "spec",
+    "category_label": "Speculative",
+    "priority": "sm121_priority",
+    "metric_unit": "us",
+    "geometry": {
+      "rows": 32,
+      "dim": 2048
+    },
+    "tolerances": {
+      "max_abs_err": 0.0001,
+      "rel_l2": 0.0001
+    },
+    "roofline_target": "Early-Abort Tree Probe",
+    "accent": "vermilion",
+    "engine_sources": [
+      "engine/cuda/nie_dflash2.cu",
+      "engine/cuda/dspine_gpu.cu",
+      "engine/cuda/nie_mtp_draft.cu",
+      "engine/cuda/nie_mtp_kernels_head.cu",
+      "engine/cuda/nie_mtp_kernels_moe1.cu",
+      "engine/cuda/nie_mtp_kernels_qsa.cu",
+      "engine/cuda/nie_early_abort.cu",
+      "engine/cuda/nie_pingpong.cu",
+      "engine/backend/hip_kernels.hip",
+      "engine/backend/metal_kernels.metal"
+    ],
+    "champion_files": {
+      "cuda_sm121": "champion.cu",
+      "rocm": "champion.hip",
+      "metal": "champion.metal",
+      "cpu": "champion.c"
+    },
+    "baselines": {
+      "cuda_sm121": {
+        "hardware": "SM121",
+        "latency_us": 148.0,
+        "throughput": "240 GB/s",
+        "champion_file": "champion.cu"
+      },
+      "rocm": {
+        "hardware": "MI300X",
+        "latency_us": 85.8,
+        "throughput": "420 GB/s",
+        "champion_file": "champion.hip"
+      },
+      "metal": {
+        "hardware": "M4 Max",
+        "latency_us": 142.1,
+        "throughput": "250 GB/s",
+        "champion_file": "champion.metal"
+      },
+      "cpu": {
+        "hardware": "Zen5",
+        "latency_us": 917.6,
+        "throughput": "38 GB/s",
+        "champion_file": "champion.c"
+      }
+    }
+  },
+  {
+    "id": "vit_vision",
+    "algo": "vision_media/vit_vision",
+    "issue": "CH-20",
+    "title": "ViT Bilinear Pos-Embed + Fused Linear GELU",
+    "subtitle": "Vision encoder shared-memory tiled linear projection fused with bias add and exact erf GELU activation.",
+    "category": "vision_media",
+    "category_label": "Vision & Media",
+    "priority": "general",
+    "metric_unit": "TFLOP/s",
+    "geometry": {
+      "m": 64,
+      "n": 1024,
+      "k": 1024
+    },
+    "tolerances": {
+      "max_abs_err": 0.0001,
+      "rel_l2": 0.0001
+    },
+    "roofline_target": "SMEM Tiled GELU",
+    "accent": "cyan",
+    "engine_sources": [
+      "engine/cuda/nie_vision.cu",
+      "engine/cuda/inkling2_vision.cu",
+      "engine/backend/hip_kernels.hip"
+    ],
+    "champion_files": {
+      "cuda": "champion.cu",
+      "rocm": "champion.hip",
+      "cpu": "champion.c"
+    },
+    "baselines": {
+      "cuda": {
+        "hardware": "H100",
+        "latency_us": 32.0,
+        "throughput": "760 GB/s",
+        "champion_file": "champion.cu"
+      },
+      "rocm": {
+        "hardware": "MI300X",
+        "latency_us": 58.0,
+        "throughput": "420 GB/s",
+        "champion_file": "champion.hip"
+      },
+      "cpu": {
+        "hardware": "Zen5",
+        "latency_us": 620.0,
+        "throughput": "38 GB/s",
+        "champion_file": "champion.c"
+      }
+    }
+  }
+]

@@ -1,0 +1,89 @@
+{
+  "id": "vit_vision",
+  "category": "vision_media",
+  "title": "ViT Bilinear Pos-Embed + Fused Linear GELU",
+  "priority": "general",
+  "summary": "Vision encoder shared-memory tiled linear projection fused with bias add and exact erf GELU activation.",
+  "engine_sources": [
+    "engine/cuda/nie_vision.cu",
+    "engine/cuda/inkling2_vision.cu",
+    "engine/backend/hip_kernels.hip"
+  ],
+  "shapes": {
+    "target": {
+      "m": 64,
+      "n": 1024,
+      "k": 1024
+    },
+    "verify": {
+      "m": 8,
+      "n": 32,
+      "k": 64
+    }
+  },
+  "seed": 4220,
+  "bytes_moved_target": 4456448,
+  "tolerances": {
+    "max_abs_err": 0.0001,
+    "rel_l2": 0.0001
+  },
+  "metric_unit": "TFLOP/s",
+  "c_abi": {
+    "symbol": "vit_vision_run",
+    "args": [
+      {
+        "name": "m",
+        "type": "int"
+      },
+      {
+        "name": "n",
+        "type": "int"
+      },
+      {
+        "name": "k",
+        "type": "int"
+      },
+      {
+        "name": "a",
+        "type": "float*",
+        "len_expr": "m*k",
+        "init": {
+          "kind": "uniform",
+          "low": -0.5,
+          "high": 0.5
+        }
+      },
+      {
+        "name": "w",
+        "type": "float*",
+        "len_expr": "n*k",
+        "init": {
+          "kind": "uniform",
+          "low": -0.5,
+          "high": 0.5
+        }
+      },
+      {
+        "name": "bias",
+        "type": "float*",
+        "len_expr": "n",
+        "init": {
+          "kind": "uniform",
+          "low": -0.2,
+          "high": 0.2
+        }
+      },
+      {
+        "name": "out",
+        "type": "float*",
+        "role": "output",
+        "len_expr": "m*n"
+      }
+    ]
+  },
+  "target_backends": [
+    "cuda",
+    "rocm",
+    "cpu"
+  ]
+}

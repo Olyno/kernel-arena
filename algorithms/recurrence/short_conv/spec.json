@@ -1,0 +1,83 @@
+{
+  "id": "short_conv",
+  "category": "recurrence",
+  "title": "4-Tap Causal Depthwise Short Conv + SiLU",
+  "priority": "general",
+  "summary": "Causal 4-tap depthwise temporal convolution over rolling 3-row state and SiLU activation.",
+  "engine_sources": [
+    "engine/cuda/inkling2_short_conv.cu",
+    "engine/cuda/inkling2_loop_conv.cu",
+    "engine/backend/metal_kernels.metal"
+  ],
+  "shapes": {
+    "target": {
+      "rows": 64,
+      "C": 4096
+    },
+    "verify": {
+      "rows": 16,
+      "C": 128
+    }
+  },
+  "seed": 4212,
+  "bytes_moved_target": 2097152,
+  "tolerances": {
+    "max_abs_err": 0.0001,
+    "rel_l2": 0.0001
+  },
+  "metric_unit": "GB/s",
+  "c_abi": {
+    "symbol": "short_conv_run",
+    "args": [
+      {
+        "name": "rows",
+        "type": "int"
+      },
+      {
+        "name": "C",
+        "type": "int"
+      },
+      {
+        "name": "x",
+        "type": "float*",
+        "len_expr": "rows*C",
+        "init": {
+          "kind": "uniform",
+          "low": -1.0,
+          "high": 1.0
+        }
+      },
+      {
+        "name": "conv_state",
+        "type": "float*",
+        "len_expr": "3*C",
+        "init": {
+          "kind": "uniform",
+          "low": -1.0,
+          "high": 1.0
+        }
+      },
+      {
+        "name": "conv_w",
+        "type": "float*",
+        "len_expr": "C*4",
+        "init": {
+          "kind": "uniform",
+          "low": -0.5,
+          "high": 0.5
+        }
+      },
+      {
+        "name": "out",
+        "type": "float*",
+        "role": "output",
+        "len_expr": "rows*C"
+      }
+    ]
+  },
+  "target_backends": [
+    "cuda",
+    "metal",
+    "cpu"
+  ]
+}

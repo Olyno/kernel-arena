@@ -1,0 +1,77 @@
+{
+  "id": "vhead_bitplane",
+  "category": "sampling",
+  "title": "Bitplane-Exact Vocab Head Argmax",
+  "priority": "sm121_priority",
+  "summary": "Two-stage bitplane-pruned vocabulary head projection & exact argmax avoiding full logit materialization.",
+  "engine_sources": [
+    "engine/cuda/nie_vhead_bitplane_argmax.cu",
+    "engine/cuda/nie_vhead_bitplane_topk.cu"
+  ],
+  "shapes": {
+    "target": {
+      "rows": 4,
+      "vocab": 151936,
+      "dim": 2048
+    },
+    "verify": {
+      "rows": 4,
+      "vocab": 256,
+      "dim": 64
+    }
+  },
+  "seed": 4215,
+  "bytes_moved_target": 622329856,
+  "tolerances": {
+    "max_abs_err": 0.001,
+    "rel_l2": 0.0005
+  },
+  "metric_unit": "GB/s",
+  "c_abi": {
+    "symbol": "vhead_bitplane_run",
+    "args": [
+      {
+        "name": "rows",
+        "type": "int"
+      },
+      {
+        "name": "vocab",
+        "type": "int"
+      },
+      {
+        "name": "dim",
+        "type": "int"
+      },
+      {
+        "name": "x",
+        "type": "float*",
+        "len_expr": "rows*dim",
+        "init": {
+          "kind": "uniform",
+          "low": -0.5,
+          "high": 0.5
+        }
+      },
+      {
+        "name": "lm_head_w",
+        "type": "float*",
+        "len_expr": "vocab*dim",
+        "init": {
+          "kind": "uniform",
+          "low": -0.5,
+          "high": 0.5
+        }
+      },
+      {
+        "name": "out",
+        "type": "float*",
+        "role": "output",
+        "len_expr": "rows*2"
+      }
+    ]
+  },
+  "target_backends": [
+    "cuda_sm121",
+    "cpu"
+  ]
+}

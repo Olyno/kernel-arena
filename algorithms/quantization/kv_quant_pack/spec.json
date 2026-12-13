@@ -1,0 +1,74 @@
+{
+  "id": "kv_quant_pack",
+  "category": "quantization",
+  "title": "Per-Group Symmetric KV Quant & Pack",
+  "priority": "sm121_priority",
+  "summary": "Per-64 symmetric INT8 KV-cache quantization and dequantization roundtrip matching QSA KV tier storage.",
+  "engine_sources": [
+    "engine/cuda/nie_qsa_kv_tier.cu",
+    "engine/cuda/nie_qsa_pages.cu",
+    "engine/cuda/nie_qsa_common.cuh"
+  ],
+  "shapes": {
+    "target": {
+      "rows": 64,
+      "n_kv_heads": 4,
+      "head_dim": 128,
+      "group_size": 64
+    },
+    "verify": {
+      "rows": 8,
+      "n_kv_heads": 2,
+      "head_dim": 64,
+      "group_size": 64
+    }
+  },
+  "seed": 4217,
+  "bytes_moved_target": 262144,
+  "tolerances": {
+    "max_abs_err": 0.0001,
+    "rel_l2": 0.0001
+  },
+  "metric_unit": "GB/s",
+  "c_abi": {
+    "symbol": "kv_quant_pack_run",
+    "args": [
+      {
+        "name": "rows",
+        "type": "int"
+      },
+      {
+        "name": "n_kv_heads",
+        "type": "int"
+      },
+      {
+        "name": "head_dim",
+        "type": "int"
+      },
+      {
+        "name": "group_size",
+        "type": "int"
+      },
+      {
+        "name": "k_src",
+        "type": "float*",
+        "len_expr": "rows*n_kv_heads*head_dim",
+        "init": {
+          "kind": "uniform",
+          "low": -1.5,
+          "high": 1.5
+        }
+      },
+      {
+        "name": "out",
+        "type": "float*",
+        "role": "output",
+        "len_expr": "rows*n_kv_heads*head_dim"
+      }
+    ]
+  },
+  "target_backends": [
+    "cuda_sm121",
+    "cpu"
+  ]
+}

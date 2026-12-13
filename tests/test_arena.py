@@ -1,0 +1,601 @@
+"""Unit tests for Kernel Arena (Arena-First Kernel Policy, 20 engine algos, bench.py, new_algorithm.py, ci_bot.py)."""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+ARENA_ROOT = Path(__file__).resolve().parent.parent
+REPO_ROOT = ARENA_ROOT.parent
+sys.path.insert(0, str(ARENA_ROOT / "scripts"))
+
+import bench  # noqa: E402
+import ci_bot  # noqa: E402
+import new_algorithm  # noqa: E402
+
+EXPECTED_ALGORITHMS = [
+    ("gemm/nvfp4_gemv", "sm121_priority"),
+    ("gemm/nvfp4_gemm", "sm121_priority"),
+    ("gemm/fp8_gemv_gemm", "sm121_priority"),
+    ("gemm/bf16_gemv_gemm", "sm121_priority"),
+    ("moe/grouped_moe_fp4", "sm121_priority"),
+    ("moe/topk_router", "general"),
+    ("attention/qsa_decode", "sm121_priority"),
+    ("attention/qsa_prefill_fa2", "sm121_priority"),
+    ("attention/qsa_verify_sparse", "sm121_priority"),
+    ("recurrence/gdn_step", "sm121_priority"),
+    ("recurrence/gdn_prefill_flashqla", "sm121_priority"),
+    ("recurrence/short_conv", "general"),
+    ("norms/rmsnorm_rope", "sm121_priority"),
+    ("norms/hyper_mixer", "sm121_priority"),
+    ("sampling/vhead_bitplane", "sm121_priority"),
+    ("sampling/fused_sampler", "general"),
+    ("quantization/kv_quant_pack", "sm121_priority"),
+    ("quantization/wht_hadamard", "sm121_priority"),
+    ("spec/dflash2_dspine", "sm121_priority"),
+    ("vision_media/vit_vision", "general"),
+]
+
+FORBIDDEN_INTERNAL_TOKENS = re.compile(r"\b(msi|gx10|P0|P1|Milestone)\b|PLAN\.md|LEDGER\.md")
+
+
+class TestArenaPolicyAndSync(unittest.TestCase):
+    def test_sync_check_passes_for_all_20_engine_algorithms(self) -> None:
+        report = bench.run_sync_check(ARENA_ROOT, REPO_ROOT)
+        self.assertTrue(report["ok"], f"sync-check errors: {report['errors']}")
+        self.assertEqual(report["algorithm_count"], 20)
+
+    def test_zero_python_files_in_algorithms_or_submissions(self) -> None:
+        py_in_algos = list((ARENA_ROOT / "algorithms").rglob("*.py"))
+        py_in_subs = list((ARENA_ROOT / "submissions").rglob("*.py"))
+        self.assertEqual(py_in_algos, [], f"Disallowed .py files in algorithms/: {py_in_algos}")
+        self.assertEqual(py_in_subs, [], f"Disallowed .py files in submissions/: {py_in_subs}")
+
+    def test_discovery_matches_expected_20_algorithms_and_engine_sources(self) -> None:
+        discovered = bench.discover_algorithms(ARENA_ROOT)
+        algo_map = {entry["algo"]: entry for entry in discovered}
+        self.assertEqual(len(algo_map), 20)
+
+        for algo_path, expected_priority in EXPECTED_ALGORITHMS:
+            with self.subTest(algo=algo_path):
+                self.assertIn(algo_path, algo_map)
+                entry = algo_map[algo_path]
+                spec = entry["spec"]
+                self.assertEqual(spec["priority"], expected_priority)
+                self.assertTrue(spec["engine_sources"], f"{algo_path} missing engine_sources")
+                for rel in spec["engine_sources"]:
+                    self.assertTrue((REPO_ROOT / rel).exists(), f"{algo_path}: missing {rel}")
+                self.assertIn("cpu", spec["target_backends"])
+                for b in spec["target_backends"]:
+                    champ_file = bench.BACKEND_CHAMPION_FILE[b]
+                    self.assertTrue(
+                        (entry["dir"] / "backends" / b / champ_file).exists(),
+                        f"Missing {b}/{champ_file} in {algo_path}",
+                    )
+
+    def test_zero_internal_identifiers_in_arena(self) -> None:
+        scan_roots = [
+            ARENA_ROOT / "algorithms",
+            ARENA_ROOT / "scripts",
+            ARENA_ROOT / "src",
+            ARENA_ROOT / "README.md",
+            ARENA_ROOT / "ADD_ALGORITHM.md",
+            ARENA_ROOT / "submissions",
+        ]
+        hits: list[str] = []
+        for root in scan_roots:
+            files = [root] if root.is_file() else [p for p in root.rglob("*") if p.is_file()]
+            for f in files:
+                if f.suffix in (".pyc", ".ico", ".png"):
+                    continue
+                txt = f.read_text(encoding="utf-8", errors="ignore")
+                m = FORBIDDEN_INTERNAL_TOKENS.search(txt)
+                if m:
+                    hits.append(f"{f.relative_to(ARENA_ROOT)}: '{m.group(0)}'")
+        self.assertEqual(hits, [], f"Forbidden internal identifiers found: {hits}")
+
+
+class TestAllTwentyCpuChampions(unittest.TestCase):
+    def test_all_20_cpu_champions_compile_and_pass_head_to_head(self) -> None:
+        if not (shutil.which("gcc") or shutil.which("clang")):
+            self.skipTest("No C compiler installed")
+        for algo_path, expected_priority in EXPECTED_ALGORITHMS:
+            with self.subTest(algo=algo_path):
+                c_champ = ARENA_ROOT / "algorithms" / algo_path / "backends" / "cpu" / "champion.c"
+                res = bench.run_benchmark(
+                    algo_id=algo_path,
+                    submission_path=c_champ,
+                    backend="cpu",
+                    hardware="Zen5",
+                    arena_root=ARENA_ROOT,
+                    warmup=1,
+                    iters=3,
+                )
+                self.assertTrue(res["passed"], f"{algo_path} champion.c failed: {res['reason']}")
+                self.assertEqual(res["exec_mode"], "c_native_head_to_head")
+                self.assertEqual(res["priority"], expected_priority)
+                self.assertLessEqual(res["max_abs_err"], res["tolerances"]["max_abs_err"])
+                self.assertLessEqual(res["rel_l2"], res["tolerances"]["rel_l2"])
+
+
+class TestBenchRunnerHeadToHead(unittest.TestCase):
+    def test_rejects_python_and_non_kernel_extensions(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            py_sub = Path(tmp) / "submission.py"
+            py_sub.write_text("def run(inputs):\n    return []\n", encoding="utf-8")
+            with self.assertRaises(ValueError) as ctx:
+                bench.run_benchmark(
+                    algo_id="gemm/nvfp4_gemv",
+                    submission_path=py_sub,
+                    backend="cpu",
+                    arena_root=ARENA_ROOT,
+                )
+            self.assertIn("Rejected non-kernel-language submission", str(ctx.exception))
+
+    def test_synthetic_faster_c_challenger_beats_champion(self) -> None:
+        if not (shutil.which("gcc") or shutil.which("clang")):
+            self.skipTest("No C compiler installed")
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_root = Path(tmp)
+            algo_dir = new_algorithm.scaffold_algorithm(
+                category="quantization",
+                algo_id="fast_scale",
+                title="Fast Vector Scale",
+                priority="sm121_priority",
+                backends=["cuda_sm121"],
+                arena_root=tmp_root,
+            )
+            # Slow down the baseline champion with redundant volatile math loop
+            slow_champ = algo_dir / "backends" / "cpu" / "champion.c"
+            slow_champ.write_text(
+                "void fast_scale_run(int batch, int N, const float* x, float* out) {\n"
+                "    const int total = batch * N;\n"
+                "    for (int i = 0; i < total; ++i) {\n"
+                "        volatile float acc = x[i];\n"
+                "        for (int r = 0; r < 64; ++r) { acc = acc + 0.0f; }\n"
+                "        out[i] = acc;\n"
+                "    }\n"
+                "}\n",
+                encoding="utf-8",
+            )
+            fast_challenger = Path(tmp) / "fast_challenger.c"
+            fast_challenger.write_text(
+                "void fast_scale_run(int batch, int N, const float* x, float* out) {\n"
+                "    const int total = batch * N;\n"
+                "    for (int i = 0; i < total; ++i) out[i] = x[i];\n"
+                "}\n",
+                encoding="utf-8",
+            )
+            res = bench.run_benchmark(
+                algo_id="quantization/fast_scale",
+                submission_path=fast_challenger,
+                backend="cpu",
+                hardware="Zen5",
+                arena_root=tmp_root,
+                warmup=2,
+                iters=9,
+            )
+            self.assertTrue(res["passed"])
+            self.assertTrue(res["beats_champion"], f"Expected faster challenger to beat champion: {res}")
+            self.assertEqual(res["verdict"], "NEW_CHAMPION")
+            self.assertGreater(res["speedup_vs_champion_x"], 1.0)
+            self.assertIn("% faster", res["champion_gain_label"])
+
+    def test_rejects_out_of_tolerance_and_nan_c_challenger(self) -> None:
+        if not (shutil.which("gcc") or shutil.which("clang")):
+            self.skipTest("No C compiler installed")
+        with tempfile.TemporaryDirectory() as tmp:
+            bad_tol = Path(tmp) / "bad_tol.c"
+            bad_tol.write_text(
+                "#include <stdint.h>\n"
+                "void nvfp4_gemv_run(int N, int K, int gs, const float* x, const uint8_t* w, const float* s, float* out) {\n"
+                "    (void)K; (void)gs; (void)x; (void)w; (void)s;\n"
+                "    for (int i = 0; i < N; ++i) out[i] = 999.0f;\n"
+                "}\n",
+                encoding="utf-8",
+            )
+            res_tol = bench.run_benchmark(
+                algo_id="gemm/nvfp4_gemv",
+                submission_path=bad_tol,
+                backend="cpu",
+                arena_root=ARENA_ROOT,
+                warmup=1,
+                iters=2,
+            )
+            self.assertFalse(res_tol["passed"])
+            self.assertEqual(res_tol["verdict"], "REJECTED")
+
+            bad_nan = Path(tmp) / "bad_nan.c"
+            bad_nan.write_text(
+                "#include <math.h>\n#include <stdint.h>\n"
+                "void nvfp4_gemv_run(int N, int K, int gs, const float* x, const uint8_t* w, const float* s, float* out) {\n"
+                "    (void)K; (void)gs; (void)x; (void)w; (void)s;\n"
+                "    for (int i = 0; i < N; ++i) out[i] = NAN;\n"
+                "}\n",
+                encoding="utf-8",
+            )
+            res_nan = bench.run_benchmark(
+                algo_id="nvfp4_gemv",
+                submission_path=bad_nan,
+                backend="cpu",
+                arena_root=ARENA_ROOT,
+                warmup=1,
+                iters=2,
+            )
+            self.assertFalse(res_nan["passed"])
+            self.assertEqual(res_nan["verdict"], "REJECTED")
+            self.assertIn("Non-finite", res_nan["reason"])
+
+
+class TestScaffolder(unittest.TestCase):
+    def test_new_algorithm_scaffolder_generates_kernel_languages_only(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_root = Path(tmp)
+            algo_dir = new_algorithm.scaffold_algorithm(
+                category="attention",
+                algo_id="zen_qsa",
+                title="Zen QSA Attention",
+                priority="sm121_priority",
+                backends=["cuda_sm121", "rocm"],
+                arena_root=tmp_root,
+            )
+            self.assertTrue((algo_dir / "spec.json").exists())
+            self.assertTrue((algo_dir / "backends" / "cpu" / "champion.c").exists())
+            self.assertTrue((algo_dir / "backends" / "cuda_sm121" / "champion.cu").exists())
+            self.assertTrue((algo_dir / "backends" / "rocm" / "champion.hip").exists())
+            self.assertEqual(list(algo_dir.rglob("*.py")), [], "Scaffolder must create zero .py files")
+
+            if shutil.which("gcc") or shutil.which("clang"):
+                res_c = bench.run_benchmark(
+                    algo_id="attention/zen_qsa",
+                    submission_path=algo_dir / "backends" / "cpu" / "champion.c",
+                    backend="cpu",
+                    arena_root=tmp_root,
+                    warmup=1,
+                    iters=2,
+                )
+                self.assertTrue(res_c["passed"])
+                self.assertEqual(res_c["priority"], "sm121_priority")
+
+
+class TestCiBot(unittest.TestCase):
+    def test_pr_comment_and_leaderboard_update(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+            subs_copy = tmp_dir / "submissions.json"
+            hist_copy = tmp_dir / "history.json"
+            subs_copy.write_text(
+                (ARENA_ROOT / "src" / "data" / "submissions.json").read_text(encoding="utf-8"),
+                encoding="utf-8",
+            )
+            hist_copy.write_text(
+                (ARENA_ROOT / "src" / "data" / "history.json").read_text(encoding="utf-8"),
+                encoding="utf-8",
+            )
+
+            orig_subs = json.loads(subs_copy.read_text(encoding="utf-8"))
+            orig_hist = json.loads(hist_copy.read_text(encoding="utf-8"))
+
+            mock_champion = {
+                "algo": "gemm/nvfp4_gemv",
+                "challenge": "nvfp4_gemv",
+                "category": "gemm",
+                "priority": "sm121_priority",
+                "backend": "cuda_sm121",
+                "hardware": "SM121",
+                "exec_mode": "cuda_sm121_native_compiled",
+                "passed": True,
+                "verdict": "NEW_CHAMPION",
+                "reason": "ok",
+                "max_abs_err": 0.004,
+                "rel_l2": 0.001,
+                "projected_latency_us": 45.0,
+                "throughput": "650 GB/s",
+                "speedup_x": 1.45,
+                "gain_label": "+45.0% faster",
+                "speedup_vs_champion_x": 1.45,
+                "champion_gain_label": "+45.0% faster",
+            }
+            mock_rejected = {
+                "algo": "norms/rmsnorm_rope",
+                "challenge": "rmsnorm_rope",
+                "category": "norms",
+                "priority": "sm121_priority",
+                "backend": "cpu",
+                "hardware": "Zen5",
+                "passed": False,
+                "verdict": "REJECTED",
+                "reason": "Tolerance exceeded",
+                "max_abs_err": 0.5,
+                "rel_l2": 0.2,
+            }
+
+            md = ci_bot.format_pr_comment([mock_champion, mock_rejected], pr_number=201, contributor="@tester")
+            self.assertIn("PR #201", md)
+            self.assertIn("gemm/nvfp4_gemv", md)
+            self.assertIn("SM121 PRIORITY", md)
+            self.assertIn("PASS — NEW CHAMPION", md)
+            self.assertIn("+45.0% faster", md)
+            self.assertIn("REJECTED — VERIFICATION FAILED", md)
+
+            summary = ci_bot.apply_leaderboard_update(
+                results=[mock_champion, mock_rejected],
+                submissions_path=subs_copy,
+                history_path=hist_copy,
+                contributor="@tester",
+                pr_number=201,
+                date_str="2026-12-13",
+            )
+            self.assertEqual(summary["added_submissions"], 1)
+            self.assertEqual(summary["added_history"], 1)
+
+            updated_subs = json.loads(subs_copy.read_text(encoding="utf-8"))
+            updated_hist = json.loads(hist_copy.read_text(encoding="utf-8"))
+            self.assertEqual(len(updated_subs), len(orig_subs) + 1)
+            self.assertEqual(len(updated_hist), len(orig_hist) + 1)
+
+            nvfp4_sm121 = [
+                s for s in updated_subs if s["challenge"] == "nvfp4_gemv" and s["backend"] == "cuda_sm121"
+            ]
+            champs = [s for s in nvfp4_sm121 if s["is_champion"]]
+            self.assertEqual(len(champs), 1)
+            self.assertEqual(champs[0]["contributor"], "@tester")
+
+
+class TestCudaRunnerAndSpillPolicy(unittest.TestCase):
+    def test_cuda_runner_generation_and_bench_params_for_all_20_algos(self) -> None:
+        discovered = bench.discover_algorithms(ARENA_ROOT)
+        self.assertEqual(len(discovered), 20)
+
+        stub_hdr = (
+            "#pragma once\n#include <stddef.h>\n"
+            "typedef int cudaError_t;\n"
+            "typedef struct CUstream_st* cudaStream_t;\n"
+            "typedef struct CUevent_st* cudaEvent_t;\n"
+            "struct dim3 { unsigned x, y, z; dim3(unsigned a=1,unsigned b=1,unsigned c=1):x(a),y(b),z(c){} };\n"
+            "extern dim3 gridDim, blockDim;\n"
+            "struct uint3 { unsigned x,y,z; };\n"
+            "extern uint3 blockIdx, threadIdx;\n"
+            "#define __global__\n#define __device__\n#define __forceinline__ inline\n"
+            "enum { cudaSuccess = 0, cudaErrorNoDevice = 100, cudaErrorInsufficientDriver = 35, "
+            "cudaErrorStubLibrary = 34, cudaErrorMemoryAllocation = 2 };\n"
+            "enum cudaMemcpyKind { cudaMemcpyHostToDevice = 1, cudaMemcpyDeviceToHost = 2 };\n"
+            'inline const char* cudaGetErrorString(cudaError_t) { return "ok"; }\n'
+            "inline cudaError_t cudaGetDeviceCount(int* c) { *c = 1; return 0; }\n"
+            "inline cudaError_t cudaStreamCreate(cudaStream_t*) { return 0; }\n"
+            "inline cudaError_t cudaStreamDestroy(cudaStream_t) { return 0; }\n"
+            "inline cudaError_t cudaStreamSynchronize(cudaStream_t) { return 0; }\n"
+            "inline cudaError_t cudaEventCreate(cudaEvent_t*) { return 0; }\n"
+            "inline cudaError_t cudaEventDestroy(cudaEvent_t) { return 0; }\n"
+            "inline cudaError_t cudaEventRecord(cudaEvent_t, cudaStream_t) { return 0; }\n"
+            "inline cudaError_t cudaEventSynchronize(cudaEvent_t) { return 0; }\n"
+            "inline cudaError_t cudaEventElapsedTime(float* ms, cudaEvent_t, cudaEvent_t) { *ms = 1.0f; return 0; }\n"
+            "inline cudaError_t cudaMalloc(void**, size_t) { return 0; }\n"
+            "inline cudaError_t cudaFree(void*) { return 0; }\n"
+            "inline cudaError_t cudaMemsetAsync(void*, int, size_t, cudaStream_t) { return 0; }\n"
+            "inline cudaError_t cudaMemcpyAsync(void*, const void*, size_t, cudaMemcpyKind, cudaStream_t) { return 0; }\n"
+            "inline cudaError_t cudaMemcpy(void*, const void*, size_t, cudaMemcpyKind) { return 0; }\n"
+            "inline cudaError_t cudaPeekAtLastError() { return 0; }\n"
+        )
+        gxx = shutil.which("g++")
+        with tempfile.TemporaryDirectory() as tmp:
+            tdp = Path(tmp)
+            (tdp / "cuda_runtime.h").write_text(stub_hdr, encoding="utf-8")
+            for entry in discovered:
+                spec = entry["spec"]
+                algo_dir = entry["dir"]
+                primary_backend = "cuda_sm121" if "cuda_sm121" in spec["target_backends"] else "cuda"
+                champ_cu = algo_dir / "backends" / primary_backend / "champion.cu"
+                with self.subTest(algo=entry["algo"], backend=primary_backend):
+                    self.assertTrue(champ_cu.exists())
+                    sym = bench.resolve_cuda_launch_symbol(champ_cu, spec, entry["id"])
+                    self.assertIsNotNone(sym)
+                    assert sym is not None
+                    src = bench.generate_cuda_runner_source(entry["id"], spec, sym)
+                    self.assertIn("arena_run_verify", src)
+                    self.assertIn("arena_run_bench", src)
+                    self.assertIn("cudaEventElapsedTime", src)
+                    self.assertIn(sym, src)
+
+                    bench_shape = bench.resolve_bench_shape(spec)
+                    scalars, counts, mods = bench._build_bench_shape_params(spec, bench_shape)
+                    self.assertTrue(counts)
+                    self.assertEqual(len(counts), len(mods))
+                    self.assertGreater(len(scalars), 0)
+
+                    if gxx:
+                        host_src = re.sub(r"<<<[^>]+>>>", "", src)
+                        cpp_path = tdp / f"{entry['id']}_{primary_backend}.cpp"
+                        cpp_path.write_text(host_src, encoding="utf-8")
+                        env = os.environ.copy()
+                        env["CCACHE_DISABLE"] = "1"
+                        proc = subprocess.run(
+                            [gxx, "-std=c++17", "-fsyntax-only", "-I", str(tdp), str(cpp_path)],
+                            capture_output=True,
+                            text=True,
+                            env=env,
+                        )
+                        self.assertEqual(proc.returncode, 0, f"C++ syntax check failed for {entry['algo']}:\n{proc.stderr}")
+
+    def test_cuda_toolchain_unavailable_and_strict_ptx_spill_and_verdicts(self) -> None:
+        sub_cu = (
+            ARENA_ROOT
+            / "submissions"
+            / "attention"
+            / "qsa_prefill_fa2"
+            / "cuda_sm121"
+            / "paired_fa2"
+            / "challenger.cu"
+        )
+        orig_which = shutil.which
+
+        def no_nvcc(cmd: str) -> str | None:
+            return None if cmd == "nvcc" else orig_which(cmd)
+
+        with mock.patch("bench.shutil.which", side_effect=no_nvcc):
+            res_unavail = bench.run_benchmark(
+                algo_id="attention/qsa_prefill_fa2",
+                submission_path=sub_cu,
+                backend="cuda_sm121",
+                arena_root=ARENA_ROOT,
+                warmup=1,
+                iters=2,
+            )
+            self.assertFalse(res_unavail["passed"])
+            self.assertEqual(res_unavail["verdict"], "TOOLCHAIN_UNAVAILABLE")
+
+        real_run = subprocess.run
+
+        def fake_nvcc_with_spill(cmd: list[str], **kwargs: object) -> subprocess.CompletedProcess[str]:
+            if isinstance(cmd, list) and cmd and "nvcc" in cmd[0]:
+                return subprocess.CompletedProcess(
+                    args=cmd,
+                    returncode=0,
+                    stdout="",
+                    stderr="ptxas info : Used 128 registers, 32 bytes spill stores, 32 bytes spill loads",
+                )
+            return real_run(cmd, **kwargs)  # type: ignore[arg-type]
+
+        def fake_which_nvcc(cmd: str) -> str | None:
+            return "/usr/bin/nvcc" if cmd == "nvcc" else orig_which(cmd)
+
+        with mock.patch("bench.shutil.which", side_effect=fake_which_nvcc), mock.patch.dict(
+            os.environ, {"NIE_STRICT_PTX": "1"}
+        ):
+            with mock.patch("bench.subprocess.run", side_effect=fake_nvcc_with_spill):
+                res_spill = bench.run_benchmark(
+                    algo_id="attention/qsa_prefill_fa2",
+                    submission_path=sub_cu,
+                    backend="cuda_sm121",
+                    arena_root=ARENA_ROOT,
+                    warmup=1,
+                    iters=2,
+                )
+                self.assertFalse(res_spill["passed"])
+                self.assertEqual(res_spill["verdict"], "REJECTED")
+                self.assertIn("NIE_STRICT_PTX=1", res_spill["reason"])
+
+            # Verify champion spill is also enforced under NIE_STRICT_PTX=1
+            call_count = {"n": 0}
+
+            def fake_nvcc_champ_spill(cmd: list[str], **kwargs: object) -> subprocess.CompletedProcess[str]:
+                if isinstance(cmd, list) and cmd and "nvcc" in cmd[0]:
+                    call_count["n"] += 1
+                    # First nvcc compile (cand_kernel) passes cleanly, runner compiles, champ_kernel spills
+                    if "champ_gpu_kernel.o" in " ".join(cmd):
+                        return subprocess.CompletedProcess(
+                            args=cmd,
+                            returncode=0,
+                            stdout="",
+                            stderr="ptxas info : 16 bytes spill stores, 16 bytes spill loads",
+                        )
+                    return subprocess.CompletedProcess(args=cmd, returncode=0, stdout="", stderr="ptxas info : 0 bytes spill stores")
+                return real_run(cmd, **kwargs)  # type: ignore[arg-type]
+
+            with mock.patch("bench.subprocess.run", side_effect=fake_nvcc_champ_spill):
+                res_champ_spill = bench.run_benchmark(
+                    algo_id="attention/qsa_prefill_fa2",
+                    submission_path=sub_cu,
+                    backend="cuda_sm121",
+                    arena_root=ARENA_ROOT,
+                    warmup=1,
+                    iters=2,
+                )
+                self.assertFalse(res_champ_spill["passed"])
+                self.assertEqual(res_champ_spill["verdict"], "REJECTED")
+                self.assertIn("Champion check failed", res_champ_spill["reason"])
+                self.assertIn("NIE_STRICT_PTX=1", res_champ_spill["reason"])
+
+        # Verify real GPU timing & throughput & NEW_CHAMPION (>= 1.02x) logic
+        spec = json.loads((ARENA_ROOT / "algorithms" / "quantization" / "wht_hadamard" / "spec.json").read_text())
+        oracle_inputs = bench.generate_inputs_from_spec(spec)
+        with tempfile.TemporaryDirectory() as td:
+            tdp = Path(td)
+            prep, run_c = bench.compile_c_runner(
+                "wht_hadamard",
+                spec,
+                ARENA_ROOT / "algorithms" / "quantization" / "wht_hadamard" / "backends" / "cpu" / "champion.c",
+                tdp,
+                tag="ref",
+            )
+            exact_out = [float(v) for v in run_c(prep(oracle_inputs))]
+
+        def fake_compile_runner(
+            algo_id: str, spec_arg: dict, backend: str, kernel_path: Path, tmp_dir: Path, tag: str
+        ) -> dict:
+            return {
+                "compiled": True,
+                "compiler": "nvcc",
+                "spills_bytes": 0,
+                "launch_symbol": "wht_hadamard_cuda_launch",
+                "so_path": str(tmp_dir / f"{tag}.so"),
+                "reason": "ok",
+            }
+
+        def fake_execute_runner(
+            so_path: Path, spec_arg: dict, verify_inputs: dict, bench_shape: dict, warmup: int, iters: int, verify_shape: dict | None = None
+        ) -> dict:
+            is_champ = so_path.name.startswith("champ")
+            return {
+                "device_available": True,
+                "ok": True,
+                "out": exact_out,
+                "verify_gpu_us": 10.0,
+                "bench_gpu_us": 20.0 if is_champ else 10.0,
+                "bench_shape_used": bench_shape,
+            }
+
+        with tempfile.TemporaryDirectory() as td:
+            wht_sub = Path(td) / "cand.cu"
+            wht_sub.write_text(
+                (ARENA_ROOT / "algorithms" / "quantization" / "wht_hadamard" / "backends" / "cuda_sm121" / "champion.cu").read_text(encoding="utf-8"),
+                encoding="utf-8",
+            )
+            with mock.patch("bench.shutil.which", side_effect=fake_which_nvcc), mock.patch(
+                "bench.compile_cuda_shared_runner", side_effect=fake_compile_runner
+            ), mock.patch("bench.execute_cuda_runner", side_effect=fake_execute_runner):
+                res_win = bench.run_benchmark(
+                    algo_id="quantization/wht_hadamard",
+                    submission_path=wht_sub,
+                    backend="cuda_sm121",
+                    arena_root=ARENA_ROOT,
+                    warmup=1,
+                    iters=3,
+                )
+                self.assertTrue(res_win["passed"])
+                self.assertTrue(res_win["beats_champion"])
+                self.assertEqual(res_win["verdict"], "NEW_CHAMPION")
+                self.assertEqual(res_win["exec_mode"], "cuda_sm121_gpu_head_to_head")
+                self.assertEqual(res_win["champ_gpu_us"], 20.0)
+                self.assertEqual(res_win["cand_gpu_us"], 10.0)
+                self.assertEqual(res_win["speedup_vs_champion_x"], 2.0)
+                expected_gbps = round((spec["bytes_moved_target"] / (10.0 * 1e-6)) / 1e9, 1)
+                self.assertEqual(res_win["throughput"], f"{expected_gbps} GB/s")
+
+    def test_paired_fa2_challenger_avoids_register_spill_bounds(self) -> None:
+        challenger_path = (
+            ARENA_ROOT
+            / "submissions"
+            / "attention"
+            / "qsa_prefill_fa2"
+            / "cuda_sm121"
+            / "paired_fa2"
+            / "challenger.cu"
+        )
+        txt = challenger_path.read_text(encoding="utf-8")
+        self.assertIn("__launch_bounds__(256, 1)\npaired_qsa_prefill_fa2_4h_kernel", txt)
+        self.assertIn("unsigned q_reg[K_SLICES][4];", txt)
+        self.assertIn("float qtmp[VPL];", txt)
+        self.assertIn("float o_acc[T_TILES][4];", txt)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -1,0 +1,73 @@
+{
+  "id": "fused_sampler",
+  "category": "sampling",
+  "title": "Fused Temperature + Top-K + Top-P Sampler",
+  "priority": "general",
+  "summary": "Single-pass fused temperature scaling, Top-K softmax renormalization, and top-1 token selection.",
+  "engine_sources": [
+    "engine/cuda/nie_sampler_fused.cu",
+    "engine/cuda/nie_sampler_kernels.cu",
+    "engine/backend/cpu_backend.c"
+  ],
+  "shapes": {
+    "target": {
+      "rows": 8,
+      "vocab": 151936,
+      "top_k": 50,
+      "temp": 0.8
+    },
+    "verify": {
+      "rows": 4,
+      "vocab": 256,
+      "top_k": 8,
+      "temp": 0.8
+    }
+  },
+  "seed": 4216,
+  "bytes_moved_target": 4861952,
+  "tolerances": {
+    "max_abs_err": 0.0001,
+    "rel_l2": 0.0001
+  },
+  "metric_unit": "us",
+  "c_abi": {
+    "symbol": "fused_sampler_run",
+    "args": [
+      {
+        "name": "rows",
+        "type": "int"
+      },
+      {
+        "name": "vocab",
+        "type": "int"
+      },
+      {
+        "name": "top_k",
+        "type": "int"
+      },
+      {
+        "name": "temp",
+        "type": "float"
+      },
+      {
+        "name": "logits",
+        "type": "float*",
+        "len_expr": "rows*vocab",
+        "init": {
+          "kind": "distinct_logits",
+          "step": 0.002
+        }
+      },
+      {
+        "name": "out",
+        "type": "float*",
+        "role": "output",
+        "len_expr": "rows*2"
+      }
+    ]
+  },
+  "target_backends": [
+    "cuda",
+    "cpu"
+  ]
+}

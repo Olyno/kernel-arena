@@ -1,0 +1,70 @@
+{
+  "id": "topk_router",
+  "category": "moe",
+  "title": "Fused Softmax + Top-K Expert Router",
+  "priority": "general",
+  "summary": "Register-resident single-warp softmax + Top-K expert selection and weight renormalization with zero SMEM spills.",
+  "engine_sources": [
+    "engine/cuda/nie_act_router.cu",
+    "engine/backend/hip_kernels.hip",
+    "engine/backend/metal_kernels.metal",
+    "engine/backend/cpu_backend.c"
+  ],
+  "shapes": {
+    "target": {
+      "num_tokens": 128,
+      "num_experts": 128,
+      "top_k": 8
+    },
+    "verify": {
+      "num_tokens": 16,
+      "num_experts": 64,
+      "top_k": 4
+    }
+  },
+  "seed": 4206,
+  "bytes_moved_target": 81920,
+  "tolerances": {
+    "max_abs_err": 0.0001,
+    "rel_l2": 0.0001
+  },
+  "metric_unit": "us",
+  "c_abi": {
+    "symbol": "topk_router_run",
+    "args": [
+      {
+        "name": "num_tokens",
+        "type": "int"
+      },
+      {
+        "name": "num_experts",
+        "type": "int"
+      },
+      {
+        "name": "top_k",
+        "type": "int"
+      },
+      {
+        "name": "logits",
+        "type": "float*",
+        "len_expr": "num_tokens*num_experts",
+        "init": {
+          "kind": "distinct_logits",
+          "step": 0.001
+        }
+      },
+      {
+        "name": "out",
+        "type": "float*",
+        "role": "output",
+        "len_expr": "num_tokens*top_k*2"
+      }
+    ]
+  },
+  "target_backends": [
+    "cuda_sm121",
+    "rocm",
+    "metal",
+    "cpu"
+  ]
+}

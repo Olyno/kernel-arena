@@ -1,0 +1,313 @@
+---
+interface HistoryEntry {
+  date: string;
+  label: string;
+  backend: string;
+  category?: string;
+  priority?: string;
+  algo?: string;
+  challenge: string;
+  speedup_x: number;
+  gain_label: string;
+  contributor: string;
+  pr_number: number;
+}
+
+interface SubmissionEntry {
+  backend: string;
+  hardware: string;
+  speedup_x: number;
+  gain_label: string;
+  algo?: string;
+  challenge: string;
+  is_champion: boolean;
+}
+
+interface Props {
+  history: HistoryEntry[];
+  submissions: SubmissionEntry[];
+}
+
+const { history, submissions } = Astro.props;
+
+const BACKEND_ORDER = [
+  "cuda_sm121",
+  "cuda",
+  "rocm",
+  "metal",
+  "sycl",
+  "cpu",
+] as const;
+
+const BACKEND_META: Record<string, { label: string; color: string; fill: string }> = {
+  cuda_sm121: { label: "SM121 (DGX Spark)", color: "#FF4D00", fill: "#FF4D00" },
+  cuda: { label: "CUDA", color: "#16A34A", fill: "#4ADE80" },
+  rocm: { label: "ROCm", color: "#6D28D9", fill: "#A78BFA" },
+  metal: { label: "Metal", color: "#0096C7", fill: "#00E5FF" },
+  sycl: { label: "SYCL", color: "#2563EB", fill: "#60A5FA" },
+  cpu: { label: "CPU", color: "#111111", fill: "#FFE600" },
+};
+
+const W = 740;
+const H = 330;
+const PAD_L = 56;
+const PAD_R = 26;
+const PAD_T = 26;
+const PAD_B = 46;
+const PLOT_W = W - PAD_L - PAD_R;
+const PLOT_H = H - PAD_T - PAD_B;
+
+const minSpeed = 1.0;
+const maxSpeedRaw = Math.max(...history.map((h) => h.speedup_x), 2.25);
+const maxSpeed = Math.ceil((maxSpeedRaw + 0.15) * 4) / 4;
+
+const nPts = Math.max(history.length - 1, 1);
+const xAt = (idx: number) => PAD_L + (idx / nPts) * PLOT_W;
+const yAt = (val: number) =>
+  PAD_T + PLOT_H - ((val - minSpeed) / Math.max(maxSpeed - minSpeed, 0.5)) * PLOT_H;
+
+const plotted = history.map((item, idx) => {
+  const bKey = item.backend.toLowerCase();
+  const meta = BACKEND_META[bKey] ?? { label: item.backend, color: "#111111", fill: "#FFFFFF" };
+  return {
+    ...item,
+    backendKey: bKey,
+    backendLabel: meta.label,
+    idx,
+    x: Math.round(xAt(idx) * 10) / 10,
+    y: Math.round(yAt(item.speedup_x) * 10) / 10,
+    meta,
+  };
+});
+
+const overallPoints = plotted.map((p) => `${p.x},${p.y}`).join(" ");
+
+const backendPolylines = BACKEND_ORDER.map((backend) => {
+  const pts = plotted.filter((p) => p.backendKey === backend);
+  return {
+    backend,
+    meta: BACKEND_META[backend],
+    points: pts.map((p) => `${p.x},${p.y}`).join(" "),
+    count: pts.length,
+  };
+});
+
+const yTicks = [1.0, 1.5, 2.0, 2.5].filter((v) => v <= maxSpeed + 0.05);
+
+const backendPeaks = BACKEND_ORDER.map((backend) => {
+  const rows = submissions.filter((s) => s.backend.toLowerCase() === backend);
+  const peak = rows.reduce<SubmissionEntry | null>(
+    (best, cur) => (!best || cur.speedup_x > best.speedup_x ? cur : best),
+    null
+  );
+  const pctWidth = peak ? Math.min(100, Math.round((peak.speedup_x / maxSpeed) * 100)) : 0;
+  return {
+    backend,
+    peak,
+    pctWidth,
+    meta: BACKEND_META[backend],
+  };
+});
+
+const latest = plotted[plotted.length - 1];
+---
+
+<section id="progress" class="section-band">
+  <div class="container">
+    <div class="section-header-asym">
+      <div>
+        <span class="section-kicker bg-cyan">TELEMETRY LOG</span>
+      </div>
+      <div>
+        <h2 class="section-title">Progress-Over-Time &amp; Roofline Gains</h2>
+        <p class="section-subtitle">
+          Every merged kernel-language PR plots a verified speedup milestone against the <span class="tnum">1.00x</span> baseline across <span class="tnum">SM121 (DGX Spark), CUDA, ROCm, Metal, SYCL, and CPU</span>.
+        </p>
+      </div>
+    </div>
+
+    <div class="graph-layout">
+      <div class="comic-panel">
+        <div class="graph-controls">
+          <strong class="tnum" style="font-size: 0.85rem; text-transform: uppercase;">
+            Speedup Multiplier (Positive Gain vs Baseline)
+          </strong>
+          <div class="series-pills" role="group" aria-label="Toggle graph series">
+            <button type="button" class="series-pill active" data-series="ALL">
+              <span class="series-dot" style="background: #111111;"></span> ALL
+            </button>
+            {BACKEND_ORDER.map((b) => (
+              <button type="button" class="series-pill active" data-series={b}>
+                <span class="series-dot" style={`background: ${BACKEND_META[b].fill};`}></span> {BACKEND_META[b].label}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        <div class="svg-frame">
+          <svg
+            id="arena-progress-svg"
+            viewBox={`0 0 ${W} ${H}`}
+            width="100%"
+            height="auto"
+            role="img"
+            aria-label="Speedup milestones over time across SM121, CUDA, ROCm, Metal, Vulkan, SYCL, and CPU"
+          >
+            {yTicks.map((tick) => {
+              const y = Math.round(yAt(tick) * 10) / 10;
+              return (
+                <g>
+                  <line
+                    x1={PAD_L}
+                    y1={y}
+                    x2={W - PAD_R}
+                    y2={y}
+                    stroke="#111111"
+                    stroke-width={tick === 1.0 ? "2.5" : "1"}
+                    stroke-dasharray={tick === 1.0 ? "" : "4 4"}
+                    opacity={tick === 1.0 ? "0.9" : "0.25"}
+                  />
+                  <text
+                    x={PAD_L - 10}
+                    y={y + 4}
+                    text-anchor="end"
+                    font-family="monospace"
+                    font-size="11"
+                    font-weight="800"
+                    fill="#111111"
+                  >
+                    {tick.toFixed(2)}x
+                  </text>
+                </g>
+              );
+            })}
+
+            <text
+              x={PAD_L + 6}
+              y={yAt(1.0) - 6}
+              font-family="monospace"
+              font-size="10"
+              font-weight="800"
+              fill="#111111"
+              opacity="0.7"
+            >
+              BASELINE 1.00x
+            </text>
+
+            <polyline
+              fill="none"
+              stroke="#111111"
+              stroke-width="2"
+              stroke-dasharray="5 5"
+              opacity="0.28"
+              points={overallPoints}
+              data-series-line="ALL"
+            />
+
+            {backendPolylines.map((line) => (
+              line.count > 1 && (
+                <polyline
+                  fill="none"
+                  stroke={line.meta.color}
+                  stroke-width="3.5"
+                  stroke-linejoin="round"
+                  stroke-linecap="round"
+                  points={line.points}
+                  data-series-line={line.backend}
+                />
+              )
+            ))}
+
+            {plotted.map((pt) => (
+              <g
+                class="graph-node"
+                tabindex="0"
+                data-series-node={pt.backendKey}
+                data-label={pt.label}
+                data-date={pt.date}
+                data-backend={pt.backendLabel}
+                data-challenge={pt.algo ?? pt.challenge}
+                data-speedup={`${pt.speedup_x.toFixed(2)}x`}
+                data-gain={pt.gain_label}
+                data-contributor={pt.contributor}
+                data-pr={`#${pt.pr_number}`}
+                style="cursor: pointer;"
+              >
+                <circle
+                  cx={pt.x}
+                  cy={pt.y}
+                  r="7"
+                  fill={pt.meta.fill}
+                  stroke="#111111"
+                  stroke-width="3"
+                />
+              </g>
+            ))}
+
+            {plotted.length > 0 && (
+              <g font-family="monospace" font-size="10.5" font-weight="800" fill="#111111">
+                <text x={plotted[0].x} y={H - 14} text-anchor="start">
+                  {plotted[0].date}
+                </text>
+                {plotted.length > 2 && (
+                  <text
+                    x={plotted[Math.floor(plotted.length / 2)].x}
+                    y={H - 14}
+                    text-anchor="middle"
+                  >
+                    {plotted[Math.floor(plotted.length / 2)].date}
+                  </text>
+                )}
+                <text x={plotted[plotted.length - 1].x} y={H - 14} text-anchor="end">
+                  {plotted[plotted.length - 1].date}
+                </text>
+              </g>
+            )}
+          </svg>
+        </div>
+
+        <div id="graph-tooltip" class="graph-tooltip" aria-live="polite">
+          <span>
+            <strong id="tt-title">{latest ? `${latest.backendLabel} // ${latest.label}` : "Hover a milestone"}</strong>
+            <span id="tt-meta">
+              {latest ? ` — ${latest.algo ?? latest.challenge} by ${latest.contributor} (PR #${latest.pr_number}, ${latest.date})` : ""}
+            </span>
+          </span>
+          <strong id="tt-gain" class="tnum" style="color: #FF4D00;">
+            {latest ? `${latest.gain_label} (${latest.speedup_x.toFixed(2)}x)` : ""}
+          </strong>
+        </div>
+      </div>
+
+      <aside class="roofline-stack" aria-label="Peak backend roofline gains">
+        <div class="roofline-card" style="background: var(--yellow);">
+          <span class="stat-label">Roofline Peak Summary</span>
+          <strong class="stat-value tnum">
+            {backendPeaks.reduce((m, b) => Math.max(m, b.peak?.speedup_x ?? 1.0), 1.0).toFixed(2)}x MAX GAIN
+          </strong>
+          <div style="font-size: 0.78rem; font-family: var(--font-mono); margin-top: 0.25rem;">
+            Normalized against each backend's unoptimized reference kernel.
+          </div>
+        </div>
+
+        {backendPeaks.map(({ peak, pctWidth, meta }) => (
+          <div class="roofline-card">
+            <div style="display: flex; justify-content: space-between; align-items: baseline; gap: 0.5rem;">
+              <strong class="tnum" style="font-size: 0.84rem;">{meta.label} // {peak?.hardware ?? "OPEN"}</strong>
+              <span class="gain-chip tnum" style="font-size: 0.72rem;">{peak ? peak.gain_label : "Baseline 1.00x"}</span>
+            </div>
+            <div style="font-family: var(--font-mono); font-size: 0.72rem; margin-top: 0.2rem;">
+              {peak ? `${peak.algo ?? peak.challenge} (${peak.speedup_x.toFixed(2)}x)` : "Open slot"}
+            </div>
+            <div class="roofline-bar-track">
+              <div
+                class="roofline-bar-fill"
+                style={`width: ${pctWidth}%; background: ${meta.fill};`}
+              ></div>
+            </div>
+          </div>
+        ))}
+      </aside>
+    </div>
+  </div>
+</section>

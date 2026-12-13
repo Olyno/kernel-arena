@@ -1,0 +1,96 @@
+{
+  "id": "qsa_prefill_fa2",
+  "category": "attention",
+  "title": "Causal GQA FlashAttention-2 Prefill",
+  "priority": "sm121_priority",
+  "summary": "Causal grouped-query FlashAttention-2 prefill using online softmax and shared-memory KV tile reuse.",
+  "engine_sources": [
+    "engine/cuda/nie_qsa_prefill_fa2.cu",
+    "engine/cuda/inkling2_fa2.cu",
+    "engine/backend/metal_kernels.metal"
+  ],
+  "shapes": {
+    "target": {
+      "seq_len": 2048,
+      "Q_heads": 32,
+      "KV_heads": 4,
+      "D": 128
+    },
+    "verify": {
+      "seq_len": 64,
+      "Q_heads": 8,
+      "KV_heads": 2,
+      "D": 32
+    }
+  },
+  "seed": 4208,
+  "bytes_moved_target": 134217728,
+  "tolerances": {
+    "max_abs_err": 0.0005,
+    "rel_l2": 0.0005
+  },
+  "metric_unit": "TFLOP/s",
+  "c_abi": {
+    "symbol": "qsa_prefill_fa2_run",
+    "args": [
+      {
+        "name": "seq_len",
+        "type": "int"
+      },
+      {
+        "name": "Q_heads",
+        "type": "int"
+      },
+      {
+        "name": "KV_heads",
+        "type": "int"
+      },
+      {
+        "name": "D",
+        "type": "int"
+      },
+      {
+        "name": "q",
+        "type": "float*",
+        "len_expr": "seq_len*Q_heads*D",
+        "init": {
+          "kind": "uniform",
+          "low": -0.5,
+          "high": 0.5
+        }
+      },
+      {
+        "name": "k",
+        "type": "float*",
+        "len_expr": "seq_len*KV_heads*D",
+        "init": {
+          "kind": "uniform",
+          "low": -0.5,
+          "high": 0.5
+        }
+      },
+      {
+        "name": "v",
+        "type": "float*",
+        "len_expr": "seq_len*KV_heads*D",
+        "init": {
+          "kind": "uniform",
+          "low": -0.5,
+          "high": 0.5
+        }
+      },
+      {
+        "name": "out",
+        "type": "float*",
+        "role": "output",
+        "len_expr": "seq_len*Q_heads*D"
+      }
+    ]
+  },
+  "target_backends": [
+    "cuda_sm121",
+    "cuda",
+    "metal",
+    "cpu"
+  ]
+}

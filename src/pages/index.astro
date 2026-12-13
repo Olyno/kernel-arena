@@ -1,0 +1,326 @@
+---
+import "../styles/arena.css";
+import challenges from "../data/challenges.json";
+import submissions from "../data/submissions.json";
+import history from "../data/history.json";
+import ComicHeroArt from "../components/ComicHeroArt.astro";
+import ProgressGraph from "../components/ProgressGraph.astro";
+import ChallengesExplorer from "../components/ChallengesExplorer.astro";
+import Leaderboard from "../components/Leaderboard.astro";
+
+const topSubmission = [...submissions].sort((a, b) => b.speedup_x - a.speedup_x)[0];
+const uniqueContributors = new Set(submissions.map((s) => s.contributor)).size;
+const sm121Count = challenges.filter((c) => c.priority === "sm121_priority").length;
+
+const backendTabs = [
+  { id: "All", label: "All" },
+  { id: "cuda_sm121", label: "SM121 (DGX Spark)" },
+  { id: "cuda", label: "CUDA" },
+  { id: "rocm", label: "ROCm" },
+  { id: "metal", label: "Metal" },
+  { id: "sycl", label: "SYCL" },
+  { id: "cpu", label: "CPU" },
+];
+
+const categoryPills = [
+  { id: "All", label: "All" },
+  { id: "gemm", label: "GEMM" },
+  { id: "moe", label: "MoE" },
+  { id: "attention", label: "Attention" },
+  { id: "recurrence", label: "Recurrence" },
+  { id: "norms", label: "Norms" },
+  { id: "sampling", label: "Sampling" },
+  { id: "quantization", label: "Quantization" },
+  { id: "spec", label: "Speculative" },
+  { id: "vision_media", label: "Vision & Media" },
+];
+---
+
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <title>Kernel Arena — Open Low-Level Kernel Leaderboard &amp; SM121 DGX Spark Hub</title>
+    <meta
+      name="description"
+      content="Neo-Brutalist Arena-First kernel optimization hub across GEMM, MoE, Attention, Recurrence, Norms, Sampling, Quantization, Speculative, and Vision for SM121 (DGX Spark), CUDA, ROCm, Metal, SYCL, and CPU."
+    />
+  </head>
+  <body>
+    <header class="masthead-strip">
+      <div class="container masthead-inner">
+        <span>ISSUE #05 // KERNEL ARENA // ALL CATEGORIES &amp; BACKENDS // SM121 DGX SPARK PRIORITY</span>
+        <nav class="masthead-nav" aria-label="Primary navigation">
+          <a href="#progress">Telemetry</a>
+          <a href="#challenges">Algorithms ({challenges.length})</a>
+          <a href="#leaderboard">Leaderboard ({submissions.length})</a>
+          <a href="#contribute">Add Algorithm</a>
+        </nav>
+      </div>
+    </header>
+
+    <main>
+      <section class="hero-section">
+        <div class="container hero-grid">
+          <div>
+            <span class="issue-tag">OPEN BENCHMARK &amp; MULTI-BACKEND CI VERIFIER</span>
+            <h1 class="hero-title">
+              SMASH THE <span class="highlight-block">ROOFLINE</span> WALL.
+            </h1>
+            <p class="hero-lead">
+              An <strong>Arena-First</strong>, kernel-language-only benchmark across <strong>SM121 (DGX Spark), CUDA, ROCm, Metal, SYCL, and CPU</strong>. Compete on <strong>{sm121Count} SM121 Priority</strong> engine kernels across <strong>9 domains</strong> — compiled natively and verified head-to-head against each backend's active <code>champion.&lt;ext&gt;</code> and C99 oracle.
+            </p>
+
+            <div class="hero-actions">
+              <a class="btn-comic btn-primary" href="#challenges">Explore {challenges.length} Algorithms &rarr;</a>
+              <a class="btn-comic btn-secondary" href="#leaderboard">View Champions</a>
+              <a class="btn-comic btn-tertiary" href="#contribute" title="See ADD_ALGORITHM.md and scripts/new_algorithm.py">
+                + Add Algorithm (ADD_ALGORITHM.md)
+              </a>
+            </div>
+
+            <div class="hero-stats-strip">
+              <div class="stat-sticker accent-yellow">
+                <span class="stat-label">Peak Speedup</span>
+                <span class="stat-value tnum">
+                  {topSubmission ? `${topSubmission.speedup_x.toFixed(2)}x` : "1.00x"}
+                </span>
+              </div>
+              <div class="stat-sticker accent-cyan">
+                <span class="stat-label">Verified Entries</span>
+                <span class="stat-value tnum">{submissions.length}</span>
+              </div>
+              <div class="stat-sticker">
+                <span class="stat-label">Contributors</span>
+                <span class="stat-value tnum">{uniqueContributors}</span>
+              </div>
+            </div>
+          </div>
+
+          <ComicHeroArt topGainLabel={topSubmission ? topSubmission.gain_label.toUpperCase() : "+100% FASTER"} />
+        </div>
+      </section>
+
+      <div class="filter-dock" role="region" aria-label="Algorithm and backend filter controls">
+        <div class="container filter-dock-stack">
+          <div class="filter-dock-inner">
+            <div class="filter-label">
+              <span>BACKEND:</span>
+              <div class="backend-tabs" role="group" aria-label="Filter by hardware backend">
+                {backendTabs.map((tab) => (
+                  <button
+                    type="button"
+                    class="backend-tab"
+                    data-backend-filter={tab.id}
+                    aria-pressed={tab.id === "All" ? "true" : "false"}
+                  >
+                    {tab.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+            <span id="active-filter-count" class="filter-count tnum">
+              SHOWING {submissions.length} OF {submissions.length} SUBMISSIONS · {challenges.length} ALGORITHMS
+            </span>
+          </div>
+
+          <div class="filter-dock-inner">
+            <div class="filter-label">
+              <span>CATEGORY:</span>
+              <div class="category-pills" role="group" aria-label="Filter by kernel category">
+                {categoryPills.map((cat) => (
+                  <button
+                    type="button"
+                    class="category-pill"
+                    data-category-filter={cat.id}
+                    aria-pressed={cat.id === "All" ? "true" : "false"}
+                  >
+                    {cat.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <button
+              type="button"
+              id="sm121-priority-toggle"
+              class="sm121-priority-toggle"
+              data-priority-toggle="sm121_priority"
+              aria-pressed="false"
+            >
+              <span>&#9889; SM121 DGX SPARK PRIORITY</span>
+            </button>
+          </div>
+        </div>
+      </div>
+
+      <ProgressGraph history={history} submissions={submissions} />
+      <ChallengesExplorer challenges={challenges} submissions={submissions} />
+      <Leaderboard submissions={submissions} />
+    </main>
+
+    <footer class="arena-footer">
+      <div class="container footer-inner">
+        <strong>KERNEL ARENA // ARENA-FIRST KERNEL-LANGUAGE GATE (.CU / .HIP / .METAL / .HPP / .C)</strong>
+        <span>
+          See <code>ADD_ALGORITHM.md</code> &amp; <code>scripts/new_algorithm.py</code> to propose new categories or beat existing champions.
+        </span>
+      </div>
+    </footer>
+
+    <script>
+      const backendButtons = Array.from(document.querySelectorAll<HTMLButtonElement>("[data-backend-filter]"));
+      const categoryButtons = Array.from(document.querySelectorAll<HTMLButtonElement>("[data-category-filter]"));
+      const priorityToggle = document.getElementById("sm121-priority-toggle") as HTMLButtonElement | null;
+
+      const leaderboardRows = Array.from(document.querySelectorAll<HTMLTableRowElement>("#leaderboard-table tbody tr"));
+      const challengeCards = Array.from(document.querySelectorAll<HTMLElement>("[data-challenge-card]"));
+      const challengeCells = Array.from(document.querySelectorAll<HTMLElement>("[data-challenge-backend]"));
+      const filterCountEl = document.getElementById("active-filter-count");
+      const challengesEmptyMsg = document.getElementById("challenges-empty-msg");
+      const leaderboardEmptyMsg = document.getElementById("leaderboard-empty-msg");
+
+      const totalSubs = leaderboardRows.length;
+
+      let selectedBackend = "All";
+      let selectedCategory = "All";
+      let onlySm121Priority = false;
+
+      function applyFilters() {
+        backendButtons.forEach((btn) => {
+          btn.setAttribute("aria-pressed", btn.dataset.backendFilter === selectedBackend ? "true" : "false");
+        });
+        categoryButtons.forEach((btn) => {
+          btn.setAttribute("aria-pressed", btn.dataset.categoryFilter === selectedCategory ? "true" : "false");
+        });
+        if (priorityToggle) {
+          priorityToggle.setAttribute("aria-pressed", onlySm121Priority ? "true" : "false");
+        }
+
+        let visibleSubs = 0;
+        leaderboardRows.forEach((row) => {
+          const matchBackend = selectedBackend === "All" || row.dataset.backend === selectedBackend;
+          const matchCat = selectedCategory === "All" || row.dataset.category === selectedCategory;
+          const matchPrio = !onlySm121Priority || row.dataset.priority === "sm121_priority";
+          const match = matchBackend && matchCat && matchPrio;
+          row.style.display = match ? "" : "none";
+          if (match) {
+            visibleSubs += 1;
+            const rankCell = row.cells[0];
+            if (rankCell) rankCell.textContent = `#${visibleSubs}`;
+          }
+        });
+
+        let visibleCards = 0;
+        challengeCards.forEach((card) => {
+          const matchCat = selectedCategory === "All" || card.dataset.category === selectedCategory;
+          const matchPrio = !onlySm121Priority || card.dataset.priority === "sm121_priority";
+          const match = matchCat && matchPrio;
+          card.style.display = match ? "" : "none";
+          if (match) visibleCards += 1;
+        });
+
+        challengeCells.forEach((cell) => {
+          const isMatch = selectedBackend !== "All" && cell.dataset.challengeBackend === selectedBackend;
+          cell.classList.toggle("is-highlighted", isMatch);
+        });
+
+        if (challengesEmptyMsg) {
+          challengesEmptyMsg.style.display = visibleCards === 0 ? "block" : "none";
+        }
+        if (leaderboardEmptyMsg) {
+          leaderboardEmptyMsg.style.display = visibleSubs === 0 ? "block" : "none";
+        }
+
+        if (filterCountEl) {
+          const prioTag = onlySm121Priority ? " · SM121 PRIORITY" : "";
+          filterCountEl.textContent =
+            `SHOWING ${visibleSubs} OF ${totalSubs} SUBMISSIONS · ${visibleCards} ALGORITHMS${prioTag}`;
+        }
+      }
+
+      backendButtons.forEach((btn) => {
+        btn.addEventListener("click", () => {
+          selectedBackend = btn.dataset.backendFilter || "All";
+          applyFilters();
+        });
+      });
+
+      categoryButtons.forEach((btn) => {
+        btn.addEventListener("click", () => {
+          selectedCategory = btn.dataset.categoryFilter || "All";
+          applyFilters();
+        });
+      });
+
+      if (priorityToggle) {
+        priorityToggle.addEventListener("click", () => {
+          onlySm121Priority = !onlySm121Priority;
+          applyFilters();
+        });
+      }
+
+      // Progress Graph series toggles & tooltips
+      const allSeriesKeys = ["ALL", "cuda_sm121", "cuda", "rocm", "metal", "sycl", "cpu"];
+      const seriesPills = Array.from(document.querySelectorAll<HTMLButtonElement>("[data-series]"));
+      const seriesLines = Array.from(document.querySelectorAll<SVGElement>("[data-series-line]"));
+      const seriesNodes = Array.from(document.querySelectorAll<SVGGElement>("[data-series-node]"));
+      const activeSeries = new Set(allSeriesKeys);
+
+      function syncGraphSeries() {
+        seriesPills.forEach((pill) => {
+          const s = pill.dataset.series || "";
+          pill.classList.toggle("active", activeSeries.has(s));
+        });
+        seriesLines.forEach((line) => {
+          const s = line.dataset.seriesLine || "";
+          line.style.display = activeSeries.has(s) ? "" : "none";
+        });
+        seriesNodes.forEach((node) => {
+          const s = node.dataset.seriesNode || "";
+          const show = activeSeries.has(s) || (activeSeries.has("ALL") && activeSeries.size === 1);
+          node.style.display = show ? "" : "none";
+        });
+      }
+
+      seriesPills.forEach((pill) => {
+        pill.addEventListener("click", () => {
+          const key = pill.dataset.series || "";
+          if (key === "ALL") {
+            if (activeSeries.size === allSeriesKeys.length) {
+              activeSeries.clear();
+              activeSeries.add("ALL");
+            } else {
+              allSeriesKeys.forEach((k) => activeSeries.add(k));
+            }
+          } else {
+            if (activeSeries.has(key)) {
+              activeSeries.delete(key);
+            } else {
+              activeSeries.add(key);
+            }
+          }
+          syncGraphSeries();
+        });
+      });
+
+      const ttTitle = document.getElementById("tt-title");
+      const ttMeta = document.getElementById("tt-meta");
+      const ttGain = document.getElementById("tt-gain");
+
+      function showNodeTooltip(node: SVGGElement) {
+        if (ttTitle) ttTitle.textContent = `${node.dataset.backend} // ${node.dataset.label}`;
+        if (ttMeta) {
+          ttMeta.textContent = ` — ${node.dataset.challenge} by ${node.dataset.contributor} (PR ${node.dataset.pr}, ${node.dataset.date})`;
+        }
+        if (ttGain) ttGain.textContent = `${node.dataset.gain} (${node.dataset.speedup})`;
+      }
+
+      seriesNodes.forEach((node) => {
+        node.addEventListener("mouseenter", () => showNodeTooltip(node));
+        node.addEventListener("focus", () => showNodeTooltip(node));
+      });
+    </script>
+  </body>
+</html>

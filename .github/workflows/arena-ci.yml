@@ -1,0 +1,111 @@
+name: Kernel Arena CI
+
+on:
+  pull_request:
+    paths:
+      - "algorithms/**"
+      - "submissions/**"
+      - "scripts/**"
+      - "tests/**"
+  push:
+    branches:
+      - main
+
+permissions:
+  contents: read
+  pull-requests: write
+  pages: write
+  id-token: write
+
+jobs:
+  verify-and-bench:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Verify Engine Sync & No Python Submissions
+        run: python3 scripts/bench.py --sync-check
+
+      - name: Run Arena Unit Tests
+        run: python3 -m unittest discover -s tests -v
+
+      - name: Benchmark Changed or Champion Kernel
+        id: bench
+        run: |
+          mkdir -p artifacts
+          TARGET_SUB="algorithms/gemm/nvfp4_gemv/backends/cpu/champion.c"
+          ALGO="gemm/nvfp4_gemv"
+          BACKEND="cpu"
+          if [ "${{ github.event_name }}" = "pull_request" ]; then
+            CHANGED=$(git diff --name-only origin/${{ github.base_ref }}...HEAD -- 'submissions/**/*.c' 'submissions/**/*.cu' 'submissions/**/*.hip' 'submissions/**/*.metal' 'submissions/**/*.hpp' 'submissions/**/*.comp' | head -n 1 || true)
+            if [ -n "$CHANGED" ]; then
+              TARGET_SUB="$CHANGED"
+              ALGO=$(echo "$CHANGED" | awk -F/ '{print $2 "/" $3}')
+              BACKEND=$(echo "$CHANGED" | awk -F/ '{print $4}')
+            fi
+          fi
+          python3 scripts/bench.py \
+            --algo "$ALGO" \
+            --submission "$TARGET_SUB" \
+            --backend "$BACKEND" \
+            --output artifacts/bench_result.json \
+            --strict-kernel-lang \
+            --strict
+
+      - name: Generate PR Benchmark Report
+        run: |
+          python3 scripts/ci_bot.py \
+            --bench-json artifacts/bench_result.json \
+            --submissions src/data/submissions.json \
+            --history src/data/history.json \
+            --comment-out artifacts/pr_comment.md \
+            --contributor "@${{ github.actor }}" \
+            --pr-number "${{ github.event.pull_request.number || 0 }}"
+
+      - name: Comment Benchmark Report on PR
+        if: github.event_name == 'pull_request'
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const fs = require('fs');
+            const body = fs.readFileSync('artifacts/pr_comment.md', 'utf8');
+            await github.rest.issues.createComment({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              issue_number: context.issue.number,
+              body
+            });
+
+  build-and-deploy-site:
+    needs: verify-and-bench
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@v2
+
+      - name: Install and build Astro site
+        run: |
+          bun install --frozen-lockfile || bun install
+          ASTRO_TELEMETRY_DISABLED=1 bun run build
+
+      - name: Upload GitHub Pages artifact
+        if: github.ref == 'refs/heads/main' && github.event_name == 'push'
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: dist
+
+      - name: Deploy to GitHub Pages
+        if: github.ref == 'refs/heads/main' && github.event_name == 'push'
+        id: deployment
+        uses: actions/deploy-pages@v4

@@ -1,0 +1,79 @@
+{
+  "id": "dflash2_dspine",
+  "category": "spec",
+  "title": "Speculative Tree Verification & Early Probe",
+  "priority": "sm121_priority",
+  "summary": "Speculative tree hidden-state RMS & parent cosine similarity probe for DFlash2 / DSpine early-divergence abort.",
+  "engine_sources": [
+    "engine/cuda/nie_dflash2.cu",
+    "engine/cuda/dspine_gpu.cu",
+    "engine/cuda/nie_mtp_draft.cu",
+    "engine/cuda/nie_mtp_kernels_head.cu",
+    "engine/cuda/nie_mtp_kernels_moe1.cu",
+    "engine/cuda/nie_mtp_kernels_qsa.cu",
+    "engine/cuda/nie_early_abort.cu",
+    "engine/cuda/nie_pingpong.cu",
+    "engine/backend/hip_kernels.hip",
+    "engine/backend/metal_kernels.metal"
+  ],
+  "shapes": {
+    "target": {
+      "rows": 32,
+      "dim": 2048
+    },
+    "verify": {
+      "rows": 8,
+      "dim": 64
+    }
+  },
+  "seed": 4219,
+  "bytes_moved_target": 262144,
+  "tolerances": {
+    "max_abs_err": 0.0001,
+    "rel_l2": 0.0001
+  },
+  "metric_unit": "us",
+  "c_abi": {
+    "symbol": "dflash2_dspine_run",
+    "args": [
+      {
+        "name": "rows",
+        "type": "int"
+      },
+      {
+        "name": "dim",
+        "type": "int"
+      },
+      {
+        "name": "hidden",
+        "type": "float*",
+        "len_expr": "rows*dim",
+        "init": {
+          "kind": "uniform",
+          "low": -1.0,
+          "high": 1.0
+        }
+      },
+      {
+        "name": "parent_idx",
+        "type": "int32*",
+        "len_expr": "rows",
+        "init": {
+          "kind": "parent_indices"
+        }
+      },
+      {
+        "name": "out",
+        "type": "float*",
+        "role": "output",
+        "len_expr": "rows*2"
+      }
+    ]
+  },
+  "target_backends": [
+    "cuda_sm121",
+    "rocm",
+    "metal",
+    "cpu"
+  ]
+}

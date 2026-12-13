@@ -1,0 +1,125 @@
+{
+  "id": "qsa_decode",
+  "category": "attention",
+  "title": "Quantized Sparse-KV Decode Attn",
+  "priority": "sm121_priority",
+  "summary": "Split-KV GQA 8:1 decode attention over per-token quantized INT8 KV caches with online softmax.",
+  "engine_sources": [
+    "engine/cuda/nie_qsa_decode.cu",
+    "engine/cuda/nie_qsa_lanes_dpos.cu",
+    "engine/cuda/nie_qsa_tc_helpers.cuh",
+    "engine/backend/hip_kernels.hip",
+    "engine/backend/metal_kernels.metal",
+    "engine/backend/cpu_backend.c"
+  ],
+  "shapes": {
+    "target": {
+      "B": 1,
+      "Q_heads": 32,
+      "KV_heads": 4,
+      "D": 128,
+      "seq_len": 4096
+    },
+    "verify": {
+      "B": 1,
+      "Q_heads": 8,
+      "KV_heads": 2,
+      "D": 32,
+      "seq_len": 64
+    }
+  },
+  "seed": 4207,
+  "bytes_moved_target": 25231360,
+  "tolerances": {
+    "max_abs_err": 0.0005,
+    "rel_l2": 0.0005
+  },
+  "metric_unit": "GB/s",
+  "c_abi": {
+    "symbol": "qsa_decode_run",
+    "args": [
+      {
+        "name": "B",
+        "type": "int"
+      },
+      {
+        "name": "Q_heads",
+        "type": "int"
+      },
+      {
+        "name": "KV_heads",
+        "type": "int"
+      },
+      {
+        "name": "D",
+        "type": "int"
+      },
+      {
+        "name": "seq_len",
+        "type": "int"
+      },
+      {
+        "name": "q",
+        "type": "float*",
+        "len_expr": "B*Q_heads*D",
+        "init": {
+          "kind": "uniform",
+          "low": -1.0,
+          "high": 1.0
+        }
+      },
+      {
+        "name": "k_q",
+        "type": "int8*",
+        "len_expr": "B*KV_heads*seq_len*D",
+        "init": {
+          "kind": "randint",
+          "low": -120,
+          "high": 120
+        }
+      },
+      {
+        "name": "v_q",
+        "type": "int8*",
+        "len_expr": "B*KV_heads*seq_len*D",
+        "init": {
+          "kind": "randint",
+          "low": -120,
+          "high": 120
+        }
+      },
+      {
+        "name": "k_scale",
+        "type": "float*",
+        "len_expr": "B*KV_heads*seq_len",
+        "init": {
+          "kind": "uniform",
+          "low": 0.004,
+          "high": 0.015
+        }
+      },
+      {
+        "name": "v_scale",
+        "type": "float*",
+        "len_expr": "B*KV_heads*seq_len",
+        "init": {
+          "kind": "uniform",
+          "low": 0.004,
+          "high": 0.015
+        }
+      },
+      {
+        "name": "out",
+        "type": "float*",
+        "role": "output",
+        "len_expr": "B*Q_heads*D"
+      }
+    ]
+  },
+  "target_backends": [
+    "cuda_sm121",
+    "rocm",
+    "metal",
+    "cpu"
+  ]
+}

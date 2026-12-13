@@ -1,0 +1,82 @@
+{
+  "id": "bf16_gemv_gemm",
+  "category": "gemm",
+  "title": "BF16 Batched GEMV & Prefill GEMM",
+  "priority": "sm121_priority",
+  "summary": "Multi-input batched BF16 GEMV & tiled prefill GEMM reusing weight rows across K tokens in registers.",
+  "engine_sources": [
+    "engine/cuda/nie_gemv_bf16.cu",
+    "engine/cuda/nie_prefill_gemm_bf16.cu",
+    "engine/cuda/nie_prefill_gemm_w4a16.cu",
+    "engine/backend/hip_kernels.hip",
+    "engine/backend/sycl_xmx_kernels.hpp"
+  ],
+  "shapes": {
+    "target": {
+      "M": 4,
+      "N": 4096,
+      "K": 4096
+    },
+    "verify": {
+      "M": 4,
+      "N": 64,
+      "K": 128
+    }
+  },
+  "seed": 4204,
+  "bytes_moved_target": 33685504,
+  "tolerances": {
+    "max_abs_err": 0.05,
+    "rel_l2": 0.005
+  },
+  "metric_unit": "GB/s",
+  "c_abi": {
+    "symbol": "bf16_gemv_gemm_run",
+    "args": [
+      {
+        "name": "M",
+        "type": "int"
+      },
+      {
+        "name": "N",
+        "type": "int"
+      },
+      {
+        "name": "K",
+        "type": "int"
+      },
+      {
+        "name": "a",
+        "type": "float*",
+        "len_expr": "M*K",
+        "init": {
+          "kind": "uniform",
+          "low": -1.0,
+          "high": 1.0
+        }
+      },
+      {
+        "name": "w",
+        "type": "float*",
+        "len_expr": "N*K",
+        "init": {
+          "kind": "uniform",
+          "low": -1.0,
+          "high": 1.0
+        }
+      },
+      {
+        "name": "out",
+        "type": "float*",
+        "role": "output",
+        "len_expr": "M*N"
+      }
+    ]
+  },
+  "target_backends": [
+    "cuda_sm121",
+    "rocm",
+    "sycl",
+    "cpu"
+  ]
+}

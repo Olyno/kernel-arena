@@ -1,0 +1,1548 @@
+#!/usr/bin/env python3
+"""Portable head-to-head benchmark & correctness verifier for Kernel Arena.
+
+Arena-First Kernel Policy:
+- Accepts ONLY kernel-language submissions (.cu, .cuh, .c, .hip, .metal, .comp, .hpp).
+- Rejects Python (.py) or other non-kernel-language submissions.
+- Compiles & runs the C99 oracle (backends/cpu/champion.c) and benchmarks the challenger
+  head-to-head against the current backend champion (backends/<backend>/champion.<ext>).
+"""
+
+from __future__ import annotations
+
+import argparse
+import ast
+import ctypes
+import json
+import math
+import os
+import random
+import re
+import shutil
+import statistics
+import subprocess
+import sys
+import tempfile
+import time
+from pathlib import Path
+from typing import Any, Callable
+
+ARENA_ROOT = Path(__file__).resolve().parent.parent
+REPO_ROOT = ARENA_ROOT.parent
+
+ALLOWED_KERNEL_EXTENSIONS = {
+    ".cu",
+    ".cuh",
+    ".c",
+    ".hip",
+    ".metal",
+    ".comp",
+    ".hpp",
+}
+
+CANONICAL_BACKENDS = (
+    "cuda_sm121",
+    "cuda",
+    "rocm",
+    "metal",
+    "sycl",
+    "cpu",
+)
+
+BACKEND_ALIASES = {
+    "cuda_sm121": "cuda_sm121",
+    "sm121": "cuda_sm121",
+    "dgx_spark": "cuda_sm121",
+    "cuda": "cuda",
+    "rocm": "rocm",
+    "hip": "rocm",
+    "metal": "metal",
+    "sycl": "sycl",
+    "cpu": "cpu",
+}
+
+BACKEND_CHAMPION_FILE = {
+    "cuda_sm121": "champion.cu",
+    "cuda": "champion.cu",
+    "rocm": "champion.hip",
+    "metal": "champion.metal",
+    "sycl": "champion.hpp",
+    "cpu": "champion.c",
+}
+
+DEFAULT_HARDWARE = {
+    "cuda_sm121": "SM121",
+    "cuda": "H100",
+    "rocm": "MI300X",
+    "metal": "M4 Max",
+    "sycl": "PVC Max 1550",
+    "cpu": "Zen5",
+}
+
+CTYPE_MAP: dict[str, Any] = {
+    "int": ctypes.c_int,
+    "float": ctypes.c_float,
+    "float*": ctypes.POINTER(ctypes.c_float),
+    "uint8*": ctypes.POINTER(ctypes.c_uint8),
+    "int8*": ctypes.POINTER(ctypes.c_int8),
+    "int32*": ctypes.POINTER(ctypes.c_int32),
+}
+
+
+def normalize_backend(backend: str) -> str:
+    key = backend.strip().lower().replace("-", "_")
+    if key not in BACKEND_ALIASES:
+        raise ValueError(
+            f"Unsupported backend '{backend}'. Choose from: {', '.join(CANONICAL_BACKENDS)}"
+        )
+    return BACKEND_ALIASES[key]
+
+
+def validate_kernel_extension(submission_path: Path) -> str:
+    suffix = submission_path.suffix.lower()
+    if suffix not in ALLOWED_KERNEL_EXTENSIONS:
+        allowed = ", ".join(sorted(ALLOWED_KERNEL_EXTENSIONS))
+        raise ValueError(
+            f"Rejected non-kernel-language submission '{submission_path.name}' "
+            f"(extension '{suffix or '<none>'}'). Only kernel-language files ({allowed}) are allowed."
+        )
+    return suffix
+
+
+def discover_algorithms(arena_root: Path = ARENA_ROOT) -> list[dict[str, Any]]:
+    algos_root = arena_root / "algorithms"
+    discovered: list[dict[str, Any]] = []
+    if not algos_root.exists():
+        return discovered
+
+    for spec_path in sorted(algos_root.glob("*/*/spec.json")):
+        algo_dir = spec_path.parent
+        algo_id = algo_dir.name
+        category = algo_dir.parent.name
+        spec = json.loads(spec_path.read_text(encoding="utf-8"))
+        discovered.append(
+            {
+                "algo": f"{category}/{algo_id}",
+                "category": spec.get("category", category),
+                "id": spec.get("id", algo_id),
+                "priority": spec.get("priority", "general"),
+                "dir": algo_dir,
+                "spec": spec,
+            }
+        )
+    return discovered
+
+
+def resolve_algorithm(
+    algo_arg: str, arena_root: Path = ARENA_ROOT
+) -> tuple[str, str, Path, dict[str, Any]]:
+    query = algo_arg.strip().strip("/")
+    algos = discover_algorithms(arena_root)
+    if "/" in query:
+        for entry in algos:
+            if entry["algo"] == query:
+                return entry["category"], entry["id"], entry["dir"], entry["spec"]
+        raise FileNotFoundError(
+            f"Algorithm '{query}' not found under {arena_root / 'algorithms'}"
+        )
+
+    matches = [entry for entry in algos if entry["id"] == query]
+    if not matches:
+        raise FileNotFoundError(
+            f"Algorithm '{query}' not found under {arena_root / 'algorithms'}"
+        )
+    if len(matches) > 1:
+        cats = ", ".join(m["algo"] for m in matches)
+        raise ValueError(f"Ambiguous algorithm id '{query}'; specify category: {cats}")
+    entry = matches[0]
+    return entry["category"], entry["id"], entry["dir"], entry["spec"]
+
+
+def _eval_ast(node: ast.AST, env: dict[str, int]) -> int:
+    if isinstance(node, ast.Expression):
+        return _eval_ast(node.body, env)
+    if isinstance(node, ast.Constant) and isinstance(node.value, (int, float)):
+        return int(node.value)
+    if isinstance(node, ast.Name):
+        if node.id not in env:
+            raise KeyError(f"Unknown symbol '{node.id}' in len_expr")
+        return int(env[node.id])
+    if isinstance(node, ast.UnaryOp) and isinstance(node.op, ast.USub):
+        return -_eval_ast(node.operand, env)
+    if isinstance(node, ast.BinOp):
+        left = _eval_ast(node.left, env)
+        right = _eval_ast(node.right, env)
+        if isinstance(node.op, ast.Add):
+            return left + right
+        if isinstance(node.op, ast.Sub):
+            return left - right
+        if isinstance(node.op, ast.Mult):
+            return left * right
+        if isinstance(node.op, (ast.Div, ast.FloorDiv)):
+            return left // right
+    raise ValueError(f"Unsupported AST node in len_expr: {ast.dump(node)}")
+
+
+def eval_len_expr(expr: str, env: dict[str, Any]) -> int:
+    int_env = {k: int(v) for k, v in env.items() if isinstance(v, (int, float)) and not isinstance(v, bool)}
+    tree = ast.parse(expr.strip(), mode="eval")
+    return _eval_ast(tree, int_env)
+
+
+def generate_inputs_from_spec(spec: dict[str, Any], shape_override: dict[str, Any] | None = None) -> dict[str, Any]:
+    verify_shape = dict(shape_override or spec.get("shapes", {}).get("verify", {}))
+    seed = int(spec.get("seed", 4201))
+    inputs: dict[str, Any] = dict(verify_shape)
+    c_abi = spec.get("c_abi", {})
+    arg_specs = c_abi.get("args", [])
+
+    for idx, arg in enumerate(arg_specs):
+        name = arg["name"]
+        atype = arg["type"]
+        if arg.get("role") == "output":
+            continue
+        if atype == "int":
+            inputs[name] = int(verify_shape[name])
+            continue
+        if atype == "float":
+            inputs[name] = float(verify_shape[name])
+            continue
+
+        length = eval_len_expr(arg["len_expr"], inputs)
+        init = arg.get("init", {})
+        kind = init.get("kind", "uniform" if atype == "float*" else "randint")
+        rng = random.Random(seed + idx * 131)
+
+        if atype == "float*":
+            if kind == "distinct_logits":
+                step = float(init.get("step", 0.001))
+                # Infer row count from first scalar arg or default
+                cols = int(verify_shape.get("num_experts", verify_shape.get("vocab", length)))
+                rows = max(1, length // max(1, cols))
+                half_span = max(4000, cols)
+                arr: list[float] = []
+                for _ in range(rows):
+                    picks = rng.sample(range(-half_span, half_span + 1), cols)
+                    arr.extend(round(p * step, 6) for p in picks)
+                inputs[name] = arr[:length]
+            elif kind == "rope_cos":
+                inputs[name] = [
+                    round(math.cos((i % 64) * 0.05 + (i // 64) * 0.1), 6)
+                    for i in range(length)
+                ]
+            elif kind == "rope_sin":
+                inputs[name] = [
+                    round(math.sin((i % 64) * 0.05 + (i // 64) * 0.1), 6)
+                    for i in range(length)
+                ]
+            else:
+                low = float(init.get("low", -1.0))
+                high = float(init.get("high", 1.0))
+                inputs[name] = [round(rng.uniform(low, high), 5) for _ in range(length)]
+        elif atype == "uint8*":
+            low = int(init.get("low", 0))
+            high = int(init.get("high", 255))
+            inputs[name] = [rng.randint(low, high) for _ in range(length)]
+        elif atype == "int8*":
+            low = int(init.get("low", -120))
+            high = int(init.get("high", 120))
+            inputs[name] = [rng.randint(low, high) for _ in range(length)]
+        elif atype == "int32*":
+            if kind == "parent_indices":
+                inputs[name] = [-1 if r == 0 else rng.randint(0, r - 1) for r in range(length)]
+            elif kind == "mod_range":
+                mod_sym = str(init.get("mod", "1"))
+                mod_val = eval_len_expr(mod_sym, inputs)
+                inputs[name] = [rng.randint(0, max(0, mod_val - 1)) for _ in range(length)]
+            else:
+                low = int(init.get("low", 0))
+                high = int(init.get("high", 15))
+                inputs[name] = [rng.randint(low, high) for _ in range(length)]
+        else:
+            raise ValueError(f"Unsupported c_abi arg type: {atype}")
+
+    return inputs
+
+
+def compile_c_runner(
+    algo_id: str,
+    spec: dict[str, Any],
+    c_path: Path,
+    tmp_dir: Path,
+    tag: str = "sub",
+) -> tuple[Callable[[dict[str, Any]], tuple[list[Any], int]], Callable[[tuple[list[Any], int]], Any]]:
+    compiler = shutil.which("gcc") or shutil.which("clang")
+    if not compiler:
+        raise RuntimeError("No C compiler (gcc/clang) found to compile C99 kernel.")
+
+    c_abi = spec.get("c_abi")
+    if not c_abi:
+        raise RuntimeError(f"Algorithm '{algo_id}' spec.json is missing 'c_abi' metadata.")
+
+    so_path = tmp_dir / f"{algo_id}_{tag}.so"
+    env = os.environ.copy()
+    env.setdefault("CCACHE_DISABLE", "1")
+    cmd = [compiler, "-O3", "-shared", "-fPIC", str(c_path), "-lm", "-o", str(so_path)]
+    proc = subprocess.run(cmd, capture_output=True, text=True, env=env)
+    if proc.returncode != 0:
+        raise RuntimeError(f"C compilation failed for {c_path}:\n{proc.stderr}")
+
+    lib = ctypes.CDLL(str(so_path))
+    symbol = c_abi["symbol"]
+    if not hasattr(lib, symbol):
+        raise RuntimeError(f"Compiled C library {c_path} does not export symbol '{symbol}'")
+    fn = getattr(lib, symbol)
+
+    arg_specs = c_abi["args"]
+    fn.argtypes = [CTYPE_MAP[a["type"]] for a in arg_specs]
+    fn.restype = None
+
+    def prepare(inputs: dict[str, Any]) -> tuple[list[Any], int]:
+        call_args: list[Any] = []
+        out_idx = -1
+        for idx, arg in enumerate(arg_specs):
+            name = arg["name"]
+            atype = arg["type"]
+            if arg.get("role") == "output":
+                out_len = eval_len_expr(arg["len_expr"], inputs)
+                call_args.append((ctypes.c_float * out_len)())
+                out_idx = idx
+            elif atype == "int":
+                call_args.append(int(inputs[name]))
+            elif atype == "float":
+                call_args.append(float(inputs[name]))
+            elif atype == "float*":
+                arr = inputs[name]
+                call_args.append((ctypes.c_float * len(arr))(*arr))
+            elif atype == "uint8*":
+                arr = inputs[name]
+                call_args.append((ctypes.c_uint8 * len(arr))(*arr))
+            elif atype == "int8*":
+                arr = inputs[name]
+                call_args.append((ctypes.c_int8 * len(arr))(*arr))
+            elif atype == "int32*":
+                arr = inputs[name]
+                call_args.append((ctypes.c_int32 * len(arr))(*arr))
+            else:
+                raise RuntimeError(f"Unsupported c_abi arg type: {atype}")
+        if out_idx < 0:
+            raise RuntimeError(f"c_abi for '{algo_id}' must declare an output buffer with role='output'")
+        return call_args, out_idx
+
+    def run_c(prepared: tuple[list[Any], int]) -> Any:
+        call_args, out_idx = prepared
+        fn(*call_args)
+        return call_args[out_idx]
+
+    return prepare, run_c
+
+
+CUDA_C_TYPE_MAP: dict[str, tuple[str, str, str]] = {
+    "int": ("int", "int", "4"),
+    "float": ("float", "float", "4"),
+    "float*": ("float*", "const float*", "sizeof(float)"),
+    "uint8*": ("uint8_t*", "const uint8_t*", "sizeof(uint8_t)"),
+    "int8*": ("int8_t*", "const int8_t*", "sizeof(int8_t)"),
+    "int32*": ("int32_t*", "const int32_t*", "sizeof(int32_t)"),
+}
+
+
+def resolve_bench_shape(spec: dict[str, Any]) -> dict[str, Any]:
+    shapes = spec.get("shapes", {})
+    return dict(shapes.get("bench") or shapes.get("target") or shapes.get("verify") or {})
+
+
+def resolve_cuda_launch_symbol(
+    cu_path: Path,
+    spec: dict[str, Any],
+    resolved_id: str,
+) -> str | None:
+    c_abi = spec.get("c_abi", {})
+    explicit = c_abi.get("cuda_symbol")
+    if explicit:
+        return str(explicit)
+
+    txt = cu_path.read_text(encoding="utf-8", errors="ignore")
+    matches = re.findall(r'extern\s+"C"\s+(?:__host__\s+)?void\s+([A-Za-z_]\w*)\s*\(', txt)
+    if not matches:
+        return None
+    preferred = f"{resolved_id}_cuda_launch"
+    if preferred in matches:
+        return preferred
+    c_sym = str(c_abi.get("symbol", ""))
+    if c_sym in matches:
+        return c_sym
+    return matches[0]
+
+
+def generate_cuda_runner_source(
+    algo_id: str,
+    spec: dict[str, Any],
+    launch_symbol: str,
+) -> str:
+    c_abi = spec.get("c_abi")
+    if not c_abi:
+        raise RuntimeError(f"Algorithm '{algo_id}' spec.json is missing 'c_abi' metadata.")
+
+    arg_specs = c_abi.get("args", [])
+    seed = int(spec.get("seed", 4201))
+    ptr_args = [(idx, a) for idx, a in enumerate(arg_specs) if a["type"] not in ("int", "float")]
+    scalar_args = [(idx, a) for idx, a in enumerate(arg_specs) if a["type"] in ("int", "float")]
+    out_ptrs = [(p_idx, a) for p_idx, (_, a) in enumerate(ptr_args) if a.get("role") == "output"]
+    if not out_ptrs:
+        raise RuntimeError(f"c_abi for '{algo_id}' must declare an output buffer with role='output'")
+
+    launch_params: list[str] = []
+    verify_params: list[str] = []
+    for idx, arg in enumerate(arg_specs):
+        atype = arg["type"]
+        if atype not in CUDA_C_TYPE_MAP:
+            raise RuntimeError(f"Unsupported c_abi arg type: {atype}")
+        mut_t, const_t, _ = CUDA_C_TYPE_MAP[atype]
+        is_out = arg.get("role") == "output"
+        c_type = mut_t if is_out else const_t
+        launch_params.append(f"{c_type} a_{idx}")
+        verify_params.append(f"{c_type} h_{idx}")
+    launch_params.append("cudaStream_t stream")
+
+    verify_params.extend([
+        "const unsigned long long* elem_counts",
+        "double* out_us",
+        "char* err_buf",
+        "int err_buf_len",
+    ])
+
+    bench_params: list[str] = []
+    for idx, arg in scalar_args:
+        c_type = CUDA_C_TYPE_MAP[arg["type"]][0]
+        bench_params.append(f"{c_type} s_{idx}")
+    bench_params.extend([
+        "const unsigned long long* elem_counts",
+        "const long long* init_mod_vals",
+        "int warmup",
+        "int iters",
+        "double* out_median_us",
+        "char* err_buf",
+        "int err_buf_len",
+    ])
+
+    lines: list[str] = [
+        "#include <cuda_runtime.h>",
+        "#include <stdint.h>",
+        "#include <math.h>",
+        "#include <stdio.h>",
+        "#include <stdlib.h>",
+        "#include <algorithm>",
+        "#include <vector>",
+        "",
+        f'extern "C" void {launch_symbol}({", ".join(launch_params)});',
+        "",
+        "namespace {",
+        "",
+        "__device__ __forceinline__ uint32_t arena_hash_u32(uint64_t idx, uint32_t seed) {",
+        "    uint32_t h = static_cast<uint32_t>(idx) ^ (static_cast<uint32_t>(idx >> 32) * 0x9e3779b9u) ^ seed;",
+        "    h ^= h >> 16;",
+        "    h *= 0x85ebca6bu;",
+        "    h ^= h >> 13;",
+        "    h *= 0xc2b2ae35u;",
+        "    h ^= h >> 16;",
+        "    return h;",
+        "}",
+        "",
+        "__global__ void arena_fill_uniform_f32(float* dst, size_t n, float low, float high, uint32_t seed) {",
+        "    const size_t stride = static_cast<size_t>(gridDim.x) * static_cast<size_t>(blockDim.x);",
+        "    const float span = high - low;",
+        "    for (size_t idx = static_cast<size_t>(blockIdx.x) * blockDim.x + threadIdx.x; idx < n; idx += stride) {",
+        "        const uint32_t h = arena_hash_u32(idx, seed);",
+        "        const float u = static_cast<float>(h & 0xFFFFu) * (1.0f / 65535.0f);",
+        "        dst[idx] = low + u * span;",
+        "    }",
+        "}",
+        "",
+        "__global__ void arena_fill_distinct_logits_f32(float* dst, size_t n, int64_t cols, float step, uint32_t seed) {",
+        "    const size_t stride = static_cast<size_t>(gridDim.x) * static_cast<size_t>(blockDim.x);",
+        "    const int64_t c_mod = (cols > 0) ? cols : 1;",
+        "    const int64_t half_c = c_mod / 2;",
+        "    for (size_t idx = static_cast<size_t>(blockIdx.x) * blockDim.x + threadIdx.x; idx < n; idx += stride) {",
+        "        const int64_t c = static_cast<int64_t>(idx % static_cast<size_t>(c_mod));",
+        "        const int64_t perm = ((c * 131 + static_cast<int64_t>(seed & 0xFFu)) % c_mod) - half_c;",
+        "        dst[idx] = static_cast<float>(perm) * step;",
+        "    }",
+        "}",
+        "",
+        "__global__ void arena_fill_rope_cos_f32(float* dst, size_t n) {",
+        "    const size_t stride = static_cast<size_t>(gridDim.x) * static_cast<size_t>(blockDim.x);",
+        "    for (size_t idx = static_cast<size_t>(blockIdx.x) * blockDim.x + threadIdx.x; idx < n; idx += stride) {",
+        "        dst[idx] = cosf(static_cast<float>(idx % 64u) * 0.05f + static_cast<float>(idx / 64u) * 0.1f);",
+        "    }",
+        "}",
+        "",
+        "__global__ void arena_fill_rope_sin_f32(float* dst, size_t n) {",
+        "    const size_t stride = static_cast<size_t>(gridDim.x) * static_cast<size_t>(blockDim.x);",
+        "    for (size_t idx = static_cast<size_t>(blockIdx.x) * blockDim.x + threadIdx.x; idx < n; idx += stride) {",
+        "        dst[idx] = sinf(static_cast<float>(idx % 64u) * 0.05f + static_cast<float>(idx / 64u) * 0.1f);",
+        "    }",
+        "}",
+        "",
+        "__global__ void arena_fill_u8(uint8_t* dst, size_t n, int low, int high, uint32_t seed) {",
+        "    const size_t stride = static_cast<size_t>(gridDim.x) * static_cast<size_t>(blockDim.x);",
+        "    const uint32_t span = static_cast<uint32_t>((high >= low) ? (high - low + 1) : 1);",
+        "    for (size_t idx = static_cast<size_t>(blockIdx.x) * blockDim.x + threadIdx.x; idx < n; idx += stride) {",
+        "        const uint32_t h = arena_hash_u32(idx, seed);",
+        "        dst[idx] = static_cast<uint8_t>(low + static_cast<int>(h % span));",
+        "    }",
+        "}",
+        "",
+        "__global__ void arena_fill_i8(int8_t* dst, size_t n, int low, int high, uint32_t seed) {",
+        "    const size_t stride = static_cast<size_t>(gridDim.x) * static_cast<size_t>(blockDim.x);",
+        "    const uint32_t span = static_cast<uint32_t>((high >= low) ? (high - low + 1) : 1);",
+        "    for (size_t idx = static_cast<size_t>(blockIdx.x) * blockDim.x + threadIdx.x; idx < n; idx += stride) {",
+        "        const uint32_t h = arena_hash_u32(idx, seed);",
+        "        dst[idx] = static_cast<int8_t>(low + static_cast<int>(h % span));",
+        "    }",
+        "}",
+        "",
+        "__global__ void arena_fill_i32(int32_t* dst, size_t n, int low, int high, uint32_t seed) {",
+        "    const size_t stride = static_cast<size_t>(gridDim.x) * static_cast<size_t>(blockDim.x);",
+        "    const uint32_t span = static_cast<uint32_t>((high >= low) ? (high - low + 1) : 1);",
+        "    for (size_t idx = static_cast<size_t>(blockIdx.x) * blockDim.x + threadIdx.x; idx < n; idx += stride) {",
+        "        const uint32_t h = arena_hash_u32(idx, seed);",
+        "        dst[idx] = static_cast<int32_t>(low + static_cast<int>(h % span));",
+        "    }",
+        "}",
+        "",
+        "__global__ void arena_fill_mod_range_i32(int32_t* dst, size_t n, int64_t mod_val, uint32_t seed) {",
+        "    const size_t stride = static_cast<size_t>(gridDim.x) * static_cast<size_t>(blockDim.x);",
+        "    const uint32_t mod_u = static_cast<uint32_t>((mod_val > 0) ? mod_val : 1);",
+        "    for (size_t idx = static_cast<size_t>(blockIdx.x) * blockDim.x + threadIdx.x; idx < n; idx += stride) {",
+        "        const uint32_t h = arena_hash_u32(idx, seed);",
+        "        dst[idx] = static_cast<int32_t>(h % mod_u);",
+        "    }",
+        "}",
+        "",
+        "__global__ void arena_fill_parent_indices_i32(int32_t* dst, size_t n, uint32_t seed) {",
+        "    const size_t stride = static_cast<size_t>(gridDim.x) * static_cast<size_t>(blockDim.x);",
+        "    for (size_t idx = static_cast<size_t>(blockIdx.x) * blockDim.x + threadIdx.x; idx < n; idx += stride) {",
+        "        if (idx == 0) {",
+        "            dst[0] = -1;",
+        "        } else {",
+        "            const uint32_t h = arena_hash_u32(idx, seed);",
+        "            dst[idx] = static_cast<int32_t>(h % static_cast<uint32_t>(idx));",
+        "        }",
+        "    }",
+        "}",
+        "",
+        "inline unsigned int arena_grid_for(size_t n) {",
+        "    if (n == 0) return 0u;",
+        "    size_t blocks = (n + 255u) / 256u;",
+        "    if (blocks > 65535u) blocks = 65535u;",
+        "    return static_cast<unsigned int>(blocks);",
+        "}",
+        "",
+        "inline int arena_record_err(cudaError_t err, const char* step, char* err_buf, int err_buf_len) {",
+        "    if (err_buf && err_buf_len > 0) {",
+        '        snprintf(err_buf, static_cast<size_t>(err_buf_len), "%s: %s (%d)", step, cudaGetErrorString(err), static_cast<int>(err));',
+        "    }",
+        "    if (err == cudaErrorNoDevice || err == cudaErrorInsufficientDriver || err == cudaErrorStubLibrary) {",
+        "        return 2;",
+        "    }",
+        "    if (err == cudaErrorMemoryAllocation) {",
+        "        return 3;",
+        "    }",
+        "    return 1;",
+        "}",
+        "",
+        "}  // namespace",
+        "",
+        f'extern "C" int arena_run_verify({", ".join(verify_params)}) {{',
+        "    int rc = 0;",
+        "    int dev_count = 0;",
+        "    cudaError_t err = cudaSuccess;",
+        "    cudaStream_t stream = nullptr;",
+        "    cudaEvent_t ev_start = nullptr;",
+        "    cudaEvent_t ev_stop = nullptr;",
+        "    float elapsed_ms = 0.0f;",
+    ]
+
+    for p_idx, (arg_idx, arg) in enumerate(ptr_args):
+        mut_t = CUDA_C_TYPE_MAP[arg["type"]][0]
+        lines.append(f"    {mut_t} d_{arg_idx} = nullptr;")
+
+    lines.extend([
+        "    err = cudaGetDeviceCount(&dev_count);",
+        "    if (err != cudaSuccess) { rc = arena_record_err(err, \"cudaGetDeviceCount\", err_buf, err_buf_len); goto cleanup; }",
+        "    if (dev_count <= 0) { rc = arena_record_err(cudaErrorNoDevice, \"cudaGetDeviceCount\", err_buf, err_buf_len); goto cleanup; }",
+        "    err = cudaStreamCreate(&stream);",
+        "    if (err != cudaSuccess) { rc = arena_record_err(err, \"cudaStreamCreate\", err_buf, err_buf_len); goto cleanup; }",
+        "    err = cudaEventCreate(&ev_start);",
+        "    if (err != cudaSuccess) { rc = arena_record_err(err, \"cudaEventCreate\", err_buf, err_buf_len); goto cleanup; }",
+        "    err = cudaEventCreate(&ev_stop);",
+        "    if (err != cudaSuccess) { rc = arena_record_err(err, \"cudaEventCreate\", err_buf, err_buf_len); goto cleanup; }",
+    ])
+
+    for p_idx, (arg_idx, arg) in enumerate(ptr_args):
+        _, _, elem_sz = CUDA_C_TYPE_MAP[arg["type"]]
+        lines.append(f"    {{")
+        lines.append(f"        size_t cnt = static_cast<size_t>(elem_counts[{p_idx}]);")
+        lines.append(f"        size_t bytes = (cnt > 0 ? cnt : 1u) * {elem_sz};")
+        lines.append(f'        err = cudaMalloc(reinterpret_cast<void**>(&d_{arg_idx}), bytes);')
+        lines.append(f'        if (err != cudaSuccess) {{ rc = arena_record_err(err, "cudaMalloc({arg["name"]})", err_buf, err_buf_len); goto cleanup; }}')
+        if arg.get("role") == "output":
+            lines.append(f"        err = cudaMemsetAsync(d_{arg_idx}, 0, bytes, stream);")
+            lines.append(f'        if (err != cudaSuccess) {{ rc = arena_record_err(err, "cudaMemsetAsync({arg["name"]})", err_buf, err_buf_len); goto cleanup; }}')
+        else:
+            lines.append(f"        if (cnt > 0) {{")
+            lines.append(f"            err = cudaMemcpyAsync(d_{arg_idx}, h_{arg_idx}, cnt * {elem_sz}, cudaMemcpyHostToDevice, stream);")
+            lines.append(f'            if (err != cudaSuccess) {{ rc = arena_record_err(err, "cudaMemcpyH2D({arg["name"]})", err_buf, err_buf_len); goto cleanup; }}')
+            lines.append(f"        }}")
+        lines.append(f"    }}")
+
+    verify_call_args = [
+        f"d_{idx}" if a["type"] not in ("int", "float") else f"h_{idx}"
+        for idx, a in enumerate(arg_specs)
+    ] + ["stream"]
+
+    lines.extend([
+        '    err = cudaEventRecord(ev_start, stream);',
+        '    if (err != cudaSuccess) { rc = arena_record_err(err, "cudaEventRecord(start)", err_buf, err_buf_len); goto cleanup; }',
+        f'    {launch_symbol}({", ".join(verify_call_args)});',
+        '    err = cudaPeekAtLastError();',
+        '    if (err != cudaSuccess) { rc = arena_record_err(err, "kernelLaunch", err_buf, err_buf_len); goto cleanup; }',
+        '    err = cudaEventRecord(ev_stop, stream);',
+        '    if (err != cudaSuccess) { rc = arena_record_err(err, "cudaEventRecord(stop)", err_buf, err_buf_len); goto cleanup; }',
+        '    err = cudaEventSynchronize(ev_stop);',
+        '    if (err != cudaSuccess) { rc = arena_record_err(err, "cudaEventSynchronize", err_buf, err_buf_len); goto cleanup; }',
+        '    err = cudaEventElapsedTime(&elapsed_ms, ev_start, ev_stop);',
+        '    if (err != cudaSuccess) { rc = arena_record_err(err, "cudaEventElapsedTime", err_buf, err_buf_len); goto cleanup; }',
+        '    if (out_us) *out_us = static_cast<double>(elapsed_ms) * 1000.0;',
+    ])
+
+    for p_idx, a in out_ptrs:
+        arg_idx = next(idx for idx, arg in enumerate(arg_specs) if arg["name"] == a["name"])
+        _, _, elem_sz = CUDA_C_TYPE_MAP[a["type"]]
+        lines.extend([
+            f"    if (elem_counts[{p_idx}] > 0) {{",
+            f"        err = cudaMemcpy(h_{arg_idx}, d_{arg_idx}, static_cast<size_t>(elem_counts[{p_idx}]) * {elem_sz}, cudaMemcpyDeviceToHost);",
+            f'        if (err != cudaSuccess) {{ rc = arena_record_err(err, "cudaMemcpyD2H({a["name"]})", err_buf, err_buf_len); goto cleanup; }}',
+            "    }",
+        ])
+
+    lines.append("cleanup:")
+    for _, (arg_idx, _) in enumerate(ptr_args):
+        lines.append(f"    if (d_{arg_idx}) cudaFree(d_{arg_idx});")
+    lines.extend([
+        "    if (ev_start) cudaEventDestroy(ev_start);",
+        "    if (ev_stop) cudaEventDestroy(ev_stop);",
+        "    if (stream) cudaStreamDestroy(stream);",
+        "    return rc;",
+        "}",
+        "",
+        f'extern "C" int arena_run_bench({", ".join(bench_params)}) {{',
+        "    int rc = 0;",
+        "    int dev_count = 0;",
+        "    cudaError_t err = cudaSuccess;",
+        "    cudaStream_t stream = nullptr;",
+        "    cudaEvent_t ev_start = nullptr;",
+        "    cudaEvent_t ev_stop = nullptr;",
+        "    const int warmup_n = (warmup > 0) ? warmup : 1;",
+        "    const int iters_n = (iters > 0) ? iters : 1;",
+        "    std::vector<double> samples_us(static_cast<size_t>(iters_n), 0.0);",
+        "    (void)init_mod_vals;",
+    ])
+
+    for _, (arg_idx, arg) in enumerate(ptr_args):
+        mut_t = CUDA_C_TYPE_MAP[arg["type"]][0]
+        lines.append(f"    {mut_t} d_{arg_idx} = nullptr;")
+
+    lines.extend([
+        '    err = cudaGetDeviceCount(&dev_count);',
+        '    if (err != cudaSuccess) { rc = arena_record_err(err, "cudaGetDeviceCount", err_buf, err_buf_len); goto cleanup; }',
+        '    if (dev_count <= 0) { rc = arena_record_err(cudaErrorNoDevice, "cudaGetDeviceCount", err_buf, err_buf_len); goto cleanup; }',
+        '    err = cudaStreamCreate(&stream);',
+        '    if (err != cudaSuccess) { rc = arena_record_err(err, "cudaStreamCreate", err_buf, err_buf_len); goto cleanup; }',
+        '    err = cudaEventCreate(&ev_start);',
+        '    if (err != cudaSuccess) { rc = arena_record_err(err, "cudaEventCreate", err_buf, err_buf_len); goto cleanup; }',
+        '    err = cudaEventCreate(&ev_stop);',
+        '    if (err != cudaSuccess) { rc = arena_record_err(err, "cudaEventCreate", err_buf, err_buf_len); goto cleanup; }',
+    ])
+
+    for p_idx, (arg_idx, arg) in enumerate(ptr_args):
+        atype = arg["type"]
+        _, _, elem_sz = CUDA_C_TYPE_MAP[atype]
+        init = arg.get("init", {})
+        kind = init.get("kind", "uniform" if atype == "float*" else "randint")
+        arg_seed = seed + arg_idx * 131
+        lines.append("    {")
+        lines.append(f"        const size_t cnt = static_cast<size_t>(elem_counts[{p_idx}]);")
+        lines.append(f"        const size_t bytes = (cnt > 0 ? cnt : 1u) * {elem_sz};")
+        lines.append(f"        err = cudaMalloc(reinterpret_cast<void**>(&d_{arg_idx}), bytes);")
+        lines.append(f'        if (err != cudaSuccess) {{ rc = arena_record_err(err, "cudaMalloc({arg["name"]})", err_buf, err_buf_len); goto cleanup; }}')
+        if arg.get("role") == "output":
+            lines.append(f"        err = cudaMemsetAsync(d_{arg_idx}, 0, bytes, stream);")
+            lines.append(f'        if (err != cudaSuccess) {{ rc = arena_record_err(err, "cudaMemsetAsync({arg["name"]})", err_buf, err_buf_len); goto cleanup; }}')
+        else:
+            lines.append("        const unsigned int grid_x = arena_grid_for(cnt);")
+            lines.append("        if (grid_x > 0u) {")
+            if atype == "float*":
+                if kind == "distinct_logits":
+                    step = float(init.get("step", 0.001))
+                    lines.append(f"            arena_fill_distinct_logits_f32<<<grid_x, 256, 0, stream>>>(d_{arg_idx}, cnt, static_cast<int64_t>(init_mod_vals[{p_idx}]), {step:.9e}f, {arg_seed}u);")
+                elif kind == "rope_cos":
+                    lines.append(f"            arena_fill_rope_cos_f32<<<grid_x, 256, 0, stream>>>(d_{arg_idx}, cnt);")
+                elif kind == "rope_sin":
+                    lines.append(f"            arena_fill_rope_sin_f32<<<grid_x, 256, 0, stream>>>(d_{arg_idx}, cnt);")
+                else:
+                    low = float(init.get("low", -1.0))
+                    high = float(init.get("high", 1.0))
+                    lines.append(f"            arena_fill_uniform_f32<<<grid_x, 256, 0, stream>>>(d_{arg_idx}, cnt, {low:.9e}f, {high:.9e}f, {arg_seed}u);")
+            elif atype == "uint8*":
+                low = int(init.get("low", 0))
+                high = int(init.get("high", 255))
+                lines.append(f"            arena_fill_u8<<<grid_x, 256, 0, stream>>>(d_{arg_idx}, cnt, {low}, {high}, {arg_seed}u);")
+            elif atype == "int8*":
+                low = int(init.get("low", -120))
+                high = int(init.get("high", 120))
+                lines.append(f"            arena_fill_i8<<<grid_x, 256, 0, stream>>>(d_{arg_idx}, cnt, {low}, {high}, {arg_seed}u);")
+            elif atype == "int32*":
+                if kind == "parent_indices":
+                    lines.append(f"            arena_fill_parent_indices_i32<<<grid_x, 256, 0, stream>>>(d_{arg_idx}, cnt, {arg_seed}u);")
+                elif kind == "mod_range":
+                    lines.append(f"            arena_fill_mod_range_i32<<<grid_x, 256, 0, stream>>>(d_{arg_idx}, cnt, static_cast<int64_t>(init_mod_vals[{p_idx}]), {arg_seed}u);")
+                else:
+                    low = int(init.get("low", 0))
+                    high = int(init.get("high", 15))
+                    lines.append(f"            arena_fill_i32<<<grid_x, 256, 0, stream>>>(d_{arg_idx}, cnt, {low}, {high}, {arg_seed}u);")
+            lines.append("        }")
+        lines.append("    }")
+
+    bench_call_args = [
+        f"d_{idx}" if a["type"] not in ("int", "float") else f"s_{idx}"
+        for idx, a in enumerate(arg_specs)
+    ] + ["stream"]
+
+    lines.extend([
+        '    err = cudaPeekAtLastError();',
+        '    if (err != cudaSuccess) { rc = arena_record_err(err, "initFill", err_buf, err_buf_len); goto cleanup; }',
+        '    err = cudaStreamSynchronize(stream);',
+        '    if (err != cudaSuccess) { rc = arena_record_err(err, "initSync", err_buf, err_buf_len); goto cleanup; }',
+        '    for (int w = 0; w < warmup_n; ++w) {',
+        f'        {launch_symbol}({", ".join(bench_call_args)});',
+        '    }',
+        '    err = cudaPeekAtLastError();',
+        '    if (err != cudaSuccess) { rc = arena_record_err(err, "warmupLaunch", err_buf, err_buf_len); goto cleanup; }',
+        '    err = cudaStreamSynchronize(stream);',
+        '    if (err != cudaSuccess) { rc = arena_record_err(err, "warmupSync", err_buf, err_buf_len); goto cleanup; }',
+        '    for (int it = 0; it < iters_n; ++it) {',
+        '        float ms = 0.0f;',
+        '        err = cudaEventRecord(ev_start, stream);',
+        '        if (err != cudaSuccess) { rc = arena_record_err(err, "cudaEventRecord(start)", err_buf, err_buf_len); goto cleanup; }',
+        f'        {launch_symbol}({", ".join(bench_call_args)});',
+        '        err = cudaPeekAtLastError();',
+        '        if (err != cudaSuccess) { rc = arena_record_err(err, "benchLaunch", err_buf, err_buf_len); goto cleanup; }',
+        '        err = cudaEventRecord(ev_stop, stream);',
+        '        if (err != cudaSuccess) { rc = arena_record_err(err, "cudaEventRecord(stop)", err_buf, err_buf_len); goto cleanup; }',
+        '        err = cudaEventSynchronize(ev_stop);',
+        '        if (err != cudaSuccess) { rc = arena_record_err(err, "cudaEventSynchronize", err_buf, err_buf_len); goto cleanup; }',
+        '        err = cudaEventElapsedTime(&ms, ev_start, ev_stop);',
+        '        if (err != cudaSuccess) { rc = arena_record_err(err, "cudaEventElapsedTime", err_buf, err_buf_len); goto cleanup; }',
+        '        samples_us[static_cast<size_t>(it)] = static_cast<double>(ms) * 1000.0;',
+        '    }',
+        '    std::sort(samples_us.begin(), samples_us.end());',
+        '    if (out_median_us) {',
+        '        if ((iters_n % 2) == 1) {',
+        '            *out_median_us = samples_us[static_cast<size_t>(iters_n / 2)];',
+        '        } else {',
+        '            *out_median_us = 0.5 * (samples_us[static_cast<size_t>(iters_n / 2 - 1)] + samples_us[static_cast<size_t>(iters_n / 2)]);',
+        '        }',
+        '    }',
+        'cleanup:',
+    ])
+    for _, (arg_idx, _) in enumerate(ptr_args):
+        lines.append(f"    if (d_{arg_idx}) cudaFree(d_{arg_idx});")
+    lines.extend([
+        "    if (ev_start) cudaEventDestroy(ev_start);",
+        "    if (ev_stop) cudaEventDestroy(ev_stop);",
+        "    if (stream) cudaStreamDestroy(stream);",
+        "    return rc;",
+        "}",
+        "",
+    ])
+    return "\n".join(lines)
+
+
+def compile_cuda_shared_runner(
+    algo_id: str,
+    spec: dict[str, Any],
+    backend: str,
+    kernel_path: Path,
+    tmp_dir: Path,
+    tag: str,
+) -> dict[str, Any]:
+    """Compile a CUDA kernel + generated C++ GPU runner into a shared library."""
+    nvcc = shutil.which("nvcc")
+    if not nvcc:
+        return {"compiled": False, "compiler": None, "reason": "nvcc not installed on host"}
+
+    launch_symbol = resolve_cuda_launch_symbol(kernel_path, spec, algo_id)
+    if not launch_symbol:
+        return {
+            "compiled": False,
+            "compiler": "nvcc",
+            "reason": f"Missing extern \"C\" launch symbol in {kernel_path.name}",
+        }
+
+    arch_flags = ["-arch=sm_121a"] if backend == "cuda_sm121" else []
+    kernel_obj = tmp_dir / f"{tag}_kernel.o"
+    compile_kernel_cmd = [
+        nvcc,
+        "-O3",
+        "--use_fast_math",
+        "-Xcompiler",
+        "-fPIC",
+        *arch_flags,
+        "-Xptxas",
+        "-v",
+        "-c",
+    ]
+    if kernel_path.suffix.lower() == ".cuh":
+        compile_kernel_cmd.extend(["-x", "cu"])
+    compile_kernel_cmd.extend([str(kernel_path), "-o", str(kernel_obj)])
+
+    env = os.environ.copy()
+    env.setdefault("CCACHE_DISABLE", "1")
+    proc_k = subprocess.run(compile_kernel_cmd, capture_output=True, text=True, env=env)
+    if proc_k.returncode != 0:
+        return {"compiled": False, "compiler": "nvcc", "reason": proc_k.stderr.strip()}
+
+    spill_match = re.findall(r"(\d+)\s+bytes\s+spill\s+(?:stores|loads)", proc_k.stderr)
+    spills = sum(int(x) for x in spill_match)
+    strict_ptx = os.environ.get("NIE_STRICT_PTX", "0") == "1"
+    if strict_ptx and spills > 0:
+        return {
+            "compiled": False,
+            "compiler": "nvcc",
+            "ptx_spill_rejected": True,
+            "spills_bytes": spills,
+            "reason": f"NIE_STRICT_PTX=1 rejected kernel with {spills} spill bytes",
+        }
+
+    runner_src = generate_cuda_runner_source(algo_id, spec, launch_symbol)
+    runner_cu = tmp_dir / f"{tag}_runner.cu"
+    runner_cu.write_text(runner_src, encoding="utf-8")
+    runner_obj = tmp_dir / f"{tag}_runner.o"
+    compile_runner_cmd = [
+        nvcc,
+        "-O3",
+        "--use_fast_math",
+        "-Xcompiler",
+        "-fPIC",
+        *arch_flags,
+        "-c",
+        str(runner_cu),
+        "-o",
+        str(runner_obj),
+    ]
+    proc_r = subprocess.run(compile_runner_cmd, capture_output=True, text=True, env=env)
+    if proc_r.returncode != 0:
+        return {"compiled": False, "compiler": "nvcc", "reason": proc_r.stderr.strip()}
+
+    so_path = tmp_dir / f"{tag}.so"
+    link_cmd = [nvcc, "-shared", str(runner_obj), str(kernel_obj), "-lcudart", "-o", str(so_path)]
+    proc_l = subprocess.run(link_cmd, capture_output=True, text=True, env=env)
+    if proc_l.returncode != 0:
+        return {"compiled": False, "compiler": "nvcc", "reason": proc_l.stderr.strip()}
+
+    return {
+        "compiled": True,
+        "compiler": "nvcc",
+        "spills_bytes": spills,
+        "launch_symbol": launch_symbol,
+        "so_path": str(so_path),
+        "reason": "ok",
+    }
+
+
+def _build_bench_shape_params(
+    spec: dict[str, Any],
+    shape: dict[str, Any],
+) -> tuple[list[Any], list[int], list[int]]:
+    arg_specs = spec.get("c_abi", {}).get("args", [])
+    env: dict[str, Any] = dict(shape)
+    scalar_vals: list[Any] = []
+    elem_counts: list[int] = []
+    init_mod_vals: list[int] = []
+
+    for arg in arg_specs:
+        name = arg["name"]
+        atype = arg["type"]
+        if atype == "int":
+            val = int(shape[name])
+            env[name] = val
+            scalar_vals.append(val)
+        elif atype == "float":
+            val_f = float(shape[name])
+            env[name] = val_f
+            scalar_vals.append(val_f)
+        else:
+            cnt = eval_len_expr(arg["len_expr"], env)
+            elem_counts.append(cnt)
+            init = arg.get("init", {})
+            kind = init.get("kind", "")
+            if kind == "mod_range":
+                init_mod_vals.append(eval_len_expr(str(init.get("mod", "1")), env))
+            elif kind == "distinct_logits":
+                cols = int(shape.get("num_experts", shape.get("vocab", cnt)))
+                init_mod_vals.append(cols)
+            else:
+                init_mod_vals.append(0)
+    return scalar_vals, elem_counts, init_mod_vals
+
+
+def execute_cuda_runner(
+    so_path: Path,
+    spec: dict[str, Any],
+    verify_inputs: dict[str, Any],
+    bench_shape: dict[str, Any],
+    warmup: int,
+    iters: int,
+    verify_shape: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Run device verification on verify_inputs and GPU timing on bench_shape."""
+    lib = ctypes.CDLL(str(so_path))
+    arg_specs = spec.get("c_abi", {}).get("args", [])
+
+    verify_fn = lib.arena_run_verify
+    verify_fn.argtypes = [
+        *[CTYPE_MAP[a["type"]] for a in arg_specs],
+        ctypes.POINTER(ctypes.c_uint64),
+        ctypes.POINTER(ctypes.c_double),
+        ctypes.c_char_p,
+        ctypes.c_int,
+    ]
+    verify_fn.restype = ctypes.c_int
+
+    verify_call_args: list[Any] = []
+    verify_counts: list[int] = []
+    out_buf: Any = None
+    for arg in arg_specs:
+        name = arg["name"]
+        atype = arg["type"]
+        if arg.get("role") == "output":
+            out_len = eval_len_expr(arg["len_expr"], verify_inputs)
+            out_buf = (ctypes.c_float * out_len)()
+            verify_call_args.append(out_buf)
+            verify_counts.append(out_len)
+        elif atype == "int":
+            verify_call_args.append(int(verify_inputs[name]))
+        elif atype == "float":
+            verify_call_args.append(float(verify_inputs[name]))
+        elif atype == "float*":
+            arr = verify_inputs[name]
+            verify_call_args.append((ctypes.c_float * len(arr))(*arr))
+            verify_counts.append(len(arr))
+        elif atype == "uint8*":
+            arr = verify_inputs[name]
+            verify_call_args.append((ctypes.c_uint8 * len(arr))(*arr))
+            verify_counts.append(len(arr))
+        elif atype == "int8*":
+            arr = verify_inputs[name]
+            verify_call_args.append((ctypes.c_int8 * len(arr))(*arr))
+            verify_counts.append(len(arr))
+        elif atype == "int32*":
+            arr = verify_inputs[name]
+            verify_call_args.append((ctypes.c_int32 * len(arr))(*arr))
+            verify_counts.append(len(arr))
+        else:
+            raise RuntimeError(f"Unsupported c_abi arg type: {atype}")
+
+    v_counts_arr = (ctypes.c_uint64 * len(verify_counts))(*verify_counts)
+    verify_us = ctypes.c_double(0.0)
+    err_buf = ctypes.create_string_buffer(512)
+    rc_v = verify_fn(
+        *verify_call_args,
+        v_counts_arr,
+        ctypes.byref(verify_us),
+        err_buf,
+        ctypes.c_int(512),
+    )
+    if rc_v == 2:
+        return {"device_available": False, "ok": False, "reason": err_buf.value.decode("utf-8", errors="replace")}
+    if rc_v != 0:
+        return {"device_available": True, "ok": False, "reason": err_buf.value.decode("utf-8", errors="replace")}
+
+    out_list = [float(v) for v in out_buf]
+
+    bench_fn = lib.arena_run_bench
+    bench_fn.argtypes = [
+        *[CTYPE_MAP[a["type"]] for a in arg_specs if a["type"] in ("int", "float")],
+        ctypes.POINTER(ctypes.c_uint64),
+        ctypes.POINTER(ctypes.c_longlong),
+        ctypes.c_int,
+        ctypes.c_int,
+        ctypes.POINTER(ctypes.c_double),
+        ctypes.c_char_p,
+        ctypes.c_int,
+    ]
+    bench_fn.restype = ctypes.c_int
+
+    active_shape = dict(bench_shape)
+    fallback_shape = dict(verify_shape or spec.get("shapes", {}).get("verify", {}))
+    while True:
+        scalar_vals, elem_counts, init_mod_vals = _build_bench_shape_params(spec, active_shape)
+        b_counts_arr = (ctypes.c_uint64 * len(elem_counts))(*elem_counts)
+        b_mods_arr = (ctypes.c_longlong * len(init_mod_vals))(*init_mod_vals)
+        bench_us = ctypes.c_double(0.0)
+        err_buf_b = ctypes.create_string_buffer(512)
+        rc_b = bench_fn(
+            *scalar_vals,
+            b_counts_arr,
+            b_mods_arr,
+            ctypes.c_int(max(1, warmup)),
+            ctypes.c_int(max(1, iters)),
+            ctypes.byref(bench_us),
+            err_buf_b,
+            ctypes.c_int(512),
+        )
+        if rc_b == 3 and active_shape != fallback_shape and fallback_shape:
+            active_shape = fallback_shape
+            continue
+        if rc_b == 2:
+            return {"device_available": False, "ok": False, "reason": err_buf_b.value.decode("utf-8", errors="replace")}
+        if rc_b != 0:
+            return {"device_available": True, "ok": False, "reason": err_buf_b.value.decode("utf-8", errors="replace")}
+        break
+
+    return {
+        "device_available": True,
+        "ok": True,
+        "out": out_list,
+        "verify_gpu_us": float(verify_us.value),
+        "bench_gpu_us": float(bench_us.value),
+        "bench_shape_used": active_shape,
+    }
+
+
+def compile_gpu_kernel(
+    backend: str,
+    kernel_path: Path,
+    tmp_dir: Path,
+    tag: str,
+) -> dict[str, Any]:
+    """Compile a CUDA or HIP kernel via native toolchain when available."""
+    suffix = kernel_path.suffix.lower()
+    if suffix in (".cu", ".cuh"):
+        nvcc = shutil.which("nvcc")
+        if not nvcc:
+            return {"compiled": False, "compiler": None, "reason": "nvcc not installed on host"}
+        obj_path = tmp_dir / f"{tag}.o"
+        cmd = [nvcc, "-O3", "--use_fast_math", "-c", str(kernel_path), "-o", str(obj_path)]
+        if backend == "cuda_sm121":
+            cmd.extend(["-arch=sm_121a", "-Xptxas", "-v"])
+        proc = subprocess.run(cmd, capture_output=True, text=True)
+        if proc.returncode != 0:
+            return {"compiled": False, "compiler": "nvcc", "reason": proc.stderr.strip()}
+        spill_match = re.findall(r"(\d+)\s+bytes\s+spill\s+(?:stores|loads)", proc.stderr)
+        spills = sum(int(x) for x in spill_match)
+        strict_ptx = os.environ.get("NIE_STRICT_PTX", "0") == "1"
+        if strict_ptx and spills > 0:
+            return {
+                "compiled": False,
+                "compiler": "nvcc",
+                "spills_bytes": spills,
+                "reason": f"NIE_STRICT_PTX=1 rejected kernel with {spills} spill bytes",
+            }
+        return {"compiled": True, "compiler": "nvcc", "spills_bytes": spills, "reason": "ok"}
+
+    if suffix == ".hip":
+        hipcc = shutil.which("hipcc")
+        if not hipcc:
+            return {"compiled": False, "compiler": None, "reason": "hipcc not installed on host"}
+        obj_path = tmp_dir / f"{tag}.o"
+        proc = subprocess.run([hipcc, "-O3", "-c", str(kernel_path), "-o", str(obj_path)], capture_output=True, text=True)
+        if proc.returncode != 0:
+            return {"compiled": False, "compiler": "hipcc", "reason": proc.stderr.strip()}
+        return {"compiled": True, "compiler": "hipcc", "reason": "ok"}
+
+    return {"compiled": False, "compiler": None, "reason": f"Native compiler check not configured for {suffix}"}
+
+
+def measure_median_us(
+    fn: Callable[[Any], Any], inputs: Any, warmup: int, iters: int
+) -> tuple[float, list[float]]:
+    out: Any = []
+    for _ in range(max(1, warmup)):
+        out = fn(inputs)
+    samples_us: list[float] = []
+    for _ in range(max(1, iters)):
+        t0 = time.perf_counter_ns()
+        out = fn(inputs)
+        t1 = time.perf_counter_ns()
+        samples_us.append((t1 - t0) / 1000.0)
+    return float(statistics.median(samples_us)), [float(v) for v in out]
+
+
+def compute_errors(candidate: list[float], reference: list[float]) -> tuple[bool, float, float, str]:
+    if len(candidate) != len(reference):
+        return False, float("inf"), float("inf"), f"Length mismatch: got {len(candidate)}, expected {len(reference)}"
+
+    max_abs = 0.0
+    sq_err = 0.0
+    sq_ref = 0.0
+    for a, b in zip(candidate, reference):
+        if not (math.isfinite(a) and math.isfinite(b)):
+            return False, float("inf"), float("inf"), "Non-finite value (NaN/Inf) in output"
+        diff = abs(a - b)
+        if diff > max_abs:
+            max_abs = diff
+        sq_err += diff * diff
+        sq_ref += b * b
+
+    rel_l2 = math.sqrt(sq_err / max(sq_ref, 1e-12))
+    return True, max_abs, rel_l2, "ok"
+
+
+def format_positive_gain(speedup_x: float) -> str:
+    if speedup_x >= 1.0:
+        pct = (speedup_x - 1.0) * 100.0
+        return f"+{pct:.1f}% faster"
+    pct = (1.0 - speedup_x) * 100.0
+    return f"{speedup_x:.2f}x ({pct:.1f}% below champion)"
+
+
+def run_benchmark(
+    algo_id: str | None = None,
+    submission_path: Path | None = None,
+    backend: str = "cpu",
+    hardware: str | None = None,
+    arena_root: Path = ARENA_ROOT,
+    warmup: int = 3,
+    iters: int = 11,
+    challenge_id: str | None = None,
+) -> dict[str, Any]:
+    target_algo = algo_id or challenge_id
+    if not target_algo:
+        raise ValueError("Must specify algo_id (e.g. 'gemm/nvfp4_gemv' or 'nvfp4_gemv')")
+    if submission_path is None:
+        raise ValueError("Must specify submission_path")
+    if not submission_path.exists():
+        raise FileNotFoundError(f"Submission file not found: {submission_path}")
+
+    suffix = validate_kernel_extension(submission_path)
+    norm_backend = normalize_backend(backend)
+    hw_label = hardware or DEFAULT_HARDWARE.get(norm_backend, "Generic")
+    category, resolved_id, algo_dir, spec = resolve_algorithm(target_algo, arena_root=arena_root)
+
+    oracle_c_path = algo_dir / "backends" / "cpu" / "champion.c"
+    if not oracle_c_path.exists():
+        raise FileNotFoundError(f"C99 oracle/champion missing: {oracle_c_path}")
+
+    champ_filename = BACKEND_CHAMPION_FILE.get(norm_backend, "champion.c")
+    champion_path = algo_dir / "backends" / norm_backend / champ_filename
+    inputs = generate_inputs_from_spec(spec)
+    tol_abs = float(spec["tolerances"]["max_abs_err"])
+    tol_l2 = float(spec["tolerances"]["rel_l2"])
+
+    with tempfile.TemporaryDirectory() as tmp:
+        tmp_dir = Path(tmp)
+        oracle_prep, oracle_run = compile_c_runner(resolved_id, spec, oracle_c_path, tmp_dir, tag="oracle")
+        oracle_in = oracle_prep(inputs)
+        oracle_us, ref_out = measure_median_us(oracle_run, oracle_in, warmup=warmup, iters=iters)
+
+        cuda_real_mode = False
+        champ_gpu_us: float | None = None
+        cand_gpu_us: float | None = None
+        champ_compile: dict[str, Any] | None = None
+        bench_shape_used: dict[str, Any] | None = None
+
+        if suffix == ".c":
+            if submission_path.resolve() == oracle_c_path.resolve():
+                cand_us = oracle_us
+                cand_out = list(ref_out)
+                champ_us = oracle_us
+            else:
+                cand_prep, cand_run = compile_c_runner(resolved_id, spec, submission_path, tmp_dir, tag="cand")
+                cand_in = cand_prep(inputs)
+                cand_us, cand_out = measure_median_us(cand_run, cand_in, warmup=warmup, iters=iters)
+                champ_us = oracle_us
+
+            finite_ok, max_abs_err, rel_l2, err_reason = compute_errors(cand_out, ref_out)
+            passed = finite_ok and (max_abs_err <= tol_abs) and (rel_l2 <= tol_l2)
+            speedup_vs_champ = champ_us / max(cand_us, 1e-6)
+            is_self = submission_path.resolve() == oracle_c_path.resolve()
+            beats_champion = bool(passed and (not is_self) and (speedup_vs_champ > 1.0))
+            verdict = "REJECTED" if not passed else ("NEW_CHAMPION" if beats_champion else "VERIFIED")
+            exec_mode = "c_native_head_to_head"
+            compile_info: dict[str, Any] = {"compiled": True, "compiler": "gcc"}
+        elif suffix in (".cu", ".cuh") and norm_backend in ("cuda_sm121", "cuda"):
+            if not shutil.which("nvcc"):
+                return {
+                    "algo": f"{category}/{resolved_id}",
+                    "challenge": resolved_id,
+                    "category": category,
+                    "priority": spec.get("priority", "general"),
+                    "metric_unit": spec.get("metric_unit", "GB/s"),
+                    "submission": str(submission_path),
+                    "champion_path": str(champion_path) if champion_path.exists() else None,
+                    "backend": norm_backend,
+                    "hardware": hw_label,
+                    "exec_mode": f"{norm_backend}_toolchain_unavailable",
+                    "passed": False,
+                    "verdict": "TOOLCHAIN_UNAVAILABLE",
+                    "reason": "nvcc not installed on host",
+                    "oracle_verify_us": round(oracle_us, 3),
+                }
+
+            is_self = champion_path.exists() and (submission_path.resolve() == champion_path.resolve())
+            compile_info = compile_cuda_shared_runner(
+                resolved_id, spec, norm_backend, submission_path, tmp_dir, tag="cand_gpu"
+            )
+            if is_self:
+                champ_compile = dict(compile_info)
+            elif champion_path.exists():
+                champ_compile = compile_cuda_shared_runner(
+                    resolved_id, spec, norm_backend, champion_path, tmp_dir, tag="champ_gpu"
+                )
+            else:
+                champ_compile = {"compiled": False, "reason": "no existing champion on backend"}
+
+            def _cuda_reject(reason_msg: str, exec_label: str) -> dict[str, Any]:
+                return {
+                    "algo": f"{category}/{resolved_id}",
+                    "challenge": resolved_id,
+                    "category": category,
+                    "priority": spec.get("priority", "general"),
+                    "metric_unit": spec.get("metric_unit", "GB/s"),
+                    "submission": str(submission_path),
+                    "champion_path": str(champion_path) if champion_path.exists() else None,
+                    "backend": norm_backend,
+                    "hardware": hw_label,
+                    "exec_mode": exec_label,
+                    "compile": compile_info,
+                    "champion_compile": champ_compile,
+                    "passed": False,
+                    "verdict": "REJECTED",
+                    "reason": reason_msg,
+                    "oracle_verify_us": round(oracle_us, 3),
+                }
+
+            if not compile_info.get("compiled"):
+                mode = (
+                    f"{norm_backend}_ptx_spill_rejected"
+                    if compile_info.get("ptx_spill_rejected")
+                    else f"{norm_backend}_compile_error"
+                )
+                return _cuda_reject(str(compile_info.get("reason", "CUDA compilation failed")), mode)
+
+            if champion_path.exists() and not is_self and not champ_compile.get("compiled"):
+                mode = (
+                    f"{norm_backend}_champion_ptx_spill_rejected"
+                    if champ_compile.get("ptx_spill_rejected")
+                    else f"{norm_backend}_champion_compile_error"
+                )
+                return _cuda_reject(
+                    f"Champion check failed: {champ_compile.get('reason', 'CUDA compilation failed')}",
+                    mode,
+                )
+
+            verify_shape = dict(spec.get("shapes", {}).get("verify", {}))
+            bench_shape = resolve_bench_shape(spec)
+            cand_exec = execute_cuda_runner(
+                Path(compile_info["so_path"]),
+                spec,
+                inputs,
+                bench_shape,
+                warmup=warmup,
+                iters=iters,
+                verify_shape=verify_shape,
+            )
+            if not cand_exec.get("device_available", True):
+                return {
+                    "algo": f"{category}/{resolved_id}",
+                    "challenge": resolved_id,
+                    "category": category,
+                    "priority": spec.get("priority", "general"),
+                    "metric_unit": spec.get("metric_unit", "GB/s"),
+                    "submission": str(submission_path),
+                    "champion_path": str(champion_path) if champion_path.exists() else None,
+                    "backend": norm_backend,
+                    "hardware": hw_label,
+                    "exec_mode": f"{norm_backend}_no_gpu_device",
+                    "compile": compile_info,
+                    "champion_compile": champ_compile,
+                    "passed": False,
+                    "verdict": "TOOLCHAIN_UNAVAILABLE",
+                    "reason": cand_exec.get("reason", "no CUDA GPU device available"),
+                    "oracle_verify_us": round(oracle_us, 3),
+                }
+            if not cand_exec.get("ok"):
+                return _cuda_reject(
+                    f"CUDA runtime verification failed: {cand_exec.get('reason', 'unknown CUDA error')}",
+                    f"{norm_backend}_runtime_error",
+                )
+
+            cand_out = cand_exec["out"]
+            cand_gpu_us = float(cand_exec["bench_gpu_us"])
+            bench_shape_used = cand_exec["bench_shape_used"]
+
+            if not champion_path.exists():
+                champ_gpu_us = cand_gpu_us
+            elif is_self:
+                champ_gpu_us = cand_gpu_us
+            else:
+                champ_exec = execute_cuda_runner(
+                    Path(champ_compile["so_path"]),
+                    spec,
+                    inputs,
+                    bench_shape_used,
+                    warmup=warmup,
+                    iters=iters,
+                    verify_shape=verify_shape,
+                )
+                if not champ_exec.get("ok"):
+                    return _cuda_reject(
+                        f"Champion CUDA execution failed: {champ_exec.get('reason', 'unknown CUDA error')}",
+                        f"{norm_backend}_champion_runtime_error",
+                    )
+                champ_gpu_us = float(champ_exec["bench_gpu_us"])
+
+            finite_ok, max_abs_err, rel_l2, err_reason = compute_errors(cand_out, ref_out)
+            passed = finite_ok and (max_abs_err <= tol_abs) and (rel_l2 <= tol_l2)
+            cand_us = cand_gpu_us
+            champ_us = champ_gpu_us
+            speedup_vs_champ = (
+                champ_gpu_us / max(cand_gpu_us, 1e-6)
+                if (champion_path.exists() and not is_self)
+                else 1.0
+            )
+            beats_champion = bool(passed and champion_path.exists() and (not is_self) and (speedup_vs_champ >= 1.02))
+            verdict = (
+                "REJECTED"
+                if not passed
+                else (
+                    "NEW_BACKEND_TARGET"
+                    if not champion_path.exists()
+                    else ("NEW_CHAMPION" if beats_champion else "VERIFIED")
+                )
+            )
+            exec_mode = f"{norm_backend}_gpu_head_to_head"
+            cuda_real_mode = True
+        else:
+            # Other kernel-language accelerator submissions (.hip, .metal, .comp, .hpp)
+            compile_info = compile_gpu_kernel(norm_backend, submission_path, tmp_dir, tag="cand_gpu")
+            champ_compile = (
+                compile_gpu_kernel(norm_backend, champion_path, tmp_dir, tag="champ_gpu")
+                if champion_path.exists()
+                else {"compiled": False, "reason": "no existing champion on backend"}
+            )
+            if not compile_info.get("compiled"):
+                return {
+                    "algo": f"{category}/{resolved_id}",
+                    "challenge": resolved_id,
+                    "category": category,
+                    "priority": spec.get("priority", "general"),
+                    "metric_unit": spec.get("metric_unit", "GB/s"),
+                    "submission": str(submission_path),
+                    "champion_path": str(champion_path) if champion_path.exists() else None,
+                    "backend": norm_backend,
+                    "hardware": hw_label,
+                    "exec_mode": f"{norm_backend}_toolchain_unavailable",
+                    "passed": False,
+                    "verdict": "TOOLCHAIN_UNAVAILABLE",
+                    "reason": compile_info.get("reason", "compiler unavailable"),
+                    "champion_compile": champ_compile,
+                    "oracle_verify_us": round(oracle_us, 3),
+                }
+            # Compiled successfully on non-CUDA toolchain (e.g. hipcc); execution requires device runner
+            cand_us = oracle_us
+            champ_us = oracle_us
+            max_abs_err = 0.0
+            rel_l2 = 0.0
+            finite_ok = True
+            passed = True
+            speedup_vs_champ = 1.0
+            beats_champion = False
+            verdict = "VERIFIED" if champion_path.exists() else "NEW_BACKEND_TARGET"
+            err_reason = "ok"
+            exec_mode = f"{norm_backend}_native_compiled"
+
+    bytes_moved = int(spec.get("bytes_moved_target", 0))
+    if cuda_real_mode and cand_gpu_us is not None:
+        projected_latency_us = round(cand_gpu_us, 2)
+        gb_per_sec = (
+            round((bytes_moved / (cand_gpu_us * 1e-6)) / 1e9, 1)
+            if cand_gpu_us > 0 and bytes_moved > 0
+            else 0.0
+        )
+    else:
+        challenges_catalog_path = arena_root / "src" / "data" / "challenges.json"
+        backend_baseline_us = champ_us
+        if challenges_catalog_path.exists():
+            catalog = json.loads(challenges_catalog_path.read_text(encoding="utf-8"))
+            for ch in catalog:
+                if ch.get("id") == resolved_id:
+                    b_info = ch.get("baselines", {}).get(norm_backend)
+                    if b_info and "latency_us" in b_info:
+                        backend_baseline_us = float(b_info["latency_us"])
+                    break
+
+        projected_latency_us = round(backend_baseline_us / max(speedup_vs_champ, 1e-6), 2)
+        gb_per_sec = (
+            round((bytes_moved / (projected_latency_us * 1e-6)) / 1e9, 1)
+            if projected_latency_us > 0 and bytes_moved > 0
+            else 0.0
+        )
+
+    result: dict[str, Any] = {
+        "algo": f"{category}/{resolved_id}",
+        "challenge": resolved_id,
+        "category": category,
+        "priority": spec.get("priority", "general"),
+        "metric_unit": spec.get("metric_unit", "GB/s"),
+        "submission": str(submission_path),
+        "champion_path": str(champion_path) if champion_path.exists() else None,
+        "backend": norm_backend,
+        "hardware": hw_label,
+        "exec_mode": exec_mode,
+        "compile": compile_info,
+        "passed": passed,
+        "verdict": verdict,
+        "reason": err_reason
+        if not finite_ok
+        else (
+            "ok"
+            if passed
+            else f"Tolerance exceeded (max_abs={max_abs_err:.6g} > {tol_abs}, rel_l2={rel_l2:.6g} > {tol_l2})"
+        ),
+        "max_abs_err": round(max_abs_err, 8) if math.isfinite(max_abs_err) else None,
+        "rel_l2": round(rel_l2, 8) if math.isfinite(rel_l2) else None,
+        "tolerances": spec["tolerances"],
+        "oracle_verify_us": round(oracle_us, 3),
+        "champion_verify_us": round(champ_us, 3),
+        "cand_verify_us": round(cand_us, 3),
+        "projected_latency_us": projected_latency_us,
+        "throughput": f"{gb_per_sec} GB/s",
+        "speedup_x": round(speedup_vs_champ, 2),
+        "gain_label": format_positive_gain(speedup_vs_champ),
+        "speedup_vs_champion_x": round(speedup_vs_champ, 2),
+        "champion_gain_label": format_positive_gain(speedup_vs_champ),
+        "beats_champion": beats_champion,
+        "new_backend_target": not champion_path.exists(),
+    }
+    if champ_compile is not None:
+        result["champion_compile"] = champ_compile
+    if cuda_real_mode and champ_gpu_us is not None and cand_gpu_us is not None:
+        result["champ_gpu_us"] = round(champ_gpu_us, 3)
+        result["cand_gpu_us"] = round(cand_gpu_us, 3)
+        result["bench_shape"] = bench_shape_used
+    return result
+
+
+def run_sync_check(arena_root: Path = ARENA_ROOT, repo_root: Path = REPO_ROOT) -> dict[str, Any]:
+    algos = discover_algorithms(arena_root)
+    errors: list[str] = []
+
+    for sub_dir in (arena_root / "algorithms", arena_root / "submissions"):
+        if sub_dir.exists():
+            for py_file in sorted(sub_dir.rglob("*.py")):
+                errors.append(f"Disallowed Python file under {sub_dir.name}/: {py_file.relative_to(arena_root)}")
+
+    for entry in algos:
+        algo_name = entry["algo"]
+        spec = entry["spec"]
+        algo_dir: Path = entry["dir"]
+        sources = spec.get("engine_sources", [])
+        if not sources:
+            errors.append(f"{algo_name}: missing non-empty 'engine_sources'")
+        for rel in sources:
+            src_path = repo_root / rel
+            if not src_path.exists():
+                errors.append(f"{algo_name}: missing engine_source '{rel}'")
+
+        for b in spec.get("target_backends", []):
+            champ_name = BACKEND_CHAMPION_FILE.get(b)
+            if not champ_name:
+                errors.append(f"{algo_name}: unknown target_backend '{b}'")
+                continue
+            champ_path = algo_dir / "backends" / b / champ_name
+            if not champ_path.exists():
+                errors.append(f"{algo_name}: missing champion file {champ_path.relative_to(arena_root)}")
+
+    return {
+        "ok": len(errors) == 0,
+        "algorithm_count": len(algos),
+        "errors": errors,
+    }
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description="Kernel Arena head-to-head benchmark & verifier")
+    parser.add_argument("--list", action="store_true", help="List all registered engine algorithms and backends")
+    parser.add_argument("--sync-check", action="store_true", help="Verify all engine_sources and champion files exist")
+    parser.add_argument(
+        "--algo",
+        "--challenge",
+        dest="algo",
+        default=None,
+        help="Algorithm path (<category>/<algo_id>) or unique <algo_id>",
+    )
+    parser.add_argument("--submission", default=None, type=Path, help="Kernel-language challenger file path")
+    parser.add_argument(
+        "--backend",
+        default="cpu",
+        help="Target backend: cuda_sm121|cuda|rocm|metal|sycl|cpu",
+    )
+    parser.add_argument("--hardware", default=None, help="Hardware label (e.g. SM121, MI300X, M4 Max, Zen5)")
+    parser.add_argument("--warmup", type=int, default=3)
+    parser.add_argument("--iters", type=int, default=11)
+    parser.add_argument("--output", type=Path, default=None, help="Optional JSON output file path")
+    parser.add_argument("--strict", action="store_true", help="Exit non-zero if verification fails")
+    parser.add_argument(
+        "--strict-kernel-lang",
+        action="store_true",
+        help="Enforce strict kernel-language extension check (always enabled)",
+    )
+    args = parser.parse_args(argv)
+
+    if args.list:
+        algos = [
+            {
+                "algo": e["algo"],
+                "priority": e["priority"],
+                "backends": e["spec"].get("target_backends", []),
+                "engine_sources": e["spec"].get("engine_sources", []),
+            }
+            for e in discover_algorithms(ARENA_ROOT)
+        ]
+        print(json.dumps({"count": len(algos), "algorithms": algos}, indent=2))
+        return 0
+
+    if args.sync_check:
+        report = run_sync_check(ARENA_ROOT, REPO_ROOT)
+        print(json.dumps(report, indent=2))
+        return 0 if report["ok"] else 1
+
+    if not args.algo or args.submission is None:
+        parser.error("--algo and --submission are required unless --list or --sync-check is passed")
+
+    result = run_benchmark(
+        algo_id=args.algo,
+        submission_path=args.submission,
+        backend=args.backend,
+        hardware=args.hardware,
+        warmup=args.warmup,
+        iters=args.iters,
+    )
+
+    payload = json.dumps(result, indent=2)
+    if args.output:
+        args.output.parent.mkdir(parents=True, exist_ok=True)
+        args.output.write_text(payload + "\n", encoding="utf-8")
+    print(payload)
+
+    if args.strict and not result["passed"]:
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

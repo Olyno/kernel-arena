@@ -1,0 +1,111 @@
+{
+  "id": "rmsnorm_rope",
+  "category": "norms",
+  "title": "Fused RMSNorm + Partial RoPE",
+  "priority": "sm121_priority",
+  "summary": "Single-pass RMS normalization, interleaved rotary embedding on D/2 slice, and head layout pass-through.",
+  "engine_sources": [
+    "engine/cuda/nie_act_norms.cu",
+    "engine/backend/hip_kernels.hip",
+    "engine/backend/metal_kernels.metal",
+    "engine/backend/sycl_xmx_kernels.hpp",
+    "engine/backend/cpu_backend.c"
+  ],
+  "shapes": {
+    "target": {
+      "B": 4,
+      "H": 32,
+      "D": 128,
+      "rope_dim": 64,
+      "eps": 1e-06
+    },
+    "verify": {
+      "B": 2,
+      "H": 8,
+      "D": 128,
+      "rope_dim": 64,
+      "eps": 1e-06
+    }
+  },
+  "seed": 4213,
+  "bytes_moved_target": 2621440,
+  "tolerances": {
+    "max_abs_err": 0.0001,
+    "rel_l2": 0.0001
+  },
+  "metric_unit": "us",
+  "c_abi": {
+    "symbol": "rmsnorm_rope_run",
+    "args": [
+      {
+        "name": "B",
+        "type": "int"
+      },
+      {
+        "name": "H",
+        "type": "int"
+      },
+      {
+        "name": "D",
+        "type": "int"
+      },
+      {
+        "name": "rope_dim",
+        "type": "int"
+      },
+      {
+        "name": "eps",
+        "type": "float"
+      },
+      {
+        "name": "x",
+        "type": "float*",
+        "len_expr": "B*H*D",
+        "init": {
+          "kind": "uniform",
+          "low": -1.0,
+          "high": 1.0
+        }
+      },
+      {
+        "name": "weight",
+        "type": "float*",
+        "len_expr": "D",
+        "init": {
+          "kind": "uniform",
+          "low": 0.5,
+          "high": 1.5
+        }
+      },
+      {
+        "name": "cos",
+        "type": "float*",
+        "len_expr": "B*rope_dim/2",
+        "init": {
+          "kind": "rope_cos"
+        }
+      },
+      {
+        "name": "sin",
+        "type": "float*",
+        "len_expr": "B*rope_dim/2",
+        "init": {
+          "kind": "rope_sin"
+        }
+      },
+      {
+        "name": "out",
+        "type": "float*",
+        "role": "output",
+        "len_expr": "B*H*D"
+      }
+    ]
+  },
+  "target_backends": [
+    "cuda_sm121",
+    "rocm",
+    "metal",
+    "sycl",
+    "cpu"
+  ]
+}

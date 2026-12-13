@@ -1,0 +1,104 @@
+{
+  "id": "hyper_mixer",
+  "category": "norms",
+  "title": "Fused Hyper-Connection Norm + Down Mix",
+  "priority": "sm121_priority",
+  "summary": "Single-pass GemmaRMSNorm (1 + w) per stream fused with hyper-connection down projection and scaled SiLU.",
+  "engine_sources": [
+    "engine/cuda/nie_act_hc.cu",
+    "engine/cuda/nie_prefill_hyper.cu",
+    "engine/cuda/nie_act_arena.cu",
+    "engine/backend/hip_kernels.hip",
+    "engine/backend/metal_kernels.metal"
+  ],
+  "shapes": {
+    "target": {
+      "rows": 32,
+      "hc": 4,
+      "hidden_size": 2048,
+      "low_rank": 32,
+      "eps": 1e-06
+    },
+    "verify": {
+      "rows": 4,
+      "hc": 4,
+      "hidden_size": 64,
+      "low_rank": 16,
+      "eps": 1e-06
+    }
+  },
+  "seed": 4214,
+  "bytes_moved_target": 2097152,
+  "tolerances": {
+    "max_abs_err": 0.0002,
+    "rel_l2": 0.0002
+  },
+  "metric_unit": "GB/s",
+  "c_abi": {
+    "symbol": "hyper_mixer_run",
+    "args": [
+      {
+        "name": "rows",
+        "type": "int"
+      },
+      {
+        "name": "hc",
+        "type": "int"
+      },
+      {
+        "name": "hidden_size",
+        "type": "int"
+      },
+      {
+        "name": "low_rank",
+        "type": "int"
+      },
+      {
+        "name": "eps",
+        "type": "float"
+      },
+      {
+        "name": "hidden",
+        "type": "float*",
+        "len_expr": "rows*hc*hidden_size",
+        "init": {
+          "kind": "uniform",
+          "low": -1.0,
+          "high": 1.0
+        }
+      },
+      {
+        "name": "norm_w",
+        "type": "float*",
+        "len_expr": "hc*hidden_size",
+        "init": {
+          "kind": "uniform",
+          "low": -0.25,
+          "high": 0.25
+        }
+      },
+      {
+        "name": "down_w",
+        "type": "float*",
+        "len_expr": "low_rank*hc*hidden_size",
+        "init": {
+          "kind": "uniform",
+          "low": -0.2,
+          "high": 0.2
+        }
+      },
+      {
+        "name": "out",
+        "type": "float*",
+        "role": "output",
+        "len_expr": "rows*low_rank"
+      }
+    ]
+  },
+  "target_backends": [
+    "cuda_sm121",
+    "rocm",
+    "metal",
+    "cpu"
+  ]
+}

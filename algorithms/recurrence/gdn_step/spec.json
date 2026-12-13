@@ -1,0 +1,124 @@
+{
+  "id": "gdn_step",
+  "category": "recurrence",
+  "title": "Gated DeltaNet Recurrence Step",
+  "priority": "sm121_priority",
+  "summary": "Register-tiled single-pass Gated DeltaNet recurrence S_t = alpha * S_{t-1} + beta * k_t (v_t - alpha * S_{t-1} k_t).",
+  "engine_sources": [
+    "engine/cuda/nie_gdn_step.cu",
+    "engine/cuda/nie_gdn_bf16.cu",
+    "engine/cuda/nie_gdn_bf16_kernels.cu",
+    "engine/cuda/nie_gdn_flashqla.cu",
+    "engine/cuda/nie_gdn_arena.cu",
+    "engine/backend/hip_kernels.hip",
+    "engine/backend/metal_kernels.metal"
+  ],
+  "shapes": {
+    "target": {
+      "B": 1,
+      "H": 16,
+      "D": 128
+    },
+    "verify": {
+      "B": 1,
+      "H": 4,
+      "D": 32
+    }
+  },
+  "seed": 4210,
+  "bytes_moved_target": 8192000,
+  "tolerances": {
+    "max_abs_err": 0.0005,
+    "rel_l2": 0.0005
+  },
+  "metric_unit": "GB/s",
+  "c_abi": {
+    "symbol": "gdn_step_run",
+    "args": [
+      {
+        "name": "B",
+        "type": "int"
+      },
+      {
+        "name": "H",
+        "type": "int"
+      },
+      {
+        "name": "D",
+        "type": "int"
+      },
+      {
+        "name": "state",
+        "type": "float*",
+        "len_expr": "B*H*D*D",
+        "init": {
+          "kind": "uniform",
+          "low": -0.25,
+          "high": 0.25
+        }
+      },
+      {
+        "name": "q",
+        "type": "float*",
+        "len_expr": "B*H*D",
+        "init": {
+          "kind": "uniform",
+          "low": -1.0,
+          "high": 1.0
+        }
+      },
+      {
+        "name": "k",
+        "type": "float*",
+        "len_expr": "B*H*D",
+        "init": {
+          "kind": "uniform",
+          "low": -0.5,
+          "high": 0.5
+        }
+      },
+      {
+        "name": "v",
+        "type": "float*",
+        "len_expr": "B*H*D",
+        "init": {
+          "kind": "uniform",
+          "low": -1.0,
+          "high": 1.0
+        }
+      },
+      {
+        "name": "alpha",
+        "type": "float*",
+        "len_expr": "B*H",
+        "init": {
+          "kind": "uniform",
+          "low": 0.75,
+          "high": 0.99
+        }
+      },
+      {
+        "name": "beta",
+        "type": "float*",
+        "len_expr": "B*H",
+        "init": {
+          "kind": "uniform",
+          "low": 0.05,
+          "high": 0.5
+        }
+      },
+      {
+        "name": "out",
+        "type": "float*",
+        "role": "output",
+        "len_expr": "B*H*D"
+      }
+    ]
+  },
+  "target_backends": [
+    "cuda_sm121",
+    "rocm",
+    "metal",
+    "cpu"
+  ]
+}

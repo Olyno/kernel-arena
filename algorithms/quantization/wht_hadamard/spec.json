@@ -1,0 +1,61 @@
+{
+  "id": "wht_hadamard",
+  "category": "quantization",
+  "title": "Fast Walsh-Hadamard Transform (Block-64)",
+  "priority": "sm121_priority",
+  "summary": "Orthonormal 64-point Fast Walsh-Hadamard Transform (FWHT) for incoherent outlier rotation prior to FP4/KV quantization.",
+  "engine_sources": [
+    "engine/cuda/nie_qsa_common.cuh",
+    "engine/cuda/nie_qsa_tc_helpers.cuh"
+  ],
+  "shapes": {
+    "target": {
+      "num_vectors": 4096,
+      "block_size": 64
+    },
+    "verify": {
+      "num_vectors": 64,
+      "block_size": 64
+    }
+  },
+  "seed": 4218,
+  "bytes_moved_target": 2097152,
+  "tolerances": {
+    "max_abs_err": 0.0001,
+    "rel_l2": 0.0001
+  },
+  "metric_unit": "GB/s",
+  "c_abi": {
+    "symbol": "wht_hadamard_run",
+    "args": [
+      {
+        "name": "num_vectors",
+        "type": "int"
+      },
+      {
+        "name": "block_size",
+        "type": "int"
+      },
+      {
+        "name": "x",
+        "type": "float*",
+        "len_expr": "num_vectors*block_size",
+        "init": {
+          "kind": "uniform",
+          "low": -1.0,
+          "high": 1.0
+        }
+      },
+      {
+        "name": "out",
+        "type": "float*",
+        "role": "output",
+        "len_expr": "num_vectors*block_size"
+      }
+    ]
+  },
+  "target_backends": [
+    "cuda_sm121",
+    "cpu"
+  ]
+}

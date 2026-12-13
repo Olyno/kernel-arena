@@ -1,0 +1,172 @@
+{
+  "id": "grouped_moe_fp4",
+  "category": "moe",
+  "title": "Grouped MoE FP4 SwiGLU FFN",
+  "priority": "sm121_priority",
+  "summary": "Fused NVFP4 grouped Mixture-of-Experts Gate+Up SwiGLU and weighted Down projection across top-K active experts.",
+  "engine_sources": [
+    "engine/cuda/nie_cuda_mma.cu",
+    "engine/cuda/nie_pws_moe_fp4.cu",
+    "engine/cuda/nie_pws_moe_fp4_m16.cu",
+    "engine/cuda/nie_monomoe.cu",
+    "engine/cuda/nie_cuda_group.cu",
+    "engine/cuda/nie_cuda_group_kernels.cu",
+    "engine/backend/hip_kernels.hip",
+    "engine/backend/metal_kernels.metal"
+  ],
+  "shapes": {
+    "target": {
+      "tokens": 8,
+      "hidden": 2048,
+      "inter": 1024,
+      "n_experts": 64,
+      "top_k": 4,
+      "group_size": 16
+    },
+    "verify": {
+      "tokens": 2,
+      "hidden": 64,
+      "inter": 32,
+      "n_experts": 8,
+      "top_k": 2,
+      "group_size": 16
+    }
+  },
+  "seed": 4205,
+  "bytes_moved_target": 16777216,
+  "tolerances": {
+    "max_abs_err": 0.03,
+    "rel_l2": 0.005
+  },
+  "metric_unit": "GB/s",
+  "c_abi": {
+    "symbol": "grouped_moe_fp4_run",
+    "args": [
+      {
+        "name": "tokens",
+        "type": "int"
+      },
+      {
+        "name": "hidden",
+        "type": "int"
+      },
+      {
+        "name": "inter",
+        "type": "int"
+      },
+      {
+        "name": "n_experts",
+        "type": "int"
+      },
+      {
+        "name": "top_k",
+        "type": "int"
+      },
+      {
+        "name": "group_size",
+        "type": "int"
+      },
+      {
+        "name": "x",
+        "type": "float*",
+        "len_expr": "tokens*hidden",
+        "init": {
+          "kind": "uniform",
+          "low": -0.5,
+          "high": 0.5
+        }
+      },
+      {
+        "name": "expert_ids",
+        "type": "int32*",
+        "len_expr": "tokens*top_k",
+        "init": {
+          "kind": "mod_range",
+          "mod": "n_experts"
+        }
+      },
+      {
+        "name": "expert_weights",
+        "type": "float*",
+        "len_expr": "tokens*top_k",
+        "init": {
+          "kind": "uniform",
+          "low": 0.1,
+          "high": 0.9
+        }
+      },
+      {
+        "name": "gate_w_fp4",
+        "type": "uint8*",
+        "len_expr": "n_experts*inter*hidden/2",
+        "init": {
+          "kind": "randint",
+          "low": 0,
+          "high": 255
+        }
+      },
+      {
+        "name": "gate_scales",
+        "type": "float*",
+        "len_expr": "n_experts*inter*hidden/group_size",
+        "init": {
+          "kind": "uniform",
+          "low": 0.05,
+          "high": 0.25
+        }
+      },
+      {
+        "name": "up_w_fp4",
+        "type": "uint8*",
+        "len_expr": "n_experts*inter*hidden/2",
+        "init": {
+          "kind": "randint",
+          "low": 0,
+          "high": 255
+        }
+      },
+      {
+        "name": "up_scales",
+        "type": "float*",
+        "len_expr": "n_experts*inter*hidden/group_size",
+        "init": {
+          "kind": "uniform",
+          "low": 0.05,
+          "high": 0.25
+        }
+      },
+      {
+        "name": "down_w_fp4",
+        "type": "uint8*",
+        "len_expr": "n_experts*hidden*inter/2",
+        "init": {
+          "kind": "randint",
+          "low": 0,
+          "high": 255
+        }
+      },
+      {
+        "name": "down_scales",
+        "type": "float*",
+        "len_expr": "n_experts*hidden*inter/group_size",
+        "init": {
+          "kind": "uniform",
+          "low": 0.05,
+          "high": 0.25
+        }
+      },
+      {
+        "name": "out",
+        "type": "float*",
+        "role": "output",
+        "len_expr": "tokens*hidden"
+      }
+    ]
+  },
+  "target_backends": [
+    "cuda_sm121",
+    "rocm",
+    "metal",
+    "cpu"
+  ]
+}
