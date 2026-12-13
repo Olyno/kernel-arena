@@ -135,7 +135,12 @@ def apply_leaderboard_update(
             "hardware": hardware,
             "contributor": contributor,
             "pr_number": pr_number,
-            "pr_url": pr_url or f"https://github.com/qwen-arena/kernel-arena/pull/{pr_number}",
+            "pr_url": pr_url
+            or (
+                f"https://github.com/Olyno/kernel-arena/pull/{pr_number}"
+                if pr_number > 0
+                else "https://github.com/Olyno/kernel-arena"
+            ),
             "latency_us": float(r["projected_latency_us"]),
             "throughput": str(r["throughput"]),
             "speedup_x": float(r["speedup_x"]),

@@ -1168,6 +1168,19 @@ tr.detail-row td {
   color: var(--ink);
 }
 
+.footer-inner a {
+  color: var(--ink);
+  font-weight: 600;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .footer-inner a:hover {
+    color: var(--vermilion);
+  }
+}
+
 /* Animations */
 @keyframes heroEnter {
   from {

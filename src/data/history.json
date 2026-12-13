@@ -425,7 +425,7 @@
     "challenge": "gdn_prefill_flashqla",
     "speedup_x": 8.81,
     "gain_label": "+780.6% faster",
-    "contributor": "@qwen-arena",
+    "contributor": "@Olyno",
     "pr_number": 1
   },
   {
@@ -438,7 +438,7 @@
     "challenge": "qsa_prefill_fa2",
     "speedup_x": 32.95,
     "gain_label": "+3195.5% faster",
-    "contributor": "@qwen-arena",
+    "contributor": "@Olyno",
     "pr_number": 1
   },
   {
@@ -451,7 +451,7 @@
     "challenge": "nvfp4_gemm",
     "speedup_x": 30.69,
     "gain_label": "+2968.9% faster",
-    "contributor": "@qwen-arena",
+    "contributor": "@Olyno",
     "pr_number": 1
   },
   {
@@ -464,7 +464,7 @@
     "challenge": "nvfp4_gemv",
     "speedup_x": 1.27,
     "gain_label": "+26.8% faster",
-    "contributor": "@qwen-arena",
+    "contributor": "@Olyno",
     "pr_number": 1
   },
   {
@@ -477,7 +477,7 @@
     "challenge": "fp8_gemv_gemm",
     "speedup_x": 11.57,
     "gain_label": "+1056.6% faster",
-    "contributor": "@qwen-arena",
+    "contributor": "@Olyno",
     "pr_number": 2
   },
   {
@@ -490,7 +490,7 @@
     "challenge": "hyper_mixer",
     "speedup_x": 15.25,
     "gain_label": "+1424.7% faster",
-    "contributor": "@qwen-arena",
+    "contributor": "@Olyno",
     "pr_number": 2
   },
   {
@@ -503,7 +503,7 @@
     "challenge": "fp8_gemv_gemm",
     "speedup_x": 3.82,
     "gain_label": "+282.0% faster",
-    "contributor": "@qwen-arena",
+    "contributor": "@Olyno",
     "pr_number": 3
   },
   {
@@ -516,7 +516,7 @@
     "challenge": "bf16_gemv_gemm",
     "speedup_x": 1.06,
     "gain_label": "+6.1% faster",
-    "contributor": "@qwen-arena",
+    "contributor": "@Olyno",
     "pr_number": 4
   },
   {
@@ -711,7 +711,7 @@
     "challenge": "kv_quant_pack",
     "speedup_x": 1.08,
     "gain_label": "+7.9% faster",
-    "contributor": "@qwen-arena",
+    "contributor": "@Olyno",
     "pr_number": 201
   },
   {
@@ -724,7 +724,7 @@
     "challenge": "kv_quant_pack",
     "speedup_x": 1.12,
     "gain_label": "+11.5% faster",
-    "contributor": "@qwen-arena",
+    "contributor": "@Olyno",
     "pr_number": 202
   },
   {
@@ -737,7 +737,7 @@
     "challenge": "wht_hadamard",
     "speedup_x": 1.01,
     "gain_label": "+1.2% faster",
-    "contributor": "@qwen-arena",
+    "contributor": "@Olyno",
     "pr_number": 203
   },
   {
@@ -750,7 +750,7 @@
     "challenge": "fused_sampler",
     "speedup_x": 2385.12,
     "gain_label": "+238412.3% faster",
-    "contributor": "@qwen-arena",
+    "contributor": "@Olyno",
     "pr_number": 204
   },
   {
@@ -763,7 +763,7 @@
     "challenge": "dit_video_attn",
     "speedup_x": 3.41,
     "gain_label": "+241.1% faster",
-    "contributor": "@qwen-arena",
+    "contributor": "@Olyno",
     "pr_number": 205
   },
   {
@@ -776,7 +776,7 @@
     "challenge": "vhead_bitplane",
     "speedup_x": 24.64,
     "gain_label": "+2364.1% faster",
-    "contributor": "@qwen-arena",
+    "contributor": "@Olyno",
     "pr_number": 206
   },
   {
@@ -789,7 +789,7 @@
     "challenge": "grouped_moe_fp4",
     "speedup_x": 5.02,
     "gain_label": "+402.3% faster",
-    "contributor": "@qwen-arena",
+    "contributor": "@Olyno",
     "pr_number": 207
   },
   {
@@ -802,7 +802,7 @@
     "challenge": "qsa_decode",
     "speedup_x": 67.33,
     "gain_label": "+6632.9% faster",
-    "contributor": "@qwen-arena",
+    "contributor": "@Olyno",
     "pr_number": 208
   },
   {
@@ -815,7 +815,7 @@
     "challenge": "qsa_verify_sparse",
     "speedup_x": 9.75,
     "gain_label": "+875.3% faster",
-    "contributor": "@qwen-arena",
+    "contributor": "@Olyno",
     "pr_number": 209
   }
 ]

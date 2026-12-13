@@ -247,7 +247,26 @@ function formatLat(us: number): string {
                             </div>
                             <div class="detail-meta-links">
                               <span>Contributor: <strong>{row.contributor}</strong></span>
-                              <span>PR: <a href={row.pr_url} target="_blank" rel="noreferrer">#{row.pr_number}</a></span>
+                              <span>
+                                Source:{" "}
+                                <a
+                                  href={`https://github.com/Olyno/kernel-arena/blob/main/${row.kernel_file}`}
+                                  target="_blank"
+                                  rel="noreferrer"
+                                >
+                                  <code>{row.kernel_file}</code>
+                                </a>
+                              </span>
+                              <span>
+                                Ref:{" "}
+                                <a
+                                  href={row.pr_url}
+                                  target="_blank"
+                                  rel="noreferrer"
+                                >
+                                  {row.pr_number > 0 ? `PR #${row.pr_number}` : "Repo"}
+                                </a>
+                              </span>
                               <span>Date: <span class="tnum">{row.date}</span></span>
                               {ch?.engine_sources && ch.engine_sources.length > 0 && (
                                 <span>Engine: <code>{ch.engine_sources[0]}</code></span>
