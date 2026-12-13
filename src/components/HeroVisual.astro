@@ -1,0 +1,38 @@
+---
+interface Props {
+  topGainLabel: string;
+  sm121Count: number;
+  algoCount: number;
+}
+
+const { topGainLabel, sm121Count, algoCount } = Astro.props;
+---
+
+<div class="hero-visual-card">
+  <div class="hero-visual-header">
+    <span class="visual-tag">
+      <i class="pulse-dot" aria-hidden="true"></i>
+      SM121 · GB10 + MULTI-BACKEND ROOFLINE
+    </span>
+    <span class="visual-metric tnum">{topGainLabel}</span>
+  </div>
+
+  <div class="hero-image-frame">
+    <img
+      src="/hero-silicon.jpg"
+      alt="Architectural isometric diagram of a GPU silicon die monolith and precision roofline grid"
+      width="1200"
+      height="900"
+      loading="eager"
+      decoding="async"
+    />
+  </div>
+
+  <div class="hero-visual-footer tnum">
+    <span><strong>{algoCount}</strong> Kernels Tracked</span>
+    <span aria-hidden="true">·</span>
+    <span><strong>{sm121Count}</strong> SM121 Priority</span>
+    <span aria-hidden="true">·</span>
+    <span><strong>0</strong> PTX Spills Gate</span>
+  </div>
+</div>

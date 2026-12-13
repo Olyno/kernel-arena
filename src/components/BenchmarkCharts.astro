@@ -1,0 +1,787 @@
+---
+interface ChallengeItem {
+  id: string;
+  algo: string;
+  title: string;
+  category: string;
+  category_label: string;
+  priority: string;
+}
+
+interface SubmissionItem {
+  id: string;
+  algo?: string;
+  challenge: string;
+  category?: string;
+  priority?: string;
+  backend: string;
+  hardware: string;
+  latency_us: number;
+  throughput: string;
+  speedup_x: number;
+  gain_label: string;
+  is_champion: boolean;
+  contributor: string;
+  date: string;
+}
+
+interface HistoryItem {
+  date: string;
+  label: string;
+  backend: string;
+  category?: string;
+  priority?: string;
+  algo?: string;
+  challenge: string;
+  speedup_x: number;
+  gain_label: string;
+  contributor: string;
+  pr_number: number;
+}
+
+interface Props {
+  challenges: ChallengeItem[];
+  submissions: SubmissionItem[];
+  history: HistoryItem[];
+}
+
+const { challenges, submissions, history } = Astro.props;
+
+function parseGbps(raw: string): number {
+  const m = String(raw || "").match(/([0-9]+(?:\.[0-9]+)?)/);
+  return m ? Number.parseFloat(m[1]) : 0;
+}
+
+const titleById = Object.fromEntries(challenges.map((c) => [c.id, c.title]));
+
+const cleanSubs = submissions.map((s) => ({
+  id: s.id,
+  algo: s.algo ?? s.challenge,
+  challenge: s.challenge,
+  title: titleById[s.challenge] ?? s.challenge,
+  category: (s.category || "general").toLowerCase(),
+  priority: (s.priority || "general").toLowerCase(),
+  backend: s.backend.toLowerCase(),
+  hardware: s.hardware,
+  latency_us: Number(s.latency_us) || 0,
+  throughput_raw: s.throughput,
+  throughput_gbps: parseGbps(s.throughput),
+  speedup_x: Number(s.speedup_x) || 1,
+  gain_label: s.gain_label,
+  is_champion: Boolean(s.is_champion),
+  contributor: s.contributor,
+  date: s.date,
+}));
+
+const cleanHistory = history.map((h, i) => ({
+  idx: i,
+  date: h.date,
+  label: h.label,
+  backend: h.backend.toLowerCase(),
+  category: (h.category || "general").toLowerCase(),
+  priority: (h.priority || "general").toLowerCase(),
+  algo: h.algo ?? h.challenge,
+  challenge: h.challenge,
+  title: titleById[h.challenge] ?? h.challenge,
+  speedup_x: Number(h.speedup_x) || 1,
+  gain_label: h.gain_label,
+  contributor: h.contributor,
+  pr_number: h.pr_number,
+}));
+
+// Server-side default top bars (SM121 champions) so initial paint is instant before hydration
+const defaultBars = cleanSubs
+  .filter((s) => s.is_champion && s.backend === "cuda_sm121")
+  .sort((a, b) => b.speedup_x - a.speedup_x);
+
+const maxLogSpeed = Math.log10(Math.max(...defaultBars.map((b) => Math.max(b.speedup_x, 1)), 2));
+
+const BACKEND_SUMMARY = [
+  { id: "cuda_sm121", label: "SM121 (GB10)", color: "#FF4D00" },
+  { id: "cuda", label: "CUDA", color: "#16A34A" },
+  { id: "rocm", label: "ROCm", color: "#6D28D9" },
+  { id: "metal", label: "Metal", color: "#0096C7" },
+  { id: "cpu", label: "CPU", color: "#4B5563" },
+];
+
+const peakLogDenominator = Math.log10(
+  Math.max(...cleanSubs.filter((s) => s.is_champion).map((s) => Math.max(s.speedup_x, 1)), 2)
+);
+
+const backendPeaks = BACKEND_SUMMARY.map((b) => {
+  const rows = cleanSubs.filter((s) => s.backend === b.id && s.is_champion);
+  const peak = rows.reduce<(typeof cleanSubs)[number] | null>(
+    (best, cur) => (!best || cur.speedup_x > best.speedup_x ? cur : best),
+    null
+  );
+  const pct = peak
+    ? Math.max(12, Math.min(100, Math.round((Math.log10(Math.max(peak.speedup_x, 1.05)) / peakLogDenominator) * 100)))
+    : 0;
+  return { ...b, peak, count: rows.length, pct };
+});
+
+const payload = JSON.stringify({ subs: cleanSubs, history: cleanHistory, backendPeaks });
+---
+
+<section id="overview" class="section-band">
+  <div class="container">
+    <div class="section-head">
+      <div>
+        <h2 class="section-title">Performance Overview</h2>
+        <p class="section-subtitle">
+          Logarithmic comparison across all verified engine kernels — compare champion speedups, latency vs. bandwidth frontiers, and verified timeline gains.
+        </p>
+      </div>
+      <div class="backend-summary-strip" aria-label="Backend peak summary">
+        {backendPeaks.map((bp) => (
+          <div class="backend-summary-pill">
+            <div class="summary-pill-top">
+              <span class="dot" style={`background: ${bp.color};`}></span>
+              <span class="summary-name">{bp.label}</span>
+              <span class="summary-val tnum">{bp.peak ? `${bp.peak.speedup_x.toFixed(2)}×` : "Open"}</span>
+            </div>
+            <div class="summary-bar-track">
+              <div
+                class="summary-bar-fill"
+                style={`transform: scaleX(${bp.pct / 100}); background: ${bp.color};`}
+              ></div>
+            </div>
+          </div>
+        ))}
+      </div>
+    </div>
+
+    <div class="aa-panel chart-card">
+      <div class="chart-toolbar">
+        <div class="segmented-tabs" role="tablist" aria-label="Benchmark visualization view">
+          <button type="button" class="seg-tab" role="tab" aria-selected="true" data-chart-tab="bars">
+            Champion Rankings
+          </button>
+          <button type="button" class="seg-tab" role="tab" aria-selected="false" data-chart-tab="scatter">
+            Latency vs. Bandwidth
+          </button>
+          <button type="button" class="seg-tab" role="tab" aria-selected="false" data-chart-tab="timeline">
+            Progress Over Time
+          </button>
+        </div>
+
+        <div class="metric-switch" id="bar-metric-controls" role="group" aria-label="Bar chart metric">
+          <button type="button" class="metric-btn" aria-pressed="true" data-bar-metric="speedup">
+            Speedup (log)
+          </button>
+          <button type="button" class="metric-btn" aria-pressed="false" data-bar-metric="throughput">
+            Throughput (GB/s)
+          </button>
+          <button type="button" class="metric-btn" aria-pressed="false" data-bar-metric="latency">
+            Latency (µs, log)
+          </button>
+        </div>
+      </div>
+
+      <!-- TAB 1: Horizontal Champion Comparison Bars -->
+      <div class="chart-pane is-active" data-chart-pane="bars" role="tabpanel">
+        <div class="chart-subnote">
+          <span id="bars-context-label">Active SM121 (DGX Spark) champions · normalized on log₁₀ scale so both 1.1× and 2385× gains remain legible</span>
+          <span class="legend-inline">
+            <span><i class="dot" style="background: #FF4D00;"></i>SM121</span>
+            <span><i class="dot" style="background: #16A34A;"></i>CUDA</span>
+            <span><i class="dot" style="background: #6D28D9;"></i>ROCm</span>
+            <span><i class="dot" style="background: #0096C7;"></i>Metal</span>
+            <span><i class="dot" style="background: #4B5563;"></i>CPU</span>
+          </span>
+        </div>
+        <div id="bars-chart-host" class="bars-list">
+          {defaultBars.map((row, idx) => {
+            const ratio = Math.max(0.06, Math.log10(Math.max(row.speedup_x, 1.05)) / Math.max(maxLogSpeed, 0.1));
+            return (
+              <div class="bar-row" style={`--stagger: ${Math.min(idx * 25, 350)}ms;`}>
+                <div class="bar-meta">
+                  <span class="bar-rank tnum">#{idx + 1}</span>
+                  <span class="bar-name" title={row.algo}>{row.title}</span>
+                  <span class="bar-cat">{row.category}</span>
+                </div>
+                <div class="bar-track-wrap">
+                  <div
+                    class="bar-fill"
+                    style={`transform: scaleX(${ratio.toFixed(4)}); background: #FF4D00;`}
+                  ></div>
+                </div>
+                <div class="bar-value tnum">
+                  <strong>{row.speedup_x >= 10 ? `${row.speedup_x.toFixed(1)}×` : `${row.speedup_x.toFixed(2)}×`}</strong>
+                  <span class="bar-subval">{row.latency_us.toFixed(1)} µs · {row.throughput_raw}</span>
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      </div>
+
+      <!-- TAB 2: Log-Log Scatter (Latency us vs Throughput GB/s) -->
+      <div class="chart-pane" data-chart-pane="scatter" role="tabpanel" hidden>
+        <div class="chart-subnote">
+          <span>Roofline Frontier — Lower latency (left) and higher memory bandwidth (top) indicate stronger hardware utilization (log–log scale)</span>
+        </div>
+        <div class="svg-stage">
+          <svg
+            id="scatter-svg"
+            viewBox="0 0 860 390"
+            width="100%"
+            height="auto"
+            role="img"
+            aria-label="Log-log scatter plot of kernel latency in microseconds vs throughput in GB/s"
+          ></svg>
+          <div id="scatter-tooltip" class="chart-floating-tip" hidden></div>
+        </div>
+      </div>
+
+      <!-- TAB 3: Log-Scale Progress Timeline -->
+      <div class="chart-pane" data-chart-pane="timeline" role="tabpanel" hidden>
+        <div class="chart-subnote">
+          <span>Verified peak frontier progression over time (log₁₀ speedup scale — every backend frontier remains visible)</span>
+        </div>
+        <div class="svg-stage">
+          <svg
+            id="timeline-svg"
+            viewBox="0 0 860 360"
+            width="100%"
+            height="auto"
+            role="img"
+            aria-label="Logarithmic speedup progression over time across GPU and CPU backends"
+          ></svg>
+          <div id="timeline-tooltip" class="chart-floating-tip" hidden></div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <script type="application/json" id="arena-chart-payload" set:html={payload} />
+</section>
+
+<script>
+  interface SubItem {
+    id: string;
+    algo: string;
+    challenge: string;
+    title: string;
+    category: string;
+    priority: string;
+    backend: string;
+    hardware: string;
+    latency_us: number;
+    throughput_raw: string;
+    throughput_gbps: number;
+    speedup_x: number;
+    gain_label: string;
+    is_champion: boolean;
+    contributor: string;
+    date: string;
+  }
+
+  interface HistItem {
+    idx: number;
+    date: string;
+    label: string;
+    backend: string;
+    category: string;
+    priority: string;
+    algo: string;
+    challenge: string;
+    title: string;
+    speedup_x: number;
+    gain_label: string;
+    contributor: string;
+    pr_number: number;
+  }
+
+  const BACKEND_INFO: Record<string, { label: string; color: string }> = {
+    cuda_sm121: { label: "SM121 (GB10)", color: "#FF4D00" },
+    cuda: { label: "CUDA", color: "#16A34A" },
+    rocm: { label: "ROCm", color: "#6D28D9" },
+    metal: { label: "Metal", color: "#0096C7" },
+    sycl: { label: "SYCL", color: "#2563EB" },
+    cpu: { label: "CPU", color: "#4B5563" },
+  };
+
+  const CAT_COLORS: Record<string, string> = {
+    gemm: "#FF4D00",
+    moe: "#7C3AED",
+    attention: "#0284C7",
+    recurrence: "#0D9488",
+    norms: "#D97706",
+    sampling: "#E11D48",
+    quantization: "#2563EB",
+    spec: "#16A34A",
+    vision_media: "#9333EA",
+  };
+
+  const payloadEl = document.getElementById("arena-chart-payload");
+  const parsed = payloadEl ? JSON.parse(payloadEl.textContent || "{}") : { subs: [], history: [] };
+  const allSubs: SubItem[] = parsed.subs || [];
+  const allHistory: HistItem[] = parsed.history || [];
+
+  let activeTab: "bars" | "scatter" | "timeline" = "bars";
+  let barMetric: "speedup" | "throughput" | "latency" = "speedup";
+  let filterState = { backend: "All", category: "All", sm121Only: false, search: "" };
+
+  const tabButtons = Array.from(document.querySelectorAll<HTMLButtonElement>("[data-chart-tab]"));
+  const panes = Array.from(document.querySelectorAll<HTMLElement>("[data-chart-pane]"));
+  const metricButtons = Array.from(document.querySelectorAll<HTMLButtonElement>("[data-bar-metric]"));
+  const metricControls = document.getElementById("bar-metric-controls");
+
+  function escapeHtml(text: string): string {
+    return String(text)
+      .replaceAll("&", "&amp;")
+      .replaceAll("<", "&lt;")
+      .replaceAll(">", "&gt;")
+      .replaceAll('"', "&quot;");
+  }
+
+  function matchesFilter<T extends { backend: string; category: string; priority: string; algo: string; challenge: string; title: string }>(
+    item: T,
+    ignoreBackend = false
+  ): boolean {
+    if (!ignoreBackend && filterState.backend !== "All" && item.backend !== filterState.backend) return false;
+    if (filterState.category !== "All" && item.category !== filterState.category) return false;
+    if (filterState.sm121Only && item.priority !== "sm121_priority") return false;
+    if (filterState.search) {
+      const q = filterState.search.toLowerCase();
+      const hay = `${item.title} ${item.algo} ${item.challenge} ${item.category}`.toLowerCase();
+      if (!hay.includes(q)) return false;
+    }
+    return true;
+  }
+
+  function formatSpeed(val: number): string {
+    if (val >= 100) return `${val.toFixed(0)}×`;
+    if (val >= 10) return `${val.toFixed(1)}×`;
+    return `${val.toFixed(2)}×`;
+  }
+
+  function formatLatency(us: number): string {
+    if (us >= 10000) return `${(us / 1000).toFixed(1)} ms`;
+    if (us >= 1000) return `${(us / 1000).toFixed(2)} ms`;
+    return `${us.toFixed(1)} µs`;
+  }
+
+  function renderBars() {
+    const host = document.getElementById("bars-chart-host");
+    const ctxLabel = document.getElementById("bars-context-label");
+    if (!host) return;
+
+    const targetBackend = filterState.backend === "All" ? "cuda_sm121" : filterState.backend;
+    let rows = allSubs.filter((s) => s.is_champion && s.backend === targetBackend && matchesFilter(s, true));
+
+    // If selected backend has no champions for current filter, fall back to best per algo across backends
+    let modeNote = `Active ${BACKEND_INFO[targetBackend]?.label ?? targetBackend} champions`;
+    if (rows.length === 0 && filterState.backend === "All") {
+      const byAlgo = new Map<string, SubItem>();
+      allSubs
+        .filter((s) => s.is_champion && matchesFilter(s, true))
+        .forEach((s) => {
+          const cur = byAlgo.get(s.challenge);
+          if (!cur || s.speedup_x > cur.speedup_x) byAlgo.set(s.challenge, s);
+        });
+      rows = Array.from(byAlgo.values());
+      modeNote = "Peak champions across backends";
+    }
+
+    if (barMetric === "speedup") {
+      rows.sort((a, b) => b.speedup_x - a.speedup_x);
+    } else if (barMetric === "throughput") {
+      rows = rows.filter((r) => r.throughput_gbps > 0);
+      rows.sort((a, b) => b.throughput_gbps - a.throughput_gbps);
+    } else {
+      rows = rows.filter((r) => r.latency_us > 0);
+      rows.sort((a, b) => a.latency_us - b.latency_us);
+    }
+
+    if (ctxLabel) {
+      const metricDesc =
+        barMetric === "speedup"
+          ? "log₁₀ speedup scale"
+          : barMetric === "throughput"
+          ? "log₁₀ bandwidth (GB/s)"
+          : "inverse log₁₀ latency (shorter = faster)";
+      ctxLabel.textContent = `${modeNote} (${rows.length} kernels) · ${metricDesc}`;
+    }
+
+    if (rows.length === 0) {
+      host.innerHTML = `<div class="chart-empty">No verified champions match the current filter combination.</div>`;
+      return;
+    }
+
+    const logVals = rows.map((r) => {
+      if (barMetric === "speedup") return Math.log10(Math.max(r.speedup_x, 1.05));
+      if (barMetric === "throughput") return Math.log10(Math.max(r.throughput_gbps, 1) + 1);
+      return -Math.log10(Math.max(r.latency_us, 0.5));
+    });
+
+    const minV = Math.min(...logVals);
+    const maxV = Math.max(...logVals);
+    const span = Math.max(maxV - minV, 0.25);
+
+    host.innerHTML = rows
+      .map((row, idx) => {
+        const val = logVals[idx];
+        const ratio =
+          barMetric === "latency"
+            ? Math.max(0.08, 0.14 + ((val - minV) / span) * 0.86)
+            : Math.max(0.06, Math.min(1, val / Math.max(maxV, 0.1)));
+        const bMeta = BACKEND_INFO[row.backend] || { label: row.backend, color: "#111111" };
+        const mainVal =
+          barMetric === "speedup"
+            ? formatSpeed(row.speedup_x)
+            : barMetric === "throughput"
+            ? `${row.throughput_gbps.toFixed(1)} GB/s`
+            : formatLatency(row.latency_us);
+        const subVal =
+          barMetric === "speedup"
+            ? `${formatLatency(row.latency_us)} · ${row.throughput_raw}`
+            : `${formatSpeed(row.speedup_x)} · ${bMeta.label}`;
+        return `
+          <div class="bar-row" style="--stagger: ${Math.min(idx * 20, 260)}ms;">
+            <div class="bar-meta">
+              <span class="bar-rank tnum">#${idx + 1}</span>
+              <span class="bar-name" title="${escapeHtml(row.algo)}">${escapeHtml(row.title)}</span>
+              <span class="bar-cat">${escapeHtml(row.category)}</span>
+            </div>
+            <div class="bar-track-wrap">
+              <div class="bar-fill" style="transform: scaleX(${ratio.toFixed(4)}); background: ${bMeta.color};"></div>
+            </div>
+            <div class="bar-value tnum">
+              <strong>${escapeHtml(mainVal)}</strong>
+              <span class="bar-subval">${escapeHtml(subVal)}</span>
+            </div>
+          </div>
+        `;
+      })
+      .join("");
+  }
+
+  function svgEl(tag: string, attrs: Record<string, string | number>, text?: string): SVGElement {
+    const el = document.createElementNS("http://www.w3.org/2000/svg", tag);
+    for (const [k, v] of Object.entries(attrs)) el.setAttribute(k, String(v));
+    if (text !== undefined) el.textContent = text;
+    return el;
+  }
+
+  function renderScatter() {
+    const svg = document.getElementById("scatter-svg") as SVGSVGElement | null;
+    const tip = document.getElementById("scatter-tooltip");
+    if (!svg) return;
+    svg.innerHTML = "";
+    if (tip) tip.hidden = true;
+
+    const pts = allSubs.filter(
+      (s) => s.is_champion && s.latency_us > 0 && s.throughput_gbps > 0 && matchesFilter(s, false)
+    );
+
+    const W = 860;
+    const H = 390;
+    const PAD_L = 72;
+    const PAD_R = 28;
+    const PAD_T = 26;
+    const PAD_B = 52;
+    const PW = W - PAD_L - PAD_R;
+    const PH = H - PAD_T - PAD_B;
+
+    if (pts.length === 0) {
+      svg.appendChild(
+        svgEl("text", { x: W / 2, y: H / 2, "text-anchor": "middle", fill: "#52525B", "font-size": 14 }, "No kernels with positive bandwidth telemetry match the active filter.")
+      );
+      return;
+    }
+
+    const xLogs = pts.map((p) => Math.log10(p.latency_us));
+    const yLogs = pts.map((p) => Math.log10(p.throughput_gbps));
+    const xMin = Math.floor(Math.min(...xLogs));
+    const xMax = Math.ceil(Math.max(...xLogs));
+    const yMin = Math.floor(Math.min(...yLogs));
+    const yMax = Math.ceil(Math.max(...yLogs));
+
+    const xPos = (lat: number) =>
+      PAD_L + ((Math.log10(lat) - xMin) / Math.max(xMax - xMin, 1)) * PW;
+    const yPos = (bw: number) =>
+      PAD_T + PH - ((Math.log10(bw) - yMin) / Math.max(yMax - yMin, 1)) * PH;
+
+    // Grid X ticks (powers of 10 us)
+    for (let e = xMin; e <= xMax; e++) {
+      const val = Math.pow(10, e);
+      const x = xPos(val);
+      svg.appendChild(svgEl("line", { x1: x, y1: PAD_T, x2: x, y2: PAD_T + PH, stroke: "#E4E4E7", "stroke-width": 1 }));
+      const lbl = val >= 1000 ? `${val / 1000}ms` : `${val}µs`;
+      svg.appendChild(
+        svgEl("text", { x, y: H - 24, "text-anchor": "middle", fill: "#52525B", "font-family": "monospace", "font-size": 11 }, lbl)
+      );
+    }
+
+    // Grid Y ticks (powers of 10 GB/s)
+    for (let e = yMin; e <= yMax; e++) {
+      const val = Math.pow(10, e);
+      const y = yPos(val);
+      svg.appendChild(svgEl("line", { x1: PAD_L, y1: y, x2: W - PAD_R, y2: y, stroke: "#E4E4E7", "stroke-width": 1 }));
+      svg.appendChild(
+        svgEl("text", { x: PAD_L - 10, y: y + 4, "text-anchor": "end", fill: "#52525B", "font-family": "monospace", "font-size": 11 }, `${val}`)
+      );
+    }
+
+    // Axis titles
+    svg.appendChild(
+      svgEl("text", { x: PAD_L + PW / 2, y: H - 6, "text-anchor": "middle", fill: "#18181B", "font-size": 11.5, "font-weight": 700 }, "Latency (log scale — lower is faster) →")
+    );
+    const yAxisLabel = svgEl("text", {
+      x: 18,
+      y: PAD_T + PH / 2,
+      "text-anchor": "middle",
+      fill: "#18181B",
+      "font-size": 11.5,
+      "font-weight": 700,
+      transform: `rotate(-90 18 ${PAD_T + PH / 2})`,
+    }, "Throughput GB/s (log scale)");
+    svg.appendChild(yAxisLabel);
+
+    // Subtle frontier callout top-left
+    svg.appendChild(
+      svgEl("text", { x: PAD_L + 10, y: PAD_T + 16, fill: "#16A34A", "font-family": "monospace", "font-size": 10.5, "font-weight": 700 }, "↖ OPTIMAL FRONTIER (LOW LATENCY + HIGH BW)")
+    );
+
+    // Pick top 5 highest-bandwidth or top-speedup SM121 points to label cleanly
+    const labelSet = new Set(
+      [...pts]
+        .sort((a, b) => b.throughput_gbps * Math.log10(Math.max(b.speedup_x, 1.5)) - a.throughput_gbps * Math.log10(Math.max(a.speedup_x, 1.5)))
+        .slice(0, 5)
+        .map((p) => p.id)
+    );
+
+    pts.forEach((pt) => {
+      const cx = xPos(pt.latency_us);
+      const cy = yPos(pt.throughput_gbps);
+      const color = CAT_COLORS[pt.category] || "#111111";
+      const r = pt.backend === "cuda_sm121" ? 6.5 : 5;
+
+      const g = svgEl("g", { class: "scatter-node", tabindex: 0 });
+      const circle = svgEl("circle", {
+        cx: cx.toFixed(1),
+        cy: cy.toFixed(1),
+        r,
+        fill: color,
+        "fill-opacity": pt.backend === "cuda_sm121" ? "0.9" : "0.55",
+        stroke: "#111111",
+        "stroke-width": pt.backend === "cuda_sm121" ? "1.6" : "1",
+      });
+      g.appendChild(circle);
+
+      if (labelSet.has(pt.id)) {
+        const dx = cx > W - 180 ? -10 : 10;
+        const anchor = cx > W - 180 ? "end" : "start";
+        g.appendChild(
+          svgEl("text", {
+            x: (cx + dx).toFixed(1),
+            y: (cy - 6).toFixed(1),
+            "text-anchor": anchor,
+            fill: "#111111",
+            "font-family": "monospace",
+            "font-size": 10.5,
+            "font-weight": 700,
+          }, `${pt.challenge} (${pt.backend === "cuda_sm121" ? "SM121" : pt.backend})`)
+        );
+      }
+
+      const showTip = () => {
+        if (!tip) return;
+        tip.hidden = false;
+        tip.innerHTML = `<strong>${escapeHtml(pt.title)}</strong> <span class="tip-badge">${escapeHtml(BACKEND_INFO[pt.backend]?.label ?? pt.backend)}</span><br/><span class="tnum">${formatLatency(pt.latency_us)} · ${escapeHtml(pt.throughput_raw)} · ${formatSpeed(pt.speedup_x)} (${escapeHtml(pt.gain_label)})</span>`;
+        const leftPct = Math.min(72, Math.max(4, (cx / W) * 100));
+        const topPct = Math.max(6, (cy / H) * 100 - 16);
+        tip.style.left = `${leftPct}%`;
+        tip.style.top = `${topPct}%`;
+      };
+      g.addEventListener("mouseenter", showTip);
+      g.addEventListener("focus", showTip);
+      g.addEventListener("mouseleave", () => {
+        if (tip) tip.hidden = true;
+      });
+      svg.appendChild(g);
+    });
+  }
+
+  function renderTimeline() {
+    const svg = document.getElementById("timeline-svg") as SVGSVGElement | null;
+    const tip = document.getElementById("timeline-tooltip");
+    if (!svg) return;
+    svg.innerHTML = "";
+    if (tip) tip.hidden = true;
+
+    const pts = allHistory.filter((h) => matchesFilter(h, false));
+    const W = 860;
+    const H = 360;
+    const PAD_L = 68;
+    const PAD_R = 28;
+    const PAD_T = 24;
+    const PAD_B = 46;
+    const PW = W - PAD_L - PAD_R;
+    const PH = H - PAD_T - PAD_B;
+
+    if (pts.length === 0) {
+      svg.appendChild(
+        svgEl("text", { x: W / 2, y: H / 2, "text-anchor": "middle", fill: "#52525B", "font-size": 14 }, "No historical runs match the active filter.")
+      );
+      return;
+    }
+
+    const maxSpeed = Math.max(...pts.map((p) => p.speedup_x), 2.5);
+    const maxLog = Math.max(Math.log10(maxSpeed) * 1.06, 0.5);
+    const yPos = (spd: number) =>
+      PAD_T + PH - (Math.log10(Math.max(spd, 1.0)) / maxLog) * PH;
+    const nSpan = Math.max(pts.length - 1, 1);
+    const xPos = (i: number) => PAD_L + (i / nSpan) * PW;
+
+    // Clean log Y ticks
+    const candidateTicks = [1, 2, 5, 10, 25, 100, 250, 1000, 2500].filter((t) => t <= maxSpeed * 1.15);
+    candidateTicks.forEach((tick) => {
+      const y = yPos(tick);
+      svg.appendChild(
+        svgEl("line", {
+          x1: PAD_L,
+          y1: y,
+          x2: W - PAD_R,
+          y2: y,
+          stroke: tick === 1 ? "#111111" : "#E4E4E7",
+          "stroke-width": tick === 1 ? 1.5 : 1,
+          "stroke-dasharray": tick === 1 ? "" : "4 4",
+        })
+      );
+      svg.appendChild(
+        svgEl("text", {
+          x: PAD_L - 10,
+          y: y + 4,
+          "text-anchor": "end",
+          fill: "#52525B",
+          "font-family": "monospace",
+          "font-size": 11,
+          "font-weight": tick === 1 ? 700 : 500,
+        }, `${tick}×`)
+      );
+    });
+
+    // Group per backend: plot running peak step-curve + distinct speedup dots (prevents piling overlapping baseline dots)
+    const backendsPresent = Array.from(new Set(pts.map((p) => p.backend)));
+    backendsPresent.forEach((b) => {
+      const color = BACKEND_INFO[b]?.color ?? "#111111";
+      let runningPeak = 1.0;
+      const lineCoords: string[] = [];
+      pts.forEach((p, idx) => {
+        if (p.backend === b) {
+          runningPeak = Math.max(runningPeak, p.speedup_x);
+          lineCoords.push(`${xPos(idx).toFixed(1)},${yPos(runningPeak).toFixed(1)}`);
+        }
+      });
+      if (lineCoords.length > 1) {
+        svg.appendChild(
+          svgEl("polyline", {
+            fill: "none",
+            stroke: color,
+            "stroke-width": 2.4,
+            "stroke-linejoin": "round",
+            "stroke-linecap": "round",
+            "stroke-opacity": "0.85",
+            points: lineCoords.join(" "),
+          })
+        );
+      }
+    });
+
+    // Plot milestone dots cleanly with gentle hover tooltip
+    pts.forEach((p, idx) => {
+      const cx = xPos(idx);
+      const cy = yPos(p.speedup_x);
+      const color = BACKEND_INFO[p.backend]?.color ?? "#111111";
+      const g = svgEl("g", { class: "scatter-node", tabindex: 0 });
+      g.appendChild(
+        svgEl("circle", {
+          cx: cx.toFixed(1),
+          cy: cy.toFixed(1),
+          r: p.speedup_x >= 3 ? 5 : 3.5,
+          fill: color,
+          stroke: "#FFFFFF",
+          "stroke-width": 1.3,
+        })
+      );
+      const showTip = () => {
+        if (!tip) return;
+        tip.hidden = false;
+        tip.innerHTML = `<strong>${escapeHtml(p.label)}</strong> <span class="tip-badge">${escapeHtml(BACKEND_INFO[p.backend]?.label ?? p.backend)}</span><br/><span class="tnum">${escapeHtml(p.date)} · ${formatSpeed(p.speedup_x)} (${escapeHtml(p.gain_label)}) · ${escapeHtml(p.contributor)}</span>`;
+        const leftPct = Math.min(70, Math.max(4, (cx / W) * 100));
+        const topPct = Math.max(6, (cy / H) * 100 - 18);
+        tip.style.left = `${leftPct}%`;
+        tip.style.top = `${topPct}%`;
+      };
+      g.addEventListener("mouseenter", showTip);
+      g.addEventListener("focus", showTip);
+      g.addEventListener("mouseleave", () => {
+        if (tip) tip.hidden = true;
+      });
+      svg.appendChild(g);
+    });
+
+    // Clean X-axis date ticks (at most 5 non-overlapping dates)
+    const labelCount = Math.min(5, pts.length);
+    for (let k = 0; k < labelCount; k++) {
+      const idx = labelCount === 1 ? 0 : Math.round((k / (labelCount - 1)) * (pts.length - 1));
+      const anchor = k === 0 ? "start" : k === labelCount - 1 ? "end" : "middle";
+      svg.appendChild(
+        svgEl("text", {
+          x: xPos(idx).toFixed(1),
+          y: H - 14,
+          "text-anchor": anchor,
+          fill: "#52525B",
+          "font-family": "monospace",
+          "font-size": 11,
+        }, pts[idx].date)
+      );
+    }
+  }
+
+  function renderActiveChart() {
+    if (metricControls) {
+      metricControls.style.visibility = activeTab === "bars" ? "visible" : "hidden";
+      metricControls.style.pointerEvents = activeTab === "bars" ? "auto" : "none";
+    }
+    if (activeTab === "bars") renderBars();
+    else if (activeTab === "scatter") renderScatter();
+    else renderTimeline();
+  }
+
+  tabButtons.forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const next = (btn.dataset.chartTab || "bars") as "bars" | "scatter" | "timeline";
+      activeTab = next;
+      tabButtons.forEach((b) => b.setAttribute("aria-selected", b === btn ? "true" : "false"));
+      panes.forEach((p) => {
+        const active = p.dataset.chartPane === next;
+        p.classList.toggle("is-active", active);
+        p.hidden = !active;
+      });
+      renderActiveChart();
+    });
+  });
+
+  metricButtons.forEach((btn) => {
+    btn.addEventListener("click", () => {
+      barMetric = (btn.dataset.barMetric || "speedup") as "speedup" | "throughput" | "latency";
+      metricButtons.forEach((b) => b.setAttribute("aria-pressed", b === btn ? "true" : "false"));
+      renderBars();
+    });
+  });
+
+  window.addEventListener("arena:filter-change", (e: Event) => {
+    const custom = e as CustomEvent<typeof filterState>;
+    if (custom.detail) {
+      filterState = { ...custom.detail };
+      renderActiveChart();
+    }
+  });
+
+  // Initial sync
+  renderBars();
+</script>

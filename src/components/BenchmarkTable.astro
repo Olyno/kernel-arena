@@ -1,0 +1,461 @@
+---
+interface ChallengeItem {
+  id: string;
+  algo: string;
+  issue: string;
+  title: string;
+  subtitle: string;
+  category: string;
+  category_label: string;
+  priority: string;
+  roofline_target: string;
+  geometry: Record<string, string | number>;
+  tolerances: { max_abs_err: number; rel_l2: number };
+  engine_sources?: string[];
+  baselines: Record<string, { hardware: string; latency_us: number; throughput: string }>;
+}
+
+interface SubmissionItem {
+  id: string;
+  algo?: string;
+  challenge: string;
+  category?: string;
+  priority?: string;
+  backend: string;
+  hardware: string;
+  kernel_file: string;
+  contributor: string;
+  pr_number: number;
+  pr_url: string;
+  latency_us: number;
+  throughput: string;
+  speedup_x: number;
+  gain_label: string;
+  max_abs_err: number;
+  rel_l2: number;
+  is_champion: boolean;
+  badges: string[];
+  date: string;
+  notes: string;
+}
+
+interface Props {
+  challenges: ChallengeItem[];
+  submissions: SubmissionItem[];
+}
+
+const { challenges, submissions } = Astro.props;
+
+const BACKEND_LABEL: Record<string, string> = {
+  cuda_sm121: "SM121 · GB10",
+  cuda: "CUDA",
+  rocm: "ROCm",
+  metal: "Metal",
+  sycl: "SYCL",
+  cpu: "CPU",
+};
+
+const challengeMap = new Map(challenges.map((c) => [c.id, c]));
+
+// Precompute per-challenge backend champion summary for expandable detail drawer
+const backendRosterByChallenge = new Map<string, Array<{ backend: string; label: string; hardware: string; latency_us: number; throughput: string; speedup_x: number; contributor: string }>>();
+for (const s of submissions) {
+  if (!s.is_champion) continue;
+  const list = backendRosterByChallenge.get(s.challenge) ?? [];
+  list.push({
+    backend: s.backend.toLowerCase(),
+    label: BACKEND_LABEL[s.backend.toLowerCase()] ?? s.backend,
+    hardware: s.hardware,
+    latency_us: s.latency_us,
+    throughput: s.throughput,
+    speedup_x: s.speedup_x,
+    contributor: s.contributor,
+  });
+  backendRosterByChallenge.set(s.challenge, list);
+}
+
+// Compute active champion view (prefer cuda_sm121 if tied/present, otherwise highest speedup champion per challenge)
+// Plus keep full list sorted by speedup_x descending for "All Submissions" toggle.
+const sortedAll = [...submissions].sort((a, b) => b.speedup_x - a.speedup_x);
+
+// Mark one canonical "primary champion" row per challenge so the default 21-row overview is scannable
+const bestSm121IdByChallenge = new Map<string, string>();
+for (const c of challenges) {
+  const sm121 = submissions.find((s) => s.challenge === c.id && s.backend.toLowerCase() === "cuda_sm121" && s.is_champion);
+  if (sm121) {
+    bestSm121IdByChallenge.set(c.id, sm121.id);
+  } else {
+    const anyChamp = sortedAll.find((s) => s.challenge === c.id && s.is_champion);
+    if (anyChamp) bestSm121IdByChallenge.set(c.id, anyChamp.id);
+  }
+}
+
+const peakLog = Math.log10(Math.max(...sortedAll.map((s) => Math.max(s.speedup_x, 1)), 2));
+
+function formatSpeed(val: number): string {
+  if (val >= 100) return `${val.toFixed(0)}×`;
+  if (val >= 10) return `${val.toFixed(1)}×`;
+  return `${val.toFixed(2)}×`;
+}
+
+function formatLat(us: number): string {
+  if (us >= 10000) return `${(us / 1000).toFixed(1)} ms`;
+  if (us >= 1000) return `${(us / 1000).toFixed(2)} ms`;
+  return `${us.toFixed(2)} µs`;
+}
+---
+
+<section id="benchmarks" class="section-band">
+  <div class="container">
+    <div class="section-head">
+      <div>
+        <h2 class="section-title">Kernel Benchmark Index</h2>
+        <p class="section-subtitle">
+          Unified leaderboard across all {challenges.length} kernel domains. Click any row to inspect tensor geometry, tolerances, backend coverage, and benchmark commands.
+        </p>
+      </div>
+
+      <div class="view-mode-switch" role="group" aria-label="Leaderboard scope">
+        <button type="button" class="mode-btn" id="mode-champions" aria-pressed="true" data-scope-mode="champions">
+          Active Champions ({challenges.length})
+        </button>
+        <button type="button" class="mode-btn" id="mode-all" aria-pressed="false" data-scope-mode="all">
+          All Submissions ({submissions.length})
+        </button>
+      </div>
+    </div>
+
+    <div class="aa-panel table-shell">
+      <div class="table-meta-bar">
+        <span id="table-row-counter" class="tnum">Showing {challenges.length} primary SM121 champions</span>
+        <span class="table-hint">Click any row to expand details · Click column headers to sort</span>
+      </div>
+
+      <div class="table-scroll">
+        <table class="aa-table" id="benchmark-table">
+          <thead>
+            <tr>
+              <th class="col-rank">#</th>
+              <th class="sortable" data-sort-key="title">Algorithm</th>
+              <th class="sortable" data-sort-key="category">Category</th>
+              <th>Backend</th>
+              <th class="sortable num-col" data-sort-key="latency">Latency</th>
+              <th class="sortable num-col" data-sort-key="throughput">Throughput</th>
+              <th class="sortable num-col is-sorted" data-sort-key="speedup">Speedup ↓</th>
+              <th class="col-expand" aria-label="Details"></th>
+            </tr>
+          </thead>
+          <tbody>
+            {sortedAll.map((row) => {
+              const ch = challengeMap.get(row.challenge);
+              const bKey = row.backend.toLowerCase();
+              const catKey = (row.category || ch?.category || "general").toLowerCase();
+              const prioKey = (row.priority || ch?.priority || "general").toLowerCase();
+              const isPrimaryChampion = bestSm121IdByChallenge.get(row.challenge) === row.id;
+              const logRatio = Math.max(0.06, Math.log10(Math.max(row.speedup_x, 1.05)) / Math.max(peakLog, 0.1));
+              const bwNum = Number.parseFloat((row.throughput || "0").match(/([0-9]+(?:\.[0-9]+)?)/)?.[1] ?? "0");
+              const roster = backendRosterByChallenge.get(row.challenge) ?? [];
+              const geomEntries = Object.entries(ch?.geometry ?? {});
+              const algoSlug = row.algo ?? ch?.algo ?? row.challenge;
+              const benchCmd = `python3 scripts/bench.py --algo ${algoSlug} --backend ${bKey} --submission ${row.kernel_file}`;
+
+              return (
+                <>
+                  <tr
+                    class="data-row"
+                    data-row-id={row.id}
+                    data-challenge={row.challenge}
+                    data-backend={bKey}
+                    data-category={catKey}
+                    data-priority={prioKey}
+                    data-is-champion={row.is_champion ? "true" : "false"}
+                    data-is-primary={isPrimaryChampion ? "true" : "false"}
+                    data-title={(ch?.title ?? row.challenge).toLowerCase()}
+                    data-algo={algoSlug.toLowerCase()}
+                    data-latency={String(row.latency_us)}
+                    data-throughput={String(bwNum)}
+                    data-speedup={String(row.speedup_x)}
+                    aria-expanded="false"
+                    tabindex="0"
+                  >
+                    <td class="col-rank tnum rank-cell">—</td>
+                    <td>
+                      <div class="algo-cell">
+                        <span class="algo-title">{ch?.title ?? row.challenge}</span>
+                        <div class="algo-subline">
+                          <code class="algo-code">{algoSlug}</code>
+                          {prioKey === "sm121_priority" && <span class="tag-sm121">SM121</span>}
+                          {!row.is_champion && <span class="tag-history">HIST</span>}
+                        </div>
+                      </div>
+                    </td>
+                    <td>
+                      <span class={`cat-badge cat-${catKey}`}>{ch?.category_label ?? catKey.toUpperCase()}</span>
+                    </td>
+                    <td>
+                      <div class="backend-cell">
+                        <span class={`backend-dot b-${bKey}`}></span>
+                        <span class="tnum">{BACKEND_LABEL[bKey] ?? row.backend}</span>
+                      </div>
+                    </td>
+                    <td class="num-col tnum">{formatLat(row.latency_us)}</td>
+                    <td class="num-col tnum">{row.throughput}</td>
+                    <td class="num-col">
+                      <div class="speed-cell">
+                        <span class="speed-val tnum">{formatSpeed(row.speedup_x)}</span>
+                        <div class="mini-track">
+                          <div class="mini-fill" style={`transform: scaleX(${logRatio.toFixed(3)});`}></div>
+                        </div>
+                      </div>
+                    </td>
+                    <td class="col-expand">
+                      <span class="chevron" aria-hidden="true">▾</span>
+                    </td>
+                  </tr>
+                  <tr class="detail-row" data-detail-for={row.id} hidden>
+                    <td colspan="8">
+                      <div class="detail-drawer">
+                        <div class="detail-grid">
+                          <div class="detail-block">
+                            <h4>Specification &amp; Tolerances</h4>
+                            <p class="detail-desc">{ch?.subtitle ?? row.notes}</p>
+                            <div class="kv-chips">
+                              {geomEntries.map(([k, v]) => (
+                                <span class="kv-chip tnum">{k}: <strong>{String(v)}</strong></span>
+                              ))}
+                              {ch && (
+                                <>
+                                  <span class="kv-chip tnum">max_abs_err: <strong>{ch.tolerances.max_abs_err}</strong></span>
+                                  <span class="kv-chip tnum">rel_l2: <strong>{ch.tolerances.rel_l2}</strong></span>
+                                  <span class="kv-chip tnum">target: <strong>{ch.roofline_target}</strong></span>
+                                </>
+                              )}
+                            </div>
+                          </div>
+
+                          <div class="detail-block">
+                            <h4>Active Backend Champions</h4>
+                            <div class="backend-roster">
+                              {roster.map((item) => (
+                                <div class="roster-chip">
+                                  <span class={`backend-dot b-${item.backend}`}></span>
+                                  <strong>{item.label}</strong>
+                                  <span class="tnum">{formatLat(item.latency_us)}</span>
+                                  <span class="tnum">{formatSpeed(item.speedup_x)}</span>
+                                </div>
+                              ))}
+                            </div>
+                            <div class="detail-meta-links">
+                              <span>Contributor: <strong>{row.contributor}</strong></span>
+                              <span>PR: <a href={row.pr_url} target="_blank" rel="noreferrer">#{row.pr_number}</a></span>
+                              <span>Date: <span class="tnum">{row.date}</span></span>
+                              {ch?.engine_sources && ch.engine_sources.length > 0 && (
+                                <span>Engine: <code>{ch.engine_sources[0]}</code></span>
+                              )}
+                            </div>
+                          </div>
+                        </div>
+
+                        <div class="detail-cmd-row">
+                          <code class="cmd-code">{benchCmd}</code>
+                          <button type="button" class="copy-cmd-btn" data-copy-cmd={benchCmd}>
+                            Copy Benchmark Command
+                          </button>
+                        </div>
+                      </div>
+                    </td>
+                  </tr>
+                </>
+              );
+            })}
+          </tbody>
+        </table>
+      </div>
+
+      <div id="table-empty-state" class="chart-empty" hidden>
+        No kernel benchmarks match your active backend, category, or search filter.
+      </div>
+    </div>
+  </div>
+</section>
+
+<script>
+  const scopeButtons = Array.from(document.querySelectorAll<HTMLButtonElement>("[data-scope-mode]"));
+  const dataRows = Array.from(document.querySelectorAll<HTMLTableRowElement>("tr.data-row"));
+  const sortHeaders = Array.from(document.querySelectorAll<HTMLTableCellElement>("th.sortable"));
+  const tableCounter = document.getElementById("table-row-counter");
+  const tableEmpty = document.getElementById("table-empty-state");
+  const tbody = document.querySelector<HTMLTableSectionElement>("#benchmark-table tbody");
+
+  let scopeMode: "champions" | "all" = "champions";
+  let sortKey: "speedup" | "latency" | "throughput" | "title" | "category" = "speedup";
+  let sortDir: "asc" | "desc" = "desc";
+  let tableFilter = { backend: "All", category: "All", sm121Only: false, search: "" };
+
+  function closeDetail(row: HTMLTableRowElement) {
+    const id = row.dataset.rowId;
+    const detail = id ? document.querySelector<HTMLTableRowElement>(`tr.detail-row[data-detail-for="${id}"]`) : null;
+    row.setAttribute("aria-expanded", "false");
+    row.classList.remove("is-open");
+    if (detail) detail.hidden = true;
+  }
+
+  function toggleDetail(row: HTMLTableRowElement) {
+    const id = row.dataset.rowId;
+    const detail = id ? document.querySelector<HTMLTableRowElement>(`tr.detail-row[data-detail-for="${id}"]`) : null;
+    if (!detail) return;
+    const isOpen = row.getAttribute("aria-expanded") === "true";
+    row.setAttribute("aria-expanded", isOpen ? "false" : "true");
+    row.classList.toggle("is-open", !isOpen);
+    detail.hidden = isOpen;
+  }
+
+  function sortAndRenderTable() {
+    if (!tbody) return;
+
+    // Sort pairs cleanly (data-row + its detail-row right after)
+    const pairs = dataRows.map((row) => {
+      const detail = document.querySelector<HTMLTableRowElement>(`tr.detail-row[data-detail-for="${row.dataset.rowId}"]`);
+      return { row, detail };
+    });
+
+    pairs.sort((a, b) => {
+      const ra = a.row;
+      const rb = b.row;
+      let cmp = 0;
+      if (sortKey === "title" || sortKey === "category") {
+        const va = ra.dataset[sortKey] || "";
+        const vb = rb.dataset[sortKey] || "";
+        cmp = va.localeCompare(vb);
+      } else {
+        const va = Number.parseFloat(ra.dataset[sortKey] || "0");
+        const vb = Number.parseFloat(rb.dataset[sortKey] || "0");
+        cmp = va - vb;
+      }
+      return sortDir === "asc" ? cmp : -cmp;
+    });
+
+    for (const { row, detail } of pairs) {
+      tbody.appendChild(row);
+      if (detail) tbody.appendChild(detail);
+    }
+
+    let visibleCount = 0;
+    const seenChallengeInChampionMode = new Set<string>();
+
+    for (const { row, detail } of pairs) {
+      const backendMatch = tableFilter.backend === "All" || row.dataset.backend === tableFilter.backend;
+      const catMatch = tableFilter.category === "All" || row.dataset.category === tableFilter.category;
+      const prioMatch = !tableFilter.sm121Only || row.dataset.priority === "sm121_priority";
+
+      let searchMatch = true;
+      if (tableFilter.search) {
+        const q = tableFilter.search.toLowerCase();
+        const hay = `${row.dataset.title || ""} ${row.dataset.algo || ""} ${row.dataset.category || ""} ${row.dataset.backend || ""}`;
+        searchMatch = hay.includes(q);
+      }
+
+      let scopeMatch = true;
+      if (scopeMode === "champions") {
+        if (tableFilter.backend === "All") {
+          scopeMatch = row.dataset.isPrimary === "true";
+        } else {
+          // Show unique champion per challenge for the selected backend
+          const ch = row.dataset.challenge || "";
+          scopeMatch = row.dataset.isChampion === "true" && !seenChallengeInChampionMode.has(ch);
+        }
+      }
+
+      const show = backendMatch && catMatch && prioMatch && searchMatch && scopeMatch;
+      row.hidden = !show;
+      if (show) {
+        visibleCount += 1;
+        seenChallengeInChampionMode.add(row.dataset.challenge || "");
+        const rankCell = row.querySelector<HTMLElement>(".rank-cell");
+        if (rankCell) rankCell.textContent = String(visibleCount);
+      } else {
+        closeDetail(row);
+        if (detail) detail.hidden = true;
+      }
+    }
+
+    if (tableCounter) {
+      const modeLabel =
+        scopeMode === "champions"
+          ? tableFilter.backend === "All"
+            ? "primary SM121 champions"
+            : `${tableFilter.backend} champions`
+          : "verified submissions";
+      tableCounter.textContent = `Showing ${visibleCount} ${modeLabel}`;
+    }
+    if (tableEmpty) {
+      tableEmpty.hidden = visibleCount > 0;
+    }
+  }
+
+  scopeButtons.forEach((btn) => {
+    btn.addEventListener("click", () => {
+      scopeMode = (btn.dataset.scopeMode || "champions") as "champions" | "all";
+      scopeButtons.forEach((b) => b.setAttribute("aria-pressed", b === btn ? "true" : "false"));
+      sortAndRenderTable();
+    });
+  });
+
+  sortHeaders.forEach((th) => {
+    th.addEventListener("click", () => {
+      const key = (th.dataset.sortKey || "speedup") as typeof sortKey;
+      if (sortKey === key) {
+        sortDir = sortDir === "desc" ? "asc" : "desc";
+      } else {
+        sortKey = key;
+        sortDir = key === "latency" || key === "title" || key === "category" ? "asc" : "desc";
+      }
+      sortHeaders.forEach((h) => {
+        h.classList.remove("is-sorted");
+        const base = h.textContent?.replace(/\s*[↑↓]$/, "") ?? "";
+        h.textContent = h === th ? `${base} ${sortDir === "asc" ? "↑" : "↓"}` : base;
+      });
+      th.classList.add("is-sorted");
+      sortAndRenderTable();
+    });
+  });
+
+  dataRows.forEach((row) => {
+    row.addEventListener("click", () => toggleDetail(row));
+    row.addEventListener("keydown", (e) => {
+      if (e.key === "Enter" || e.key === " ") {
+        e.preventDefault();
+        toggleDetail(row);
+      }
+    });
+  });
+
+  document.querySelectorAll<HTMLButtonElement>("[data-copy-cmd]").forEach((btn) => {
+    btn.addEventListener("click", async (e) => {
+      e.stopPropagation();
+      const cmd = btn.dataset.copyCmd || "";
+      try {
+        await navigator.clipboard.writeText(cmd);
+        const orig = btn.textContent;
+        btn.textContent = "Copied!";
+        btn.classList.add("is-copied");
+        setTimeout(() => {
+          btn.textContent = orig;
+          btn.classList.remove("is-copied");
+        }, 1400);
+      } catch {
+        // Fallback no-op if clipboard unavailable
+      }
+    });
+  });
+
+  window.addEventListener("arena:filter-change", (e: Event) => {
+    const custom = e as CustomEvent<typeof tableFilter>;
+    if (custom.detail) {
+      tableFilter = { ...custom.detail };
+      sortAndRenderTable();
+    }
+  });
+
+  sortAndRenderTable();
+</script>
