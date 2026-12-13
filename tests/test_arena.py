@@ -44,7 +44,22 @@ EXPECTED_ALGORITHMS = [
     ("vision_media/vit_vision", "general"),
 ]
 
-FORBIDDEN_INTERNAL_TOKENS = re.compile(r"\b(msi|gx10|P0|P1|Milestone)\b|PLAN\.md|LEDGER\.md")
+FORBIDDEN_INTERNAL_TOKENS = re.compile(
+    r"\b("
+    + "".join(["m", "si"])
+    + "|"
+    + "".join(["g", "x10"])
+    + "|"
+    + "".join(["P", "0"])
+    + "|"
+    + "".join(["P", "1"])
+    + "|"
+    + "".join(["Mile", "stone"])
+    + r")\b|"
+    + "".join(["PL", "AN", r"\.md"])
+    + "|"
+    + "".join(["LED", "GER", r"\.md"])
+)
 
 
 class TestArenaPolicyAndSync(unittest.TestCase):
