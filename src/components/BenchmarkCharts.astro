@@ -103,6 +103,19 @@ const BACKEND_SUMMARY = [
   { id: "cpu", label: "CPU", color: "#4B5563" },
 ];
 
+const CATEGORY_OPTIONS = [
+  { id: "All", label: "All Categories" },
+  { id: "gemm", label: "GEMM" },
+  { id: "moe", label: "MoE" },
+  { id: "attention", label: "Attention" },
+  { id: "recurrence", label: "Recurrence" },
+  { id: "norms", label: "Norms" },
+  { id: "sampling", label: "Sampling" },
+  { id: "quantization", label: "Quantization" },
+  { id: "spec", label: "Speculative" },
+  { id: "vision_media", label: "Vision" },
+];
+
 const peakLogDenominator = Math.log10(
   Math.max(...cleanSubs.filter((s) => s.is_champion).map((s) => Math.max(s.speedup_x, 1)), 2)
 );
@@ -128,12 +141,20 @@ const payload = JSON.stringify({ subs: cleanSubs, history: cleanHistory, backend
       <div>
         <h2 class="section-title">Performance Overview</h2>
         <p class="section-subtitle">
-          Logarithmic comparison across all verified engine kernels — compare champion speedups, latency vs. bandwidth quadrants, and improvement over time.
+          Logarithmic comparison across all verified engine kernels — click any backend card below or use the inline graph filters to slice every chart and the leaderboard together.
         </p>
       </div>
-      <div class="backend-summary-strip" aria-label="Backend peak summary">
+      <div class="backend-summary-strip" role="group" aria-label="Filter all charts by backend">
+        <button type="button" class="backend-summary-pill backend-summary-all" data-backend-card="All" aria-pressed="true">
+          <div class="summary-pill-top">
+            <span class="dot" style="background: #111111;"></span>
+            <span class="summary-name">All Backends</span>
+            <span class="summary-val tnum">{challenges.length}</span>
+          </div>
+          <span class="summary-hint">Default overview</span>
+        </button>
         {backendPeaks.map((bp) => (
-          <div class="backend-summary-pill">
+          <button type="button" class="backend-summary-pill" data-backend-card={bp.id} aria-pressed="false" title={`Filter all charts and leaderboard by ${bp.label}`}>
             <div class="summary-pill-top">
               <span class="dot" style={`background: ${bp.color};`}></span>
               <span class="summary-name">{bp.label}</span>
@@ -145,7 +166,8 @@ const payload = JSON.stringify({ subs: cleanSubs, history: cleanHistory, backend
                 style={`transform: scaleX(${(bp.pct / 100).toFixed(4)}); background: ${bp.color};`}
               ></div>
             </div>
-          </div>
+            <span class="summary-hint">{bp.count} champ · click to filter</span>
+          </button>
         ))}
       </div>
     </div>
@@ -162,6 +184,12 @@ const payload = JSON.stringify({ subs: cleanSubs, history: cleanHistory, backend
           <button type="button" class="seg-tab" role="tab" aria-selected="false" data-chart-tab="timeline">
             Progress Over Time
           </button>
+          <button type="button" class="seg-tab" role="tab" aria-selected="false" data-chart-tab="categories">
+            Category Breakdown
+          </button>
+          <button type="button" class="seg-tab" role="tab" aria-selected="false" data-chart-tab="matrix">
+            Backend Matrix
+          </button>
         </div>
 
         <div class="metric-switch" id="bar-metric-controls" role="group" aria-label="Bar chart metric">
@@ -177,16 +205,57 @@ const payload = JSON.stringify({ subs: cleanSubs, history: cleanHistory, backend
         </div>
       </div>
 
+      <!-- Inline Global Filter Bar inside Performance Overview -->
+      <div class="inline-filter-bar" role="region" aria-label="Global graph filters">
+        <div class="inline-filter-controls">
+          <label class="filter-select-wrap">
+            <span>Backend</span>
+            <select class="filter-select" data-backend-select aria-label="Filter by backend">
+              <option value="All">All Backends</option>
+              <option value="cuda_sm121">SM121 (DGX Spark)</option>
+              <option value="cuda">CUDA</option>
+              <option value="rocm">ROCm</option>
+              <option value="metal">Metal</option>
+              <option value="cpu">CPU</option>
+            </select>
+          </label>
+
+          <label class="filter-select-wrap">
+            <span>Category</span>
+            <select class="filter-select" data-category-select aria-label="Filter by category">
+              {CATEGORY_OPTIONS.map((opt) => (
+                <option value={opt.id}>{opt.label}</option>
+              ))}
+            </select>
+          </label>
+
+          <button type="button" class="prio-toggle" data-sm121-toggle aria-pressed="false">
+            <span class="dot" style="background: #FF4D00;"></span>
+            SM121 Priority Only
+          </button>
+
+          <label class="search-box" aria-label="Search kernels">
+            <svg viewBox="0 0 20 20" width="15" height="15" aria-hidden="true">
+              <circle cx="8.5" cy="8.5" r="5.5" fill="none" stroke="currentColor" stroke-width="1.8" />
+              <line x1="12.5" y1="12.5" x2="17" y2="17" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" />
+            </svg>
+            <input type="search" data-search-input placeholder="Search kernel..." autocomplete="off" />
+          </label>
+        </div>
+
+        <div class="active-filters-slot" data-active-filters></div>
+      </div>
+
       <!-- TAB 1: Horizontal Champion Comparison Bars -->
       <div class="chart-pane is-active" data-chart-pane="bars" role="tabpanel">
         <div class="chart-subnote">
           <span id="bars-context-label">Active SM121 (DGX Spark) champions · normalized on log₁₀ scale · click any kernel to view subpage</span>
           <span class="legend-inline">
-            <span><i class="dot" style="background: #FF4D00;"></i>SM121</span>
-            <span><i class="dot" style="background: #16A34A;"></i>CUDA</span>
-            <span><i class="dot" style="background: #6D28D9;"></i>ROCm</span>
-            <span><i class="dot" style="background: #0096C7;"></i>Metal</span>
-            <span><i class="dot" style="background: #4B5563;"></i>CPU</span>
+            <button type="button" class="legend-chip" data-backend-card="cuda_sm121" aria-pressed="false"><i class="dot" style="background: #FF4D00;"></i>SM121</button>
+            <button type="button" class="legend-chip" data-backend-card="cuda" aria-pressed="false"><i class="dot" style="background: #16A34A;"></i>CUDA</button>
+            <button type="button" class="legend-chip" data-backend-card="rocm" aria-pressed="false"><i class="dot" style="background: #6D28D9;"></i>ROCm</button>
+            <button type="button" class="legend-chip" data-backend-card="metal" aria-pressed="false"><i class="dot" style="background: #0096C7;"></i>Metal</button>
+            <button type="button" class="legend-chip" data-backend-card="cpu" aria-pressed="false"><i class="dot" style="background: #4B5563;"></i>CPU</button>
           </span>
         </div>
         <div id="bars-chart-host" class="bars-list">
@@ -240,11 +309,11 @@ const payload = JSON.stringify({ subs: cleanSubs, history: cleanHistory, backend
         <div class="chart-subnote">
           <span>Verified peak progression over time (log₁₀ speedup scale; flat baseline-only series shown as single points)</span>
           <span class="legend-inline">
-            <span><i class="dot" style="background: #FF4D00;"></i>SM121 (GB10)</span>
-            <span><i class="dot" style="background: #16A34A;"></i>CUDA</span>
-            <span><i class="dot" style="background: #6D28D9;"></i>ROCm</span>
-            <span><i class="dot" style="background: #0096C7;"></i>Metal</span>
-            <span><i class="dot" style="background: #4B5563;"></i>CPU</span>
+            <button type="button" class="legend-chip" data-backend-card="cuda_sm121" aria-pressed="false"><i class="dot" style="background: #FF4D00;"></i>SM121 (GB10)</button>
+            <button type="button" class="legend-chip" data-backend-card="cuda" aria-pressed="false"><i class="dot" style="background: #16A34A;"></i>CUDA</button>
+            <button type="button" class="legend-chip" data-backend-card="rocm" aria-pressed="false"><i class="dot" style="background: #6D28D9;"></i>ROCm</button>
+            <button type="button" class="legend-chip" data-backend-card="metal" aria-pressed="false"><i class="dot" style="background: #0096C7;"></i>Metal</button>
+            <button type="button" class="legend-chip" data-backend-card="cpu" aria-pressed="false"><i class="dot" style="background: #4B5563;"></i>CPU</button>
           </span>
         </div>
         <div class="svg-stage">
@@ -257,6 +326,39 @@ const payload = JSON.stringify({ subs: cleanSubs, history: cleanHistory, backend
             aria-label="Logarithmic speedup progression over time across GPU and CPU backends"
           ></svg>
           <div id="timeline-tooltip" class="chart-floating-tip" hidden></div>
+        </div>
+      </div>
+
+      <!-- TAB 4: Category Breakdown -->
+      <div class="chart-pane" data-chart-pane="categories" role="tabpanel" hidden>
+        <div class="chart-subnote">
+          <span id="categories-context-label">Domain breakdown (peak speedup, geometric mean, and peak bandwidth) · click any domain row to filter the whole page</span>
+        </div>
+        <div id="categories-chart-host" class="bars-list"></div>
+      </div>
+
+      <!-- TAB 5: Cross-Backend Matrix -->
+      <div class="chart-pane" data-chart-pane="matrix" role="tabpanel" hidden>
+        <div class="chart-subnote">
+          <span>Side-by-side backend comparison per kernel — switch Speedup / Throughput / Latency above or click any cluster for its subpage</span>
+          <span class="legend-inline">
+            <button type="button" class="legend-chip" data-backend-card="cuda_sm121" aria-pressed="false"><i class="dot" style="background: #FF4D00;"></i>SM121</button>
+            <button type="button" class="legend-chip" data-backend-card="cuda" aria-pressed="false"><i class="dot" style="background: #16A34A;"></i>CUDA</button>
+            <button type="button" class="legend-chip" data-backend-card="rocm" aria-pressed="false"><i class="dot" style="background: #6D28D9;"></i>ROCm</button>
+            <button type="button" class="legend-chip" data-backend-card="metal" aria-pressed="false"><i class="dot" style="background: #0096C7;"></i>Metal</button>
+            <button type="button" class="legend-chip" data-backend-card="cpu" aria-pressed="false"><i class="dot" style="background: #4B5563;"></i>CPU</button>
+          </span>
+        </div>
+        <div class="svg-stage">
+          <svg
+            id="matrix-svg"
+            viewBox="0 0 860 380"
+            width="100%"
+            height="auto"
+            role="img"
+            aria-label="Cross-backend matrix comparing SM121, CUDA, ROCm, Metal, and CPU per kernel"
+          ></svg>
+          <div id="matrix-tooltip" class="chart-floating-tip" hidden></div>
         </div>
       </div>
     </div>
@@ -334,7 +436,7 @@ const payload = JSON.stringify({ subs: cleanSubs, history: cleanHistory, backend
   const allSubs: SubItem[] = parsed.subs || [];
   const allHistory: HistItem[] = parsed.history || [];
 
-  let activeTab: "bars" | "scatter" | "timeline" = "bars";
+  let activeTab: "bars" | "scatter" | "timeline" | "categories" | "matrix" = "bars";
   let barMetric: "speedup" | "throughput" | "latency" = "speedup";
   let filterState = { backend: "All", category: "All", sm121Only: false, search: "" };
 
@@ -876,19 +978,223 @@ const payload = JSON.stringify({ subs: cleanSubs, history: cleanHistory, backend
     }
   }
 
+  function renderCategories() {
+    const host = document.getElementById("categories-chart-host");
+    const ctxLabel = document.getElementById("categories-context-label");
+    if (!host) return;
+
+    const targetBackend = filterState.backend === "All" ? "cuda_sm121" : filterState.backend;
+    let pool = allSubs.filter((s) => s.is_champion && s.backend === targetBackend && matchesFilter(s, true));
+    if (pool.length === 0 && filterState.backend === "All") {
+      pool = allSubs.filter((s) => s.is_champion && matchesFilter(s, true));
+    }
+
+    const byCat = new Map<string, SubItem[]>();
+    pool.forEach((s) => {
+      const list = byCat.get(s.category) ?? [];
+      list.push(s);
+      byCat.set(s.category, list);
+    });
+
+    const catStats = Array.from(byCat.entries())
+      .map(([cat, list]) => {
+        const peakSpeed = Math.max(...list.map((s) => s.speedup_x));
+        const geoMean = Math.exp(
+          list.reduce((acc, s) => acc + Math.log(Math.max(s.speedup_x, 1)), 0) / Math.max(list.length, 1)
+        );
+        const peakBw = Math.max(...list.map((s) => s.throughput_gbps));
+        return { cat, count: list.length, peakSpeed, geoMean, peakBw };
+      })
+      .sort((a, b) => b.peakSpeed - a.peakSpeed);
+
+    if (ctxLabel) {
+      ctxLabel.textContent = `${BACKEND_INFO[targetBackend]?.label ?? targetBackend} domain summary (${catStats.length} categories) · click any category row to filter globally`;
+    }
+
+    if (catStats.length === 0) {
+      host.innerHTML = `<div class="chart-empty">No categories match the current filter combination.</div>`;
+      return;
+    }
+
+    const maxLog = Math.log10(Math.max(...catStats.map((c) => c.peakSpeed), 2));
+    host.innerHTML = catStats
+      .map((row, idx) => {
+        const ratio = Math.max(0.06, Math.min(1, Math.log10(Math.max(row.peakSpeed, 1.05)) / Math.max(maxLog, 0.2)));
+        const color = CAT_COLORS[row.cat] || "#111111";
+        const isActive = filterState.category === row.cat;
+        return `
+          <button type="button" class="bar-row category-bar-btn ${isActive ? "is-selected" : ""}" data-cat-jump="${escapeHtml(row.cat)}" style="--stagger: ${Math.min(idx * 25, 250)}ms;">
+            <div class="bar-meta">
+              <span class="bar-rank tnum">${row.count}×</span>
+              <span class="bar-name">${escapeHtml(row.cat.replace("_", " / ").toUpperCase())}</span>
+              <span class="bar-cat">geo ${formatSpeed(row.geoMean)}</span>
+            </div>
+            <div class="bar-track-wrap">
+              <div class="bar-fill" style="transform: scaleX(${ratio.toFixed(4)}); background: ${color};"></div>
+            </div>
+            <div class="bar-value tnum">
+              <strong>${formatSpeed(row.peakSpeed)} peak</strong>
+              <span class="bar-subval">${row.peakBw > 0 ? `${row.peakBw.toFixed(0)} GB/s peak` : "latency-bound"}</span>
+            </div>
+          </button>
+        `;
+      })
+      .join("");
+
+    host.querySelectorAll<HTMLButtonElement>("[data-cat-jump]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const cat = btn.dataset.catJump || "All";
+        window.dispatchEvent(new CustomEvent("arena:set-filter", { detail: { toggleCategory: cat } }));
+      });
+    });
+  }
+
+  function renderMatrix() {
+    const svg = document.getElementById("matrix-svg") as SVGSVGElement | null;
+    const tip = document.getElementById("matrix-tooltip");
+    if (!svg) return;
+    svg.innerHTML = "";
+    if (tip) tip.hidden = true;
+
+    const matching = allSubs.filter((s) => s.is_champion && matchesFilter(s, false));
+    const byAlgo = new Map<string, { title: string; algo: string; rows: SubItem[]; peak: number }>();
+    matching.forEach((s) => {
+      const entry = byAlgo.get(s.challenge) ?? { title: s.title, algo: s.algo, rows: [], peak: 0 };
+      entry.rows.push(s);
+      entry.peak = Math.max(entry.peak, s.speedup_x);
+      byAlgo.set(s.challenge, entry);
+    });
+
+    const groups = Array.from(byAlgo.values())
+      .sort((a, b) => b.peak - a.peak)
+      .slice(0, 8);
+
+    const W = 860;
+    const H = 380;
+    const PAD_L = 62;
+    const PAD_R = 24;
+    const PAD_T = 24;
+    const PAD_B = 72;
+    const PW = W - PAD_L - PAD_R;
+    const PH = H - PAD_T - PAD_B;
+
+    if (groups.length === 0) {
+      svg.appendChild(
+        sSvgElText(svg, W / 2, H / 2, "middle", "#52525B", 13.5, "No kernels match active filters.")
+      );
+      return;
+    }
+
+    const metricVal = (s: SubItem) => {
+      if (barMetric === "throughput") return Math.max(s.throughput_gbps, 0);
+      if (barMetric === "latency") return s.latency_us > 0 ? s.latency_us : 0;
+      return Math.max(s.speedup_x, 1);
+    };
+
+    const allVals = groups.flatMap((g) => g.rows.map(metricVal)).filter((v) => v > 0);
+    const maxLog = Math.max(Math.log10(Math.max(...allVals, 10)), 1);
+    const yScale = (v: number) => {
+      if (v <= 0) return PAD_T + PH;
+      return PAD_T + PH - (Math.log10(Math.max(v, 1)) / maxLog) * PH;
+    };
+
+    const tickCandidates = [1, 3, 10, 30, 100, 300, 1000, 3000, 10000].filter((t) => Math.log10(t) <= maxLog * 1.02);
+    tickCandidates.forEach((tick) => {
+      const y = yScale(tick);
+      svg.appendChild(svgEl("line", { x1: PAD_L, y1: y, x2: W - PAD_R, y2: y, stroke: "#E4E4E7", "stroke-width": 1 }));
+      const lbl =
+        barMetric === "throughput" ? `${tick}` : barMetric === "latency" ? (tick >= 1000 ? `${tick / 1000}ms` : `${tick}µs`) : `${tick}×`;
+      svg.appendChild(svgEl("text", { x: PAD_L - 8, y: y + 4, "text-anchor": "end", fill: "#52525B", "font-family": "monospace", "font-size": 10 }, lbl));
+    });
+
+    const backendOrder = ["cuda_sm121", "cuda", "rocm", "metal", "cpu"];
+    const grpW = PW / groups.length;
+    const innerPad = 8;
+    const subW = Math.max(6, Math.min(16, (grpW - innerPad * 2) / backendOrder.length));
+
+    groups.forEach((grp, gi) => {
+      const gx = PAD_L + gi * grpW + grpW / 2;
+      const totalBarsW = subW * backendOrder.length;
+      const startX = gx - totalBarsW / 2;
+
+      backendOrder.forEach((bk, bi) => {
+        const sub = grp.rows.find((r) => r.backend === bk);
+        if (!sub) return;
+        const val = metricVal(sub);
+        if (val <= 0) return;
+        const y = yScale(val);
+        const bh = Math.max(4, PAD_T + PH - y);
+        const color = BACKEND_INFO[bk]?.color ?? "#111111";
+
+        const rect = svgEl("rect", {
+          x: (startX + bi * subW + 1).toFixed(1),
+          y: y.toFixed(1),
+          width: Math.max(4, subW - 2).toFixed(1),
+          height: bh.toFixed(1),
+          rx: 2.5,
+          fill: color,
+          class: "scatter-node",
+          tabindex: 0,
+        });
+        const showTip = () => {
+          if (!tip) return;
+          tip.hidden = false;
+          tip.innerHTML = `<strong>${escapeHtml(grp.title)}</strong> <span class="tip-badge">${escapeHtml(BACKEND_INFO[bk]?.label ?? bk)}</span><br/><span class="tnum">${formatSpeed(sub.speedup_x)} · ${formatLatency(sub.latency_us)} · ${escapeHtml(sub.throughput_raw)}</span>`;
+          tip.style.left = `${Math.min(68, Math.max(4, ((startX + bi * subW) / W) * 100))}%`;
+          tip.style.top = `${Math.max(4, (y / H) * 100 - 16)}%`;
+        };
+        rect.addEventListener("mouseenter", showTip);
+        rect.addEventListener("focus", showTip);
+        rect.addEventListener("mouseleave", () => {
+          if (tip) tip.hidden = true;
+        });
+        rect.addEventListener("click", () => {
+          window.location.href = `/algo/${grp.algo}/`;
+        });
+        svg.appendChild(rect);
+      });
+
+      const shortName = grp.algo.split("/")[1] || grp.algo;
+      svg.appendChild(
+        svgEl(
+          "text",
+          {
+            x: gx.toFixed(1),
+            y: H - 42,
+            "text-anchor": "end",
+            fill: "#18181B",
+            "font-family": "monospace",
+            "font-size": 9.8,
+            "font-weight": 700,
+            transform: `rotate(-24 ${gx.toFixed(1)} ${H - 42})`,
+          },
+          shortName
+        )
+      );
+    });
+  }
+
+  function sSvgElText(svg: SVGSVGElement, x: number, y: number, anchor: string, fill: string, size: number, txt: string) {
+    const el = svgEl("text", { x, y, "text-anchor": anchor, fill, "font-size": size }, txt);
+    return el;
+  }
+
   function renderActiveChart() {
     if (metricControls) {
-      metricControls.style.visibility = activeTab === "bars" ? "visible" : "hidden";
-      metricControls.style.pointerEvents = activeTab === "bars" ? "auto" : "none";
+      const showMetric = activeTab === "bars" || activeTab === "matrix";
+      metricControls.style.visibility = showMetric ? "visible" : "hidden";
+      metricControls.style.pointerEvents = showMetric ? "auto" : "none";
     }
     if (activeTab === "bars") renderBars();
     else if (activeTab === "scatter") renderScatter();
-    else renderTimeline();
+    else if (activeTab === "timeline") renderTimeline();
+    else if (activeTab === "categories") renderCategories();
+    else renderMatrix();
   }
 
   tabButtons.forEach((btn) => {
     btn.addEventListener("click", () => {
-      const next = (btn.dataset.chartTab || "bars") as "bars" | "scatter" | "timeline";
+      const next = (btn.dataset.chartTab || "bars") as "bars" | "scatter" | "timeline" | "categories" | "matrix";
       activeTab = next;
       tabButtons.forEach((b) => b.setAttribute("aria-selected", b === btn ? "true" : "false"));
       panes.forEach((p) => {
@@ -904,7 +1210,7 @@ const payload = JSON.stringify({ subs: cleanSubs, history: cleanHistory, backend
     btn.addEventListener("click", () => {
       barMetric = (btn.dataset.barMetric || "speedup") as "speedup" | "throughput" | "latency";
       metricButtons.forEach((b) => b.setAttribute("aria-pressed", b === btn ? "true" : "false"));
-      renderBars();
+      renderActiveChart();
     });
   });
 

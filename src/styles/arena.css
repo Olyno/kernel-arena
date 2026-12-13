@@ -523,18 +523,55 @@ body {
   box-shadow: 3px 3px 0 var(--border-strong);
 }
 
-/* Backend Summary Strip */
+/* Backend Summary Filter Strip */
 .backend-summary-strip {
   display: grid;
-  grid-template-columns: repeat(5, minmax(112px, 1fr));
+  grid-template-columns: repeat(6, minmax(112px, 1fr));
   gap: 0.5rem;
 }
 
 .backend-summary-pill {
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  text-align: left;
+  font-family: var(--font-sans);
+  cursor: pointer;
   border: 1.5px solid var(--border-color);
   background: var(--surface);
-  border-radius: 8px;
-  padding: 0.45rem 0.6rem;
+  border-radius: 9px;
+  padding: 0.5rem 0.65rem;
+  transition: transform 130ms var(--ease-out), border-color 140ms ease, background-color 140ms ease, box-shadow 140ms ease;
+}
+
+.backend-summary-pill:active {
+  transform: scale(0.97);
+}
+
+.backend-summary-pill[aria-pressed="true"] {
+  background: var(--paper);
+  border-color: var(--ink);
+  box-shadow: 2.5px 2.5px 0 var(--vermilion);
+}
+
+.backend-summary-pill[aria-pressed="true"] .summary-hint {
+  color: var(--vermilion);
+  font-weight: 700;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .backend-summary-pill:hover {
+    border-color: var(--ink);
+    transform: translateY(-1px);
+  }
+}
+
+.summary-hint {
+  display: block;
+  margin-top: 0.32rem;
+  font-family: var(--font-mono);
+  font-size: 0.63rem;
+  color: var(--ink-subtle);
 }
 
 .summary-pill-top {
@@ -635,10 +672,208 @@ body {
   color: var(--ink);
 }
 
-.legend-inline span {
+.legend-inline span,
+.legend-chip {
   display: inline-flex;
   align-items: center;
   gap: 0.3rem;
+}
+
+.legend-chip {
+  font-family: var(--font-mono);
+  font-size: 0.72rem;
+  color: var(--ink);
+  background: var(--paper);
+  border: 1px solid var(--border-color);
+  border-radius: 999px;
+  padding: 0.14rem 0.48rem;
+  cursor: pointer;
+  transition: border-color 140ms ease, background-color 140ms ease, transform 120ms var(--ease-out);
+}
+
+.legend-chip:active {
+  transform: scale(0.96);
+}
+
+.legend-chip[aria-pressed="true"] {
+  border-color: var(--ink);
+  background: var(--ink);
+  color: var(--paper);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .legend-chip:not([aria-pressed="true"]):hover {
+    border-color: var(--ink);
+    background: var(--surface);
+  }
+}
+
+/* Inline Per-Card Filter Bars */
+.inline-filter-bar {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: center;
+  gap: 0.65rem;
+  padding: 0.65rem 0;
+  border-bottom: 1px solid var(--border-color);
+}
+
+.table-filter-bar {
+  padding: 0.72rem 1rem;
+  background: var(--paper);
+  border-bottom: 1.5px solid var(--border-color);
+}
+
+.inline-filter-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+.filter-select-wrap {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.38rem;
+  padding: 0.24rem 0.5rem;
+  border: 1.5px solid var(--border-color);
+  border-radius: 7px;
+  background: var(--surface);
+  font-size: 0.74rem;
+  font-weight: 700;
+  color: var(--ink-subtle);
+}
+
+.filter-select {
+  border: 0;
+  outline: none;
+  background: transparent;
+  font-family: var(--font-sans);
+  font-size: 0.78rem;
+  font-weight: 700;
+  color: var(--ink);
+  cursor: pointer;
+}
+
+.active-filters-slot {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.38rem;
+}
+
+.active-filter-chip,
+.active-filter-reset {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.28rem;
+  font-family: var(--font-mono);
+  font-size: 0.7rem;
+  font-weight: 700;
+  padding: 0.2rem 0.52rem;
+  border-radius: 999px;
+  cursor: pointer;
+}
+
+.active-filter-chip {
+  border: 1.5px solid var(--vermilion);
+  background: var(--vermilion-soft);
+  color: var(--vermilion);
+}
+
+.active-filter-reset {
+  border: 1.5px solid var(--ink);
+  background: var(--ink);
+  color: var(--paper);
+}
+
+.active-filter-idle {
+  font-family: var(--font-mono);
+  font-size: 0.7rem;
+  color: var(--ink-subtle);
+}
+
+.category-bar-btn {
+  width: 100%;
+  border: 1px solid transparent;
+  text-align: left;
+  font-family: var(--font-sans);
+  cursor: pointer;
+  transition: border-color 140ms ease, background-color 140ms ease;
+}
+
+.category-bar-btn.is-selected {
+  border-color: var(--vermilion);
+  background: var(--vermilion-soft);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .category-bar-btn:hover {
+    border-color: var(--ink);
+  }
+}
+
+/* Scaling Charts Layout */
+.scaling-charts-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 1.15rem;
+}
+
+.scaling-top-grid {
+  display: grid;
+  grid-template-columns: 1.08fr 0.92fr;
+  gap: 1.15rem;
+}
+
+.scaling-toolbar {
+  align-items: flex-start;
+}
+
+.scaling-card-title {
+  margin: 0;
+  font-size: 1.02rem;
+  font-weight: 800;
+  letter-spacing: -0.015em;
+}
+
+.scaling-card-sub {
+  margin: 0.18rem 0 0;
+  font-size: 0.78rem;
+  color: var(--ink-muted);
+}
+
+.scaling-series-bar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4rem;
+  padding: 0.65rem 0;
+}
+
+.scaling-series-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  border: 1.5px solid var(--border-color);
+  border-radius: 999px;
+  background: var(--surface);
+  color: var(--ink);
+  font-family: var(--font-mono);
+  font-size: 0.7rem;
+  font-weight: 700;
+  padding: 0.22rem 0.56rem;
+  cursor: pointer;
+  transition: opacity 140ms ease, border-color 140ms ease, background-color 140ms ease;
+}
+
+.scaling-series-chip[aria-pressed="false"] {
+  opacity: 0.42;
+}
+
+.scaling-series-chip[aria-pressed="true"] {
+  border-color: var(--ink);
+  background: var(--paper);
 }
 
 /* Horizontal Champion Bars */
@@ -1355,14 +1590,15 @@ tr.detail-row td {
   .hero-grid,
   .contribute-card,
   .detail-grid,
-  .subpage-two-col {
+  .subpage-two-col,
+  .scaling-top-grid {
     grid-template-columns: 1fr;
   }
   .subpage-kpi-grid {
     grid-template-columns: repeat(3, minmax(0, 1fr));
   }
   .backend-summary-strip {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
+    grid-template-columns: repeat(3, minmax(0, 1fr));
   }
   .bar-row {
     grid-template-columns: minmax(0, 185px) minmax(90px, 1fr) minmax(135px, max-content);
