@@ -254,20 +254,17 @@ function formatLat(us: number): string {
                               ))}
                             </div>
                             <div class="detail-meta-links">
-                              <span>
-                                Origin:{" "}
-                                {isInternal ? (
-                                  <a href="https://github.com/Olyno" target="_blank" rel="noreferrer">
-                                    Internal · From Olyno
-                                  </a>
-                                ) : (
+                              <span>Author: <strong>{row.contributor}</strong></span>
+                              {!isInternal && row.pr_number > 0 && (
+                                <span>
+                                  PR:{" "}
                                   <a href={row.pr_url} target="_blank" rel="noreferrer">
-                                    PR #{row.pr_number} ({row.contributor})
+                                    #{row.pr_number}
                                   </a>
-                                )}
-                              </span>
+                                </span>
+                              )}
                               <span>
-                                Source:{" "}
+                                Kernel:{" "}
                                 <a
                                   href={`https://github.com/Olyno/kernel-arena/blob/main/${row.kernel_file}`}
                                   target="_blank"

@@ -3,9 +3,33 @@ import "../styles/arena.css";
 import challenges from "../data/challenges.json";
 import submissions from "../data/submissions.json";
 import history from "../data/history.json";
+import contextSweeps from "../data/context_sweeps.json";
 import HeroVisual from "../components/HeroVisual.astro";
 import BenchmarkCharts from "../components/BenchmarkCharts.astro";
 import BenchmarkTable from "../components/BenchmarkTable.astro";
+
+interface EngineCtxRow {
+  target: string;
+  target_tokens: number;
+  status: string;
+  prompt_tokens?: number;
+  completion_tokens?: number;
+  cold_ttft_s?: number;
+  prefill_tok_s?: number;
+  decode_tok_s?: number;
+  error?: string;
+}
+
+interface DraftingRow {
+  label: string;
+  passed: number;
+  total: number;
+  mean_decode_tok_s: number;
+  mean_ttft_ms: number;
+}
+
+const engineCtxRows: EngineCtxRow[] = (contextSweeps as { engine_ctx_sweep?: EngineCtxRow[] }).engine_ctx_sweep ?? [];
+const draftingRows: DraftingRow[] = (contextSweeps as { drafting_ab?: DraftingRow[] }).drafting_ab ?? [];
 
 const topSubmission = [...submissions].sort((a, b) => b.speedup_x - a.speedup_x)[0];
 const sm121Count = challenges.filter((c) => c.priority === "sm121_priority").length;
@@ -165,6 +189,94 @@ const categoryPills = [
       </div>
 
       <BenchmarkCharts challenges={challenges} submissions={submissions} history={history} />
+      {(engineCtxRows.length > 0 || draftingRows.length > 0) && (
+        <section id="scaling" class="section-band">
+          <div class="container">
+            <div class="section-head">
+              <div>
+                <h2 class="section-title">End-to-End Context Scaling (64 &rarr; 256K) &amp; Drafting A/B</h2>
+                <p class="section-subtitle">
+                  Live cold prefill TTFT and decode throughput on NVIDIA GB10 (DGX Spark) alongside CUDA-graphed speculative drafter comparison.
+                </p>
+              </div>
+            </div>
+
+            <div class="subpage-two-col">
+              {engineCtxRows.length > 0 && (
+                <div class="aa-panel table-shell">
+                  <div class="table-meta-bar">
+                    <strong class="tnum">Cold Context Sweep (OptOverlay2, C=1)</strong>
+                    <span class="tnum">prefix reuse = 0</span>
+                  </div>
+                  <div class="table-scroll">
+                    <table class="aa-table">
+                      <thead>
+                        <tr>
+                          <th>Context</th>
+                          <th class="num-col">Prompt Tok</th>
+                          <th class="num-col">Cold TTFT</th>
+                          <th class="num-col">Prefill</th>
+                          <th class="num-col">Decode</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {engineCtxRows.map((r) => (
+                          <tr>
+                            <td class="tnum"><strong>{r.target}</strong></td>
+                            <td class="num-col tnum">{r.prompt_tokens ? r.prompt_tokens.toLocaleString() : "—"}</td>
+                            <td class="num-col tnum">{r.cold_ttft_s !== undefined ? `${r.cold_ttft_s.toFixed(3)}s` : r.status}</td>
+                            <td class="num-col tnum">{r.prefill_tok_s !== undefined ? `${r.prefill_tok_s.toFixed(0)} tok/s` : "—"}</td>
+                            <td class="num-col tnum">
+                              <strong>
+                                {r.completion_tokens !== undefined && r.completion_tokens < 8
+                                  ? `early stop (${r.completion_tokens} tok)`
+                                  : r.decode_tok_s !== undefined
+                                    ? `${r.decode_tok_s.toFixed(2)} tok/s`
+                                    : (r.error ? r.status : "—")}
+                              </strong>
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+              )}
+
+              {draftingRows.length > 0 && (
+                <div class="aa-panel table-shell">
+                  <div class="table-meta-bar">
+                    <strong class="tnum">Live C=1 Drafting Comparison (GB10)</strong>
+                    <span class="tnum">temperature = 0.0</span>
+                  </div>
+                  <div class="table-scroll">
+                    <table class="aa-table">
+                      <thead>
+                        <tr>
+                          <th>Drafter Mode</th>
+                          <th class="num-col">Pass</th>
+                          <th class="num-col">Mean TTFT</th>
+                          <th class="num-col">Mean Decode</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {draftingRows.map((d) => (
+                          <tr>
+                            <td><strong>{d.label}</strong></td>
+                            <td class="num-col tnum">{d.passed}/{d.total}</td>
+                            <td class="num-col tnum">{d.mean_ttft_ms.toFixed(1)} ms</td>
+                            <td class="num-col tnum"><strong>{d.mean_decode_tok_s.toFixed(2)} tok/s</strong></td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+              )}
+            </div>
+          </div>
+        </section>
+      )}
       <BenchmarkTable challenges={challenges} submissions={submissions} />
 
       <section id="contribute" class="section-band contribute-band">

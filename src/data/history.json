@@ -9,7 +9,7 @@
     "challenge": "short_conv",
     "speedup_x": 1.64,
     "gain_label": "+64.0% faster",
-    "contributor": "@engine-champion",
+    "contributor": "Olyno",
     "pr_number": 0,
     "origin": "internal"
   },
@@ -23,7 +23,7 @@
     "challenge": "nvfp4_gemv",
     "speedup_x": 1.62,
     "gain_label": "+62.0% faster",
-    "contributor": "@engine-champion",
+    "contributor": "Olyno",
     "pr_number": 0,
     "origin": "internal"
   },
@@ -37,7 +37,7 @@
     "challenge": "nvfp4_gemv",
     "speedup_x": 1.65,
     "gain_label": "+65.0% faster",
-    "contributor": "@engine-champion",
+    "contributor": "Olyno",
     "pr_number": 0,
     "origin": "internal"
   },
@@ -51,7 +51,7 @@
     "challenge": "nvfp4_gemv",
     "speedup_x": 1.49,
     "gain_label": "+49.0% faster",
-    "contributor": "@engine-champion",
+    "contributor": "Olyno",
     "pr_number": 0,
     "origin": "internal"
   },
@@ -65,7 +65,7 @@
     "challenge": "rmsnorm_rope",
     "speedup_x": 1.71,
     "gain_label": "+71.0% faster",
-    "contributor": "@engine-champion",
+    "contributor": "Olyno",
     "pr_number": 0,
     "origin": "internal"
   },
@@ -79,7 +79,7 @@
     "challenge": "nvfp4_gemm",
     "speedup_x": 1.69,
     "gain_label": "+69.0% faster",
-    "contributor": "@engine-champion",
+    "contributor": "Olyno",
     "pr_number": 0,
     "origin": "internal"
   },
@@ -93,7 +93,7 @@
     "challenge": "nvfp4_gemm",
     "speedup_x": 1.72,
     "gain_label": "+72.0% faster",
-    "contributor": "@engine-champion",
+    "contributor": "Olyno",
     "pr_number": 0,
     "origin": "internal"
   },
@@ -107,7 +107,7 @@
     "challenge": "nvfp4_gemm",
     "speedup_x": 1.63,
     "gain_label": "+63.0% faster",
-    "contributor": "@engine-champion",
+    "contributor": "Olyno",
     "pr_number": 0,
     "origin": "internal"
   },
@@ -121,7 +121,7 @@
     "challenge": "hyper_mixer",
     "speedup_x": 1.78,
     "gain_label": "+78.0% faster",
-    "contributor": "@engine-champion",
+    "contributor": "Olyno",
     "pr_number": 0,
     "origin": "internal"
   },
@@ -135,7 +135,7 @@
     "challenge": "fp8_gemv_gemm",
     "speedup_x": 1.76,
     "gain_label": "+76.0% faster",
-    "contributor": "@engine-champion",
+    "contributor": "Olyno",
     "pr_number": 0,
     "origin": "internal"
   },
@@ -149,7 +149,7 @@
     "challenge": "fp8_gemv_gemm",
     "speedup_x": 1.79,
     "gain_label": "+79.0% faster",
-    "contributor": "@engine-champion",
+    "contributor": "Olyno",
     "pr_number": 0,
     "origin": "internal"
   },
@@ -163,7 +163,7 @@
     "challenge": "fp8_gemv_gemm",
     "speedup_x": 1.77,
     "gain_label": "+77.0% faster",
-    "contributor": "@engine-champion",
+    "contributor": "Olyno",
     "pr_number": 0,
     "origin": "internal"
   },
@@ -177,7 +177,7 @@
     "challenge": "vhead_bitplane",
     "speedup_x": 1.85,
     "gain_label": "+85.0% faster",
-    "contributor": "@engine-champion",
+    "contributor": "Olyno",
     "pr_number": 0,
     "origin": "internal"
   },
@@ -191,7 +191,7 @@
     "challenge": "bf16_gemv_gemm",
     "speedup_x": 1.83,
     "gain_label": "+83.0% faster",
-    "contributor": "@engine-champion",
+    "contributor": "Olyno",
     "pr_number": 0,
     "origin": "internal"
   },
@@ -205,7 +205,7 @@
     "challenge": "bf16_gemv_gemm",
     "speedup_x": 1.86,
     "gain_label": "+86.0% faster",
-    "contributor": "@engine-champion",
+    "contributor": "Olyno",
     "pr_number": 0,
     "origin": "internal"
   },
@@ -219,7 +219,7 @@
     "challenge": "bf16_gemv_gemm",
     "speedup_x": 1.91,
     "gain_label": "+91.0% faster",
-    "contributor": "@engine-champion",
+    "contributor": "Olyno",
     "pr_number": 0,
     "origin": "internal"
   },
@@ -233,7 +233,7 @@
     "challenge": "fused_sampler",
     "speedup_x": 1.92,
     "gain_label": "+92.0% faster",
-    "contributor": "@engine-champion",
+    "contributor": "Olyno",
     "pr_number": 0,
     "origin": "internal"
   },
@@ -247,7 +247,7 @@
     "challenge": "grouped_moe_fp4",
     "speedup_x": 1.9,
     "gain_label": "+90.0% faster",
-    "contributor": "@engine-champion",
+    "contributor": "Olyno",
     "pr_number": 0,
     "origin": "internal"
   },
@@ -261,7 +261,7 @@
     "challenge": "grouped_moe_fp4",
     "speedup_x": 1.93,
     "gain_label": "+93.0% faster",
-    "contributor": "@engine-champion",
+    "contributor": "Olyno",
     "pr_number": 0,
     "origin": "internal"
   },
@@ -275,7 +275,7 @@
     "challenge": "grouped_moe_fp4",
     "speedup_x": 1.35,
     "gain_label": "+35.0% faster",
-    "contributor": "@engine-champion",
+    "contributor": "Olyno",
     "pr_number": 0,
     "origin": "internal"
   },
@@ -289,7 +289,7 @@
     "challenge": "kv_quant_pack",
     "speedup_x": 1.99,
     "gain_label": "+99.0% faster",
-    "contributor": "@engine-champion",
+    "contributor": "Olyno",
     "pr_number": 0,
     "origin": "internal"
   },
@@ -303,7 +303,7 @@
     "challenge": "topk_router",
     "speedup_x": 1.97,
     "gain_label": "+97.0% faster",
-    "contributor": "@engine-champion",
+    "contributor": "Olyno",
     "pr_number": 0,
     "origin": "internal"
   },
@@ -317,7 +317,7 @@
     "challenge": "topk_router",
     "speedup_x": 2.0,
     "gain_label": "+100.0% faster",
-    "contributor": "@engine-champion",
+    "contributor": "Olyno",
     "pr_number": 0,
     "origin": "internal"
   },
@@ -331,7 +331,7 @@
     "challenge": "topk_router",
     "speedup_x": 1.49,
     "gain_label": "+49.0% faster",
-    "contributor": "@engine-champion",
+    "contributor": "Olyno",
     "pr_number": 0,
     "origin": "internal"
   },
@@ -345,7 +345,7 @@
     "challenge": "wht_hadamard",
     "speedup_x": 2.06,
     "gain_label": "+106.0% faster",
-    "contributor": "@engine-champion",
+    "contributor": "Olyno",
     "pr_number": 0,
     "origin": "internal"
   },
@@ -359,7 +359,7 @@
     "challenge": "qsa_decode",
     "speedup_x": 2.04,
     "gain_label": "+104.0% faster",
-    "contributor": "@engine-champion",
+    "contributor": "Olyno",
     "pr_number": 0,
     "origin": "internal"
   },
@@ -373,7 +373,7 @@
     "challenge": "dflash2_dspine",
     "speedup_x": 2.13,
     "gain_label": "+113.0% faster",
-    "contributor": "@engine-champion",
+    "contributor": "Olyno",
     "pr_number": 0,
     "origin": "internal"
   },
@@ -387,7 +387,7 @@
     "challenge": "qsa_prefill_fa2",
     "speedup_x": 2.11,
     "gain_label": "+111.0% faster",
-    "contributor": "@engine-champion",
+    "contributor": "Olyno",
     "pr_number": 0,
     "origin": "internal"
   },
@@ -401,7 +401,7 @@
     "challenge": "vit_vision",
     "speedup_x": 2.2,
     "gain_label": "+120.0% faster",
-    "contributor": "@engine-champion",
+    "contributor": "Olyno",
     "pr_number": 0,
     "origin": "internal"
   },
@@ -415,7 +415,7 @@
     "challenge": "qsa_verify_sparse",
     "speedup_x": 2.18,
     "gain_label": "+118.0% faster",
-    "contributor": "@engine-champion",
+    "contributor": "Olyno",
     "pr_number": 0,
     "origin": "internal"
   },
@@ -429,7 +429,7 @@
     "challenge": "gdn_step",
     "speedup_x": 2.25,
     "gain_label": "+125.0% faster",
-    "contributor": "@engine-champion",
+    "contributor": "Olyno",
     "pr_number": 0,
     "origin": "internal"
   },
@@ -443,7 +443,7 @@
     "challenge": "gdn_prefill_flashqla",
     "speedup_x": 1.57,
     "gain_label": "+57.0% faster",
-    "contributor": "@engine-champion",
+    "contributor": "Olyno",
     "pr_number": 0,
     "origin": "internal"
   },
@@ -457,7 +457,7 @@
     "challenge": "gdn_prefill_flashqla",
     "speedup_x": 8.81,
     "gain_label": "+780.6% faster",
-    "contributor": "@Olyno",
+    "contributor": "Olyno",
     "pr_number": 0,
     "origin": "internal"
   },
@@ -471,7 +471,7 @@
     "challenge": "qsa_prefill_fa2",
     "speedup_x": 32.95,
     "gain_label": "+3195.5% faster",
-    "contributor": "@Olyno",
+    "contributor": "Olyno",
     "pr_number": 0,
     "origin": "internal"
   },
@@ -485,7 +485,7 @@
     "challenge": "nvfp4_gemm",
     "speedup_x": 30.69,
     "gain_label": "+2968.9% faster",
-    "contributor": "@Olyno",
+    "contributor": "Olyno",
     "pr_number": 0,
     "origin": "internal"
   },
@@ -499,7 +499,7 @@
     "challenge": "nvfp4_gemv",
     "speedup_x": 1.27,
     "gain_label": "+26.8% faster",
-    "contributor": "@Olyno",
+    "contributor": "Olyno",
     "pr_number": 0,
     "origin": "internal"
   },
@@ -513,7 +513,7 @@
     "challenge": "fp8_gemv_gemm",
     "speedup_x": 11.57,
     "gain_label": "+1056.6% faster",
-    "contributor": "@Olyno",
+    "contributor": "Olyno",
     "pr_number": 0,
     "origin": "internal"
   },
@@ -527,7 +527,7 @@
     "challenge": "hyper_mixer",
     "speedup_x": 15.25,
     "gain_label": "+1424.7% faster",
-    "contributor": "@Olyno",
+    "contributor": "Olyno",
     "pr_number": 0,
     "origin": "internal"
   },
@@ -541,7 +541,7 @@
     "challenge": "fp8_gemv_gemm",
     "speedup_x": 3.82,
     "gain_label": "+282.0% faster",
-    "contributor": "@Olyno",
+    "contributor": "Olyno",
     "pr_number": 0,
     "origin": "internal"
   },
@@ -555,7 +555,7 @@
     "challenge": "bf16_gemv_gemm",
     "speedup_x": 1.06,
     "gain_label": "+6.1% faster",
-    "contributor": "@Olyno",
+    "contributor": "Olyno",
     "pr_number": 0,
     "origin": "internal"
   },
@@ -597,7 +597,7 @@
     "challenge": "qsa_decode",
     "speedup_x": 1.0,
     "gain_label": "+0.0% baseline (GB10 measured)",
-    "contributor": "@engine-champion",
+    "contributor": "Olyno",
     "pr_number": 0,
     "origin": "internal"
   },
@@ -611,7 +611,7 @@
     "challenge": "qsa_verify_sparse",
     "speedup_x": 1.0,
     "gain_label": "+0.0% baseline (GB10 measured)",
-    "contributor": "@engine-champion",
+    "contributor": "Olyno",
     "pr_number": 0,
     "origin": "internal"
   },
@@ -625,7 +625,7 @@
     "challenge": "grouped_moe_fp4",
     "speedup_x": 1.0,
     "gain_label": "+0.0% baseline (GB10 measured)",
-    "contributor": "@engine-champion",
+    "contributor": "Olyno",
     "pr_number": 0,
     "origin": "internal"
   },
@@ -639,7 +639,7 @@
     "challenge": "topk_router",
     "speedup_x": 1.0,
     "gain_label": "+0.0% baseline (GB10 measured)",
-    "contributor": "@engine-champion",
+    "contributor": "Olyno",
     "pr_number": 0,
     "origin": "internal"
   },
@@ -653,7 +653,7 @@
     "challenge": "rmsnorm_rope",
     "speedup_x": 1.0,
     "gain_label": "+0.0% baseline (GB10 measured)",
-    "contributor": "@engine-champion",
+    "contributor": "Olyno",
     "pr_number": 0,
     "origin": "internal"
   },
@@ -667,7 +667,7 @@
     "challenge": "gdn_step",
     "speedup_x": 1.0,
     "gain_label": "+0.0% baseline (GB10 measured)",
-    "contributor": "@engine-champion",
+    "contributor": "Olyno",
     "pr_number": 0,
     "origin": "internal"
   },
@@ -681,7 +681,7 @@
     "challenge": "short_conv",
     "speedup_x": 1.0,
     "gain_label": "+0.0% baseline (GB10 measured)",
-    "contributor": "@engine-champion",
+    "contributor": "Olyno",
     "pr_number": 0,
     "origin": "internal"
   },
@@ -695,7 +695,7 @@
     "challenge": "fused_sampler",
     "speedup_x": 1.0,
     "gain_label": "+0.0% baseline (GB10 measured)",
-    "contributor": "@engine-champion",
+    "contributor": "Olyno",
     "pr_number": 0,
     "origin": "internal"
   },
@@ -709,7 +709,7 @@
     "challenge": "vhead_bitplane",
     "speedup_x": 1.0,
     "gain_label": "+0.0% baseline (GB10 measured)",
-    "contributor": "@engine-champion",
+    "contributor": "Olyno",
     "pr_number": 0,
     "origin": "internal"
   },
@@ -723,7 +723,7 @@
     "challenge": "dflash2_dspine",
     "speedup_x": 1.0,
     "gain_label": "+0.0% baseline (GB10 measured)",
-    "contributor": "@engine-champion",
+    "contributor": "Olyno",
     "pr_number": 0,
     "origin": "internal"
   },
@@ -737,7 +737,7 @@
     "challenge": "dit_video_attn",
     "speedup_x": 1.0,
     "gain_label": "+0.0% baseline (GB10 measured)",
-    "contributor": "@engine-champion",
+    "contributor": "Olyno",
     "pr_number": 0,
     "origin": "internal"
   },
@@ -751,7 +751,7 @@
     "challenge": "vit_vision",
     "speedup_x": 1.0,
     "gain_label": "+0.0% baseline (GB10 measured)",
-    "contributor": "@engine-champion",
+    "contributor": "Olyno",
     "pr_number": 0,
     "origin": "internal"
   },
@@ -765,7 +765,7 @@
     "challenge": "kv_quant_pack",
     "speedup_x": 1.08,
     "gain_label": "+7.9% faster",
-    "contributor": "@Olyno",
+    "contributor": "Olyno",
     "pr_number": 0,
     "origin": "internal"
   },
@@ -779,7 +779,7 @@
     "challenge": "kv_quant_pack",
     "speedup_x": 1.12,
     "gain_label": "+11.5% faster",
-    "contributor": "@Olyno",
+    "contributor": "Olyno",
     "pr_number": 0,
     "origin": "internal"
   },
@@ -793,7 +793,7 @@
     "challenge": "wht_hadamard",
     "speedup_x": 1.01,
     "gain_label": "+1.2% faster",
-    "contributor": "@Olyno",
+    "contributor": "Olyno",
     "pr_number": 0,
     "origin": "internal"
   },
@@ -807,7 +807,7 @@
     "challenge": "fused_sampler",
     "speedup_x": 2385.12,
     "gain_label": "+238412.3% faster",
-    "contributor": "@Olyno",
+    "contributor": "Olyno",
     "pr_number": 0,
     "origin": "internal"
   },
@@ -821,7 +821,7 @@
     "challenge": "dit_video_attn",
     "speedup_x": 3.41,
     "gain_label": "+241.1% faster",
-    "contributor": "@Olyno",
+    "contributor": "Olyno",
     "pr_number": 0,
     "origin": "internal"
   },
@@ -835,7 +835,7 @@
     "challenge": "vhead_bitplane",
     "speedup_x": 24.64,
     "gain_label": "+2364.1% faster",
-    "contributor": "@Olyno",
+    "contributor": "Olyno",
     "pr_number": 0,
     "origin": "internal"
   },
@@ -849,7 +849,7 @@
     "challenge": "grouped_moe_fp4",
     "speedup_x": 5.02,
     "gain_label": "+402.3% faster",
-    "contributor": "@Olyno",
+    "contributor": "Olyno",
     "pr_number": 0,
     "origin": "internal"
   },
@@ -863,7 +863,7 @@
     "challenge": "qsa_decode",
     "speedup_x": 67.33,
     "gain_label": "+6632.9% faster",
-    "contributor": "@Olyno",
+    "contributor": "Olyno",
     "pr_number": 0,
     "origin": "internal"
   },
@@ -877,7 +877,7 @@
     "challenge": "qsa_verify_sparse",
     "speedup_x": 9.75,
     "gain_label": "+875.3% faster",
-    "contributor": "@Olyno",
+    "contributor": "Olyno",
     "pr_number": 0,
     "origin": "internal"
   }

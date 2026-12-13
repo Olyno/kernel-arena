@@ -3,6 +3,7 @@ import "../../styles/arena.css";
 import challenges from "../../data/challenges.json";
 import submissions from "../../data/submissions.json";
 import history from "../../data/history.json";
+import contextSweeps from "../../data/context_sweeps.json";
 
 export function getStaticPaths() {
   return challenges.map((ch) => ({
@@ -27,6 +28,15 @@ interface ChallengeProp {
   baselines: Record<string, { hardware: string; latency_us: number; throughput: string; champion_file?: string }>;
 }
 
+interface CtxPoint {
+  ctx: number;
+  status: string;
+  latency_us: number | null;
+  gbps: number | null;
+  spills_bytes?: number;
+  note?: string;
+}
+
 const { ch } = Astro.props as { ch: ChallengeProp };
 
 const BACKEND_INFO: Record<string, { label: string; color: string }> = {
@@ -49,7 +59,6 @@ const algoHistory = history
   .filter((h) => h.challenge === ch.id)
   .map((h, idx) => ({ ...h, idx, backendKey: h.backend.toLowerCase() }));
 
-// If history has fewer points than submissions, append any dated submissions missing from history for rich timeline tracking
 const histKeys = new Set(algoHistory.map((h) => `${h.date}:${h.backendKey}:${h.speedup_x.toFixed(2)}`));
 const combinedTimeline = [
   ...algoHistory.map((h) => ({
@@ -83,11 +92,11 @@ function parseGbps(raw: string): number {
 
 const peakBwSub = [...algoSubs].sort((a, b) => parseGbps(b.throughput) - parseGbps(a.throughput))[0];
 
-// Contributor breakdown
 const contribMap = new Map<string, { contributor: string; count: number; champCount: number; bestSpeedup: number; backends: Set<string> }>();
 for (const s of algoSubs) {
-  const c = contribMap.get(s.contributor) ?? {
-    contributor: s.contributor,
+  const name = s.contributor === "@engine-champion" || s.contributor === "@Olyno" ? "Olyno" : s.contributor;
+  const c = contribMap.get(name) ?? {
+    contributor: name,
     count: 0,
     champCount: 0,
     bestSpeedup: 1.0,
@@ -97,7 +106,7 @@ for (const s of algoSubs) {
   if (s.is_champion) c.champCount += 1;
   c.bestSpeedup = Math.max(c.bestSpeedup, s.speedup_x);
   c.backends.add(s.backend.toLowerCase());
-  contribMap.set(s.contributor, c);
+  contribMap.set(name, c);
 }
 const contributors = Array.from(contribMap.values()).sort(
   (a, b) => b.bestSpeedup - a.bestSpeedup || b.count - a.count
@@ -115,11 +124,16 @@ function formatLat(us: number): string {
   return `${us.toFixed(2)} µs`;
 }
 
-// SVG timeline geometry (true log10 scale)
+function formatCtx(ctx: number): string {
+  if (ctx >= 1024) return `${Math.round(ctx / 1024)}K`;
+  return String(ctx);
+}
+
+// Improvement Over Time SVG (true log10 scale; skip flat horizontal baseline-only lines!)
 const W = 820;
 const H = 300;
 const PAD_L = 62;
-const PAD_R = 26;
+const PAD_R = 54;
 const PAD_T = 22;
 const PAD_B = 42;
 const PW = W - PAD_L - PAD_R;
@@ -135,14 +149,41 @@ const timelineBackends = Array.from(new Set(combinedTimeline.map((t) => t.backen
 const polylines = timelineBackends.map((bk) => {
   let runningPeak = 1.0;
   const pts: string[] = [];
+  const distinctHeights = new Set<number>();
+  let lastX = 0;
+  let lastY = 0;
   combinedTimeline.forEach((entry, i) => {
     if (entry.backendKey === bk) {
       runningPeak = Math.max(runningPeak, entry.speedup_x);
-      pts.push(`${xAt(i).toFixed(1)},${yAt(runningPeak).toFixed(1)}`);
+      distinctHeights.add(Math.round(runningPeak * 100));
+      lastX = xAt(i);
+      lastY = yAt(runningPeak);
+      pts.push(`${lastX.toFixed(1)},${lastY.toFixed(1)}`);
     }
   });
-  return { bk, color: BACKEND_INFO[bk]?.color ?? "#111111", points: pts.join(" "), count: pts.length };
+  return {
+    bk,
+    label: BACKEND_INFO[bk]?.label ?? bk.toUpperCase(),
+    color: BACKEND_INFO[bk]?.color ?? "#111111",
+    points: pts.join(" "),
+    hasProgression: pts.length > 1 && distinctHeights.size > 1,
+    lastX,
+    lastY,
+  };
 });
+
+// Multi-context sweep data (`64 -> 256K`) if present for this algorithm
+const ctxMap = (contextSweeps as { algo_sweeps?: Record<string, CtxPoint[]> }).algo_sweeps ?? {};
+const ctxPoints: CtxPoint[] = ctxMap[ch.algo] ?? [];
+const validCtxPoints = ctxPoints.filter((p) => p.status === "ok" && p.latency_us !== null && p.latency_us > 0);
+const ctxXMin = Math.log10(64);
+const ctxXMax = Math.log10(262144);
+const ctxLatLogs = validCtxPoints.map((p) => Math.log10(p.latency_us ?? 1));
+const ctxYMin = validCtxPoints.length ? Math.floor(Math.min(...ctxLatLogs)) : 0;
+const ctxYMax = validCtxPoints.length ? Math.ceil(Math.max(...ctxLatLogs)) : 3;
+const ctxX = (ctx: number) => PAD_L + ((Math.log10(Math.max(ctx, 64)) - ctxXMin) / Math.max(ctxXMax - ctxXMin, 1)) * PW;
+const ctxY = (lat: number) => PAD_T + PH - ((Math.log10(Math.max(lat, 0.1)) - ctxYMin) / Math.max(ctxYMax - ctxYMin, 1)) * PH;
+const ctxPoly = validCtxPoints.map((p) => `${ctxX(p.ctx).toFixed(1)},${ctxY(p.latency_us ?? 1).toFixed(1)}`).join(" ");
 
 const defaultBenchCmd = `python3 scripts/bench.py --algo ${ch.algo} --backend ${sm121Champ ? "cuda_sm121" : "cpu"} --submission algorithms/${ch.algo}/backends/${sm121Champ ? "cuda_sm121/champion.cu" : "cpu/champion.c"}`;
 ---
@@ -219,7 +260,15 @@ const defaultBenchCmd = `python3 scripts/bench.py --algo ${ch.algo} --backend ${
           <div class="section-head">
             <div>
               <h2 class="section-title">Improvement Over Time</h2>
-              <p class="section-subtitle">Logarithmic speedup progression and verified milestones across all recorded runs for <code>{ch.algo}</code>.</p>
+              <p class="section-subtitle">Log₁₀ speedup progression across recorded benchmarks for <code>{ch.algo}</code>.</p>
+            </div>
+            <div class="legend-inline">
+              {timelineBackends.map((bk) => (
+                <span>
+                  <i class="dot" style={`background: ${BACKEND_INFO[bk]?.color ?? "#111111"};`}></i>
+                  {BACKEND_INFO[bk]?.label ?? bk.toUpperCase()}
+                </span>
+              ))}
             </div>
           </div>
 
@@ -247,15 +296,27 @@ const defaultBenchCmd = `python3 scripts/bench.py --algo ${ch.algo} --backend ${
                 })}
 
                 {polylines.map((line) => (
-                  line.count > 1 && (
-                    <polyline
-                      fill="none"
-                      stroke={line.color}
-                      stroke-width="2.5"
-                      stroke-linejoin="round"
-                      stroke-linecap="round"
-                      points={line.points}
-                    />
+                  line.hasProgression && (
+                    <g>
+                      <polyline
+                        fill="none"
+                        stroke={line.color}
+                        stroke-width="2.5"
+                        stroke-linejoin="round"
+                        stroke-linecap="round"
+                        points={line.points}
+                      />
+                      <text
+                        x={Math.min(W - 6, line.lastX + 8).toFixed(1)}
+                        y={(line.lastY + 4).toFixed(1)}
+                        fill={line.color}
+                        font-family="monospace"
+                        font-size="10"
+                        font-weight="800"
+                      >
+                        {line.bk === "cuda_sm121" ? "SM121" : line.bk.toUpperCase()}
+                      </text>
+                    </g>
                   )
                 ))}
 
@@ -287,36 +348,113 @@ const defaultBenchCmd = `python3 scripts/bench.py --algo ${ch.algo} --backend ${
         </div>
       </section>
 
+      {ctxPoints.length > 0 && (
+        <section class="section-band">
+          <div class="container">
+            <div class="section-head">
+              <div>
+                <h2 class="section-title">SM121 Context-Length Scaling (64 &rarr; 256K)</h2>
+                <p class="section-subtitle">
+                  Measured on NVIDIA GB10 with <code>NIE_STRICT_PTX=1</code> (0 register spills) from 64 tokens through 256K tokens.
+                </p>
+              </div>
+            </div>
+
+            <div class="subpage-two-col">
+              <div class="aa-panel chart-card">
+                <div class="svg-stage">
+                  <svg viewBox={`0 0 ${W} ${H}`} width="100%" height="auto" role="img" aria-label={`Context length scaling chart for ${ch.title}`}>
+                    {Array.from({ length: ctxYMax - ctxYMin + 1 }, (_, idx) => ctxYMin + idx).map((exp) => {
+                      const val = Math.pow(10, exp);
+                      const y = ctxY(val);
+                      const lbl = val >= 1000 ? `${val / 1000}ms` : `${val}µs`;
+                      return (
+                        <g>
+                          <line x1={PAD_L} y1={y.toFixed(1)} x2={W - PAD_R} y2={y.toFixed(1)} stroke="#E4E4E7" stroke-width="1" />
+                          <text x={PAD_L - 10} y={(y + 4).toFixed(1)} text-anchor="end" fill="#52525B" font-family="monospace" font-size="11">{lbl}</text>
+                        </g>
+                      );
+                    })}
+                    {[64, 4096, 9216, 32768, 65536, 131072, 262144].map((ctx) => {
+                      const x = ctxX(ctx);
+                      return (
+                        <g>
+                          <line x1={x.toFixed(1)} y1={PAD_T} x2={x.toFixed(1)} y2={PAD_T + PH} stroke="#F4F4F5" stroke-width="1" />
+                          <text x={x.toFixed(1)} y={H - 12} text-anchor="middle" fill="#52525B" font-family="monospace" font-size="10.5">{formatCtx(ctx)}</text>
+                        </g>
+                      );
+                    })}
+                    {validCtxPoints.length > 1 && (
+                      <polyline fill="none" stroke="#FF4D00" stroke-width="2.6" stroke-linejoin="round" points={ctxPoly} />
+                    )}
+                    {validCtxPoints.map((pt) => (
+                      <g class="scatter-node">
+                        <title>{`ctx=${pt.ctx} · ${formatLat(pt.latency_us ?? 0)} · ${pt.gbps ?? 0} GB/s`}</title>
+                        <circle cx={ctxX(pt.ctx).toFixed(1)} cy={ctxY(pt.latency_us ?? 1).toFixed(1)} r="5.5" fill="#FF4D00" stroke="#FFFFFF" stroke-width="1.5" />
+                      </g>
+                    ))}
+                  </svg>
+                </div>
+              </div>
+
+              <div class="aa-panel table-shell">
+                <div class="table-scroll">
+                  <table class="aa-table">
+                    <thead>
+                      <tr>
+                        <th>Context</th>
+                        <th class="num-col">Latency</th>
+                        <th class="num-col">Throughput</th>
+                        <th>Status</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {ctxPoints.map((pt) => (
+                        <tr>
+                          <td class="tnum"><strong>{formatCtx(pt.ctx)}</strong> ({pt.ctx.toLocaleString()})</td>
+                          <td class="num-col tnum">{pt.latency_us !== null ? formatLat(pt.latency_us) : "—"}</td>
+                          <td class="num-col tnum">{pt.gbps !== null ? `${pt.gbps} GB/s` : "—"}</td>
+                          <td class="tnum" style="font-size: 0.74rem; color: var(--ink-muted);">
+                            {pt.status === "ok" ? `0 spills` : pt.note ?? pt.status}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            </div>
+          </div>
+        </section>
+      )}
+
       <section class="section-band">
         <div class="container subpage-two-col">
           <div class="aa-panel subpage-card">
             <h2 class="section-title" style="font-size: 1.15rem;">Contributors</h2>
-            <p class="section-subtitle" style="margin-bottom: 0.9rem;">All internal &amp; community contributors benchmarked on this kernel.</p>
+            <p class="section-subtitle" style="margin-bottom: 0.9rem;">All contributors benchmarked on this kernel.</p>
             <div class="contrib-list">
-              {contributors.map((c) => {
-                const isOlyno = c.contributor === "@Olyno" || c.contributor === "@engine-champion";
-                return (
-                  <div class="contrib-row">
-                    <div>
-                      {isOlyno ? (
-                        <a href="https://github.com/Olyno" target="_blank" rel="noreferrer" class="algo-title-link">
-                          {c.contributor}
-                        </a>
-                      ) : (
-                        <strong class="tnum">{c.contributor}</strong>
-                      )}
-                      <div class="algo-subline">
-                        <span class="tag-history tnum">{c.count} runs</span>
-                        <span class="tag-history tnum">{c.champCount} active champ</span>
-                        {Array.from(c.backends).map((bk) => (
-                          <span class="tag-history tnum">{bk}</span>
-                        ))}
-                      </div>
+              {contributors.map((c) => (
+                <div class="contrib-row">
+                  <div>
+                    {c.contributor === "Olyno" ? (
+                      <a href="https://github.com/Olyno" target="_blank" rel="noreferrer" class="algo-title-link">
+                        Olyno
+                      </a>
+                    ) : (
+                      <strong class="tnum">{c.contributor}</strong>
+                    )}
+                    <div class="algo-subline">
+                      <span class="tag-history tnum">{c.count} runs</span>
+                      <span class="tag-history tnum">{c.champCount} active champ</span>
+                      {Array.from(c.backends).map((bk) => (
+                        <span class="tag-history tnum">{bk}</span>
+                      ))}
                     </div>
-                    <strong class="tnum speed-val">{formatSpeed(c.bestSpeedup)}</strong>
                   </div>
-                );
-              })}
+                  <strong class="tnum speed-val">{formatSpeed(c.bestSpeedup)}</strong>
+                </div>
+              ))}
             </div>
           </div>
 
@@ -361,7 +499,7 @@ const defaultBenchCmd = `python3 scripts/bench.py --algo ${ch.algo} --backend ${
           <div class="section-head">
             <div>
               <h2 class="section-title">Submission Log ({algoSubs.length})</h2>
-              <p class="section-subtitle">Complete benchmarked runs, numerical error residuals, and source file links.</p>
+              <p class="section-subtitle">Complete benchmarked runs, numerical error residuals, and direct kernel source links.</p>
             </div>
           </div>
 
@@ -371,24 +509,24 @@ const defaultBenchCmd = `python3 scripts/bench.py --algo ${ch.algo} --backend ${
                 <thead>
                   <tr>
                     <th>Date</th>
-                    <th>Contributor</th>
+                    <th>Author</th>
                     <th>Backend</th>
                     <th class="num-col">Latency</th>
                     <th class="num-col">Throughput</th>
                     <th class="num-col">Speedup</th>
                     <th class="num-col">Max Abs Err</th>
-                    <th>Origin / Source</th>
+                    <th>Kernel File</th>
                   </tr>
                 </thead>
                 <tbody>
                   {algoSubs.map((s) => {
                     const bk = s.backend.toLowerCase();
-                    const isInternal = s.origin === "internal" || s.pr_number <= 0;
+                    const author = s.contributor === "@engine-champion" || s.contributor === "@Olyno" ? "Olyno" : s.contributor;
                     return (
                       <tr>
                         <td class="tnum">{s.date}</td>
                         <td>
-                          <strong>{s.contributor}</strong>
+                          <strong>{author}</strong>
                           <div style="font-size: 0.74rem; color: var(--ink-subtle); max-width: 34ch;">{s.notes}</div>
                         </td>
                         <td>
@@ -404,17 +542,15 @@ const defaultBenchCmd = `python3 scripts/bench.py --algo ${ch.algo} --backend ${
                         <td class="num-col tnum">{s.max_abs_err}</td>
                         <td class="tnum" style="font-size: 0.76rem;">
                           <div>
-                            {isInternal ? (
-                              <a href="https://github.com/Olyno" target="_blank" rel="noreferrer">Internal · From Olyno</a>
-                            ) : (
-                              <a href={s.pr_url} target="_blank" rel="noreferrer">PR #{s.pr_number}</a>
-                            )}
-                          </div>
-                          <div>
                             <a href={`https://github.com/Olyno/kernel-arena/blob/main/${s.kernel_file}`} target="_blank" rel="noreferrer">
                               <code>{s.kernel_file}</code>
                             </a>
                           </div>
+                          {s.pr_number > 0 && (
+                            <div>
+                              <a href={s.pr_url} target="_blank" rel="noreferrer">PR #{s.pr_number}</a>
+                            </div>
+                          )}
                         </td>
                       </tr>
                     );

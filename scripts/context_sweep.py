@@ -1,0 +1,157 @@
+#!/usr/bin/env python3
+"""Benchmark SM121 arena champions across multi-context lengths (64 -> 256K)."""
+
+from __future__ import annotations
+
+import argparse
+import json
+import sys
+import tempfile
+from pathlib import Path
+from typing import Any
+
+ARENA_ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ARENA_ROOT / "scripts"))
+
+import bench  # noqa: E402
+
+DEFAULT_CTX_LENGTHS = [64, 4096, 9216, 32768, 65536, 131072, 262144]
+
+# Context-scaling arena algorithms + how to build each context shape safely on GB10 UMA
+CTX_ALGO_BUILDERS: dict[str, Any] = {
+    "attention/qsa_decode": lambda ctx, base: {**base, "seq_len": ctx},
+    "attention/qsa_prefill_fa2": lambda ctx, base: {**base, "seq_len": ctx},
+    "attention/qsa_verify_sparse": lambda ctx, base: {
+        **base,
+        "page_tokens": 64,
+        "n_pages": max(1, ctx // 64),
+        "n_sel_pages": min(max(1, ctx // 64), 16),
+    },
+    "recurrence/gdn_prefill_flashqla": lambda ctx, base: {**base, "seq_len": ctx},
+    "quantization/kv_quant_pack": lambda ctx, base: {**base, "rows": ctx},
+}
+
+
+def estimate_bytes_for_ctx(algo: str, shape: dict[str, Any]) -> int:
+    if algo == "attention/qsa_decode":
+        return 2 * int(shape["B"]) * int(shape["KV_heads"]) * int(shape["seq_len"]) * int(shape["D"])
+    if algo == "attention/qsa_prefill_fa2":
+        return 4 * int(shape["seq_len"]) * (int(shape["Q_heads"]) + 2 * int(shape["KV_heads"])) * int(shape["D"])
+    if algo == "attention/qsa_verify_sparse":
+        return 4 * int(shape["q_tokens"]) * int(shape["Q_heads"]) * int(shape["D"]) + (
+            2 * int(shape["n_sel_pages"]) * int(shape["page_tokens"]) * int(shape["KV_heads"]) * int(shape["D"]) * 4
+        )
+    if algo == "recurrence/gdn_prefill_flashqla":
+        return 4 * 4 * int(shape["seq_len"]) * int(shape["H"]) * int(shape["D"])
+    if algo == "quantization/kv_quant_pack":
+        return int(shape["rows"]) * int(shape["n_kv_heads"]) * int(shape["head_dim"]) * 5
+    return 0
+
+
+def sweep_context_lengths(
+    *,
+    ctx_lengths: list[int],
+    backend: str = "cuda_sm121",
+    max_dense_fa2_ctx: int = 32768,
+) -> dict[str, Any]:
+    algo_sweeps: dict[str, list[dict[str, Any]]] = {}
+
+    for algo_id, shape_fn in CTX_ALGO_BUILDERS.items():
+        _cat, short_id, algo_dir, spec = bench.resolve_algorithm(algo_id, ARENA_ROOT)
+        champ_file = bench.BACKEND_CHAMPION_FILE[backend]
+        champ_path = algo_dir / "backends" / backend / champ_file
+        if not champ_path.exists():
+            continue
+
+        verify_inputs = bench.generate_inputs_from_spec(spec, spec["shapes"]["verify"])
+        base_shape = dict(spec["shapes"]["target"])
+        points: list[dict[str, Any]] = []
+
+        with tempfile.TemporaryDirectory() as td:
+            comp = bench.compile_cuda_shared_runner(
+                short_id, spec, backend, champ_path, Path(td), tag="ctx_sweep"
+            )
+            if not comp.get("compiled"):
+                algo_sweeps[algo_id] = [{"ctx": 0, "status": "compile_failed", "reason": comp.get("reason", "")}]
+                continue
+            so_path = Path(comp["so_path"])
+
+            for ctx in ctx_lengths:
+                if algo_id == "attention/qsa_prefill_fa2" and ctx > max_dense_fa2_ctx:
+                    points.append({
+                        "ctx": ctx,
+                        "status": "skipped_dense_o_n2",
+                        "latency_us": None,
+                        "gbps": None,
+                        "note": "Engine switches to Sparse QSA above 64K; dense O(N^2) benchmark capped at 32K.",
+                    })
+                    continue
+
+                shape = shape_fn(ctx, base_shape)
+                iters = 3 if ctx >= 65536 else 7
+                warmup = 1 if ctx >= 65536 else 2
+                res = bench.execute_cuda_runner(
+                    so_path,
+                    spec,
+                    verify_inputs,
+                    shape,
+                    warmup=warmup,
+                    iters=iters,
+                    verify_shape=spec["shapes"]["verify"],
+                )
+                if not res.get("ok"):
+                    points.append({
+                        "ctx": ctx,
+                        "status": "error",
+                        "latency_us": None,
+                        "gbps": None,
+                        "note": str(res.get("reason", "execution failed")),
+                    })
+                    continue
+
+                lat_us = float(res["bench_gpu_us"])
+                bytes_moved = estimate_bytes_for_ctx(algo_id, shape)
+                gbps = round((bytes_moved / max(lat_us * 1e-6, 1e-12)) / 1e9, 2)
+                points.append({
+                    "ctx": ctx,
+                    "status": "ok",
+                    "latency_us": round(lat_us, 2),
+                    "gbps": gbps,
+                    "spills_bytes": int(comp.get("spills_bytes", 0)),
+                })
+                print(f"[{algo_id}] ctx={ctx}: {lat_us:.2f} us ({gbps:.1f} GB/s)", flush=True)
+
+        algo_sweeps[algo_id] = points
+
+    return algo_sweeps
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description="Multi-context SM121 GPU benchmark sweep.")
+    parser.add_argument(
+        "--out",
+        default=str(ARENA_ROOT / "src" / "data" / "context_sweeps.json"),
+        help="Output JSON path.",
+    )
+    parser.add_argument(
+        "--max-dense-fa2-ctx",
+        type=int,
+        default=32768,
+        help="Max context length for dense O(N^2) FA2 prefill.",
+    )
+    args = parser.parse_args()
+
+    out_path = Path(args.out)
+    existing = json.loads(out_path.read_text(encoding="utf-8")) if out_path.exists() else {}
+    algo_sweeps = sweep_context_lengths(
+        ctx_lengths=DEFAULT_CTX_LENGTHS,
+        max_dense_fa2_ctx=args.max_dense_fa2_ctx,
+    )
+    existing["algo_sweeps"] = algo_sweeps
+    out_path.write_text(json.dumps(existing, indent=2) + "\n", encoding="utf-8")
+    print(f"Wrote {out_path}")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

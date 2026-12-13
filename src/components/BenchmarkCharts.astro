@@ -238,7 +238,14 @@ const payload = JSON.stringify({ subs: cleanSubs, history: cleanHistory, backend
       <!-- TAB 3: Log-Scale Progress Timeline -->
       <div class="chart-pane" data-chart-pane="timeline" role="tabpanel" hidden>
         <div class="chart-subnote">
-          <span>Verified peak frontier progression over time (log₁₀ speedup scale — every backend frontier remains visible)</span>
+          <span>Verified peak progression over time (log₁₀ speedup scale; flat baseline-only series shown as single points)</span>
+          <span class="legend-inline">
+            <span><i class="dot" style="background: #FF4D00;"></i>SM121 (GB10)</span>
+            <span><i class="dot" style="background: #16A34A;"></i>CUDA</span>
+            <span><i class="dot" style="background: #6D28D9;"></i>ROCm</span>
+            <span><i class="dot" style="background: #0096C7;"></i>Metal</span>
+            <span><i class="dot" style="background: #4B5563;"></i>CPU</span>
+          </span>
         </div>
         <div class="svg-stage">
           <svg
@@ -780,13 +787,19 @@ const payload = JSON.stringify({ subs: cleanSubs, history: cleanHistory, backend
       const color = BACKEND_INFO[b]?.color ?? "#111111";
       let runningPeak = 1.0;
       const lineCoords: string[] = [];
+      const distinctPeaks = new Set<number>();
+      let lastX = 0;
+      let lastY = 0;
       pts.forEach((p, idx) => {
         if (p.backend === b) {
           runningPeak = Math.max(runningPeak, p.speedup_x);
-          lineCoords.push(`${xPos(idx).toFixed(1)},${yPos(runningPeak).toFixed(1)}`);
+          distinctPeaks.add(Math.round(runningPeak * 100));
+          lastX = xPos(idx);
+          lastY = yPos(runningPeak);
+          lineCoords.push(`${lastX.toFixed(1)},${lastY.toFixed(1)}`);
         }
       });
-      if (lineCoords.length > 1) {
+      if (lineCoords.length > 1 && distinctPeaks.size > 1) {
         svg.appendChild(
           svgEl("polyline", {
             fill: "none",
@@ -797,6 +810,16 @@ const payload = JSON.stringify({ subs: cleanSubs, history: cleanHistory, backend
             "stroke-opacity": "0.85",
             points: lineCoords.join(" "),
           })
+        );
+        svg.appendChild(
+          svgEl("text", {
+            x: Math.min(W - PAD_R - 4, lastX + 7).toFixed(1),
+            y: (lastY + 3.5).toFixed(1),
+            fill: color,
+            "font-family": "monospace",
+            "font-size": 10,
+            "font-weight": 800,
+          }, b === "cuda_sm121" ? "SM121" : b.toUpperCase())
         );
       }
     });
