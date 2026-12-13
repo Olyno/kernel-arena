@@ -89,7 +89,6 @@ const cleanHistory = history.map((h, i) => ({
   pr_number: h.pr_number,
 }));
 
-// Server-side default top bars (SM121 champions) so initial paint is instant before hydration
 const defaultBars = cleanSubs
   .filter((s) => s.is_champion && s.backend === "cuda_sm121")
   .sort((a, b) => b.speedup_x - a.speedup_x);
@@ -129,7 +128,7 @@ const payload = JSON.stringify({ subs: cleanSubs, history: cleanHistory, backend
       <div>
         <h2 class="section-title">Performance Overview</h2>
         <p class="section-subtitle">
-          Logarithmic comparison across all verified engine kernels — compare champion speedups, latency vs. bandwidth frontiers, and verified timeline gains.
+          Logarithmic comparison across all verified engine kernels — compare champion speedups, latency vs. bandwidth quadrants, and improvement over time.
         </p>
       </div>
       <div class="backend-summary-strip" aria-label="Backend peak summary">
@@ -143,7 +142,7 @@ const payload = JSON.stringify({ subs: cleanSubs, history: cleanHistory, backend
             <div class="summary-bar-track">
               <div
                 class="summary-bar-fill"
-                style={`transform: scaleX(${bp.pct / 100}); background: ${bp.color};`}
+                style={`transform: scaleX(${(bp.pct / 100).toFixed(4)}); background: ${bp.color};`}
               ></div>
             </div>
           </div>
@@ -181,7 +180,7 @@ const payload = JSON.stringify({ subs: cleanSubs, history: cleanHistory, backend
       <!-- TAB 1: Horizontal Champion Comparison Bars -->
       <div class="chart-pane is-active" data-chart-pane="bars" role="tabpanel">
         <div class="chart-subnote">
-          <span id="bars-context-label">Active SM121 (DGX Spark) champions · normalized on log₁₀ scale so both 1.1× and 2385× gains remain legible</span>
+          <span id="bars-context-label">Active SM121 (DGX Spark) champions · normalized on log₁₀ scale · click any kernel to view subpage</span>
           <span class="legend-inline">
             <span><i class="dot" style="background: #FF4D00;"></i>SM121</span>
             <span><i class="dot" style="background: #16A34A;"></i>CUDA</span>
@@ -192,12 +191,14 @@ const payload = JSON.stringify({ subs: cleanSubs, history: cleanHistory, backend
         </div>
         <div id="bars-chart-host" class="bars-list">
           {defaultBars.map((row, idx) => {
-            const ratio = Math.max(0.06, Math.log10(Math.max(row.speedup_x, 1.05)) / Math.max(maxLogSpeed, 0.1));
+            const ratio = Math.max(0.05, Math.min(1, Math.log10(Math.max(row.speedup_x, 1.05)) / Math.max(maxLogSpeed, 0.1)));
             return (
               <div class="bar-row" style={`--stagger: ${Math.min(idx * 25, 350)}ms;`}>
                 <div class="bar-meta">
                   <span class="bar-rank tnum">#{idx + 1}</span>
-                  <span class="bar-name" title={row.algo}>{row.title}</span>
+                  <a class="bar-name" href={`/algo/${row.algo}/`} title={`View ${row.algo} subpage`}>
+                    {row.title}
+                  </a>
                   <span class="bar-cat">{row.category}</span>
                 </div>
                 <div class="bar-track-wrap">
@@ -216,19 +217,19 @@ const payload = JSON.stringify({ subs: cleanSubs, history: cleanHistory, backend
         </div>
       </div>
 
-      <!-- TAB 2: Log-Log Scatter (Latency us vs Throughput GB/s) -->
+      <!-- TAB 2: Log-Log Scatter (Latency us vs Throughput GB/s) with Optimal & Bottleneck Quadrants -->
       <div class="chart-pane" data-chart-pane="scatter" role="tabpanel" hidden>
         <div class="chart-subnote">
-          <span>Roofline Frontier — Lower latency (left) and higher memory bandwidth (top) indicate stronger hardware utilization (log–log scale)</span>
+          <span>Roofline Quadrants — Optimal performance resides top-left (low latency, high bandwidth); bottleneck kernels sit bottom-right</span>
         </div>
         <div class="svg-stage">
           <svg
             id="scatter-svg"
-            viewBox="0 0 860 390"
+            viewBox="0 0 860 400"
             width="100%"
             height="auto"
             role="img"
-            aria-label="Log-log scatter plot of kernel latency in microseconds vs throughput in GB/s"
+            aria-label="Log-log scatter plot of kernel latency in microseconds vs throughput in GB/s with Optimal and Bottleneck quadrants"
           ></svg>
           <div id="scatter-tooltip" class="chart-floating-tip" hidden></div>
         </div>
@@ -291,6 +292,13 @@ const payload = JSON.stringify({ subs: cleanSubs, history: cleanHistory, backend
     gain_label: string;
     contributor: string;
     pr_number: number;
+  }
+
+  interface Box {
+    x1: number;
+    y1: number;
+    x2: number;
+    y2: number;
   }
 
   const BACKEND_INFO: Record<string, { label: string; color: string }> = {
@@ -371,7 +379,6 @@ const payload = JSON.stringify({ subs: cleanSubs, history: cleanHistory, backend
     const targetBackend = filterState.backend === "All" ? "cuda_sm121" : filterState.backend;
     let rows = allSubs.filter((s) => s.is_champion && s.backend === targetBackend && matchesFilter(s, true));
 
-    // If selected backend has no champions for current filter, fall back to best per algo across backends
     let modeNote = `Active ${BACKEND_INFO[targetBackend]?.label ?? targetBackend} champions`;
     if (rows.length === 0 && filterState.backend === "All") {
       const byAlgo = new Map<string, SubItem>();
@@ -402,7 +409,7 @@ const payload = JSON.stringify({ subs: cleanSubs, history: cleanHistory, backend
           : barMetric === "throughput"
           ? "log₁₀ bandwidth (GB/s)"
           : "inverse log₁₀ latency (shorter = faster)";
-      ctxLabel.textContent = `${modeNote} (${rows.length} kernels) · ${metricDesc}`;
+      ctxLabel.textContent = `${modeNote} (${rows.length} kernels) · ${metricDesc} · click any kernel for subpage`;
     }
 
     if (rows.length === 0) {
@@ -425,8 +432,8 @@ const payload = JSON.stringify({ subs: cleanSubs, history: cleanHistory, backend
         const val = logVals[idx];
         const ratio =
           barMetric === "latency"
-            ? Math.max(0.08, 0.14 + ((val - minV) / span) * 0.86)
-            : Math.max(0.06, Math.min(1, val / Math.max(maxV, 0.1)));
+            ? Math.max(0.06, Math.min(1, 0.14 + ((val - minV) / span) * 0.86))
+            : Math.max(0.05, Math.min(1, val / Math.max(maxV, 0.1)));
         const bMeta = BACKEND_INFO[row.backend] || { label: row.backend, color: "#111111" };
         const mainVal =
           barMetric === "speedup"
@@ -442,7 +449,7 @@ const payload = JSON.stringify({ subs: cleanSubs, history: cleanHistory, backend
           <div class="bar-row" style="--stagger: ${Math.min(idx * 20, 260)}ms;">
             <div class="bar-meta">
               <span class="bar-rank tnum">#${idx + 1}</span>
-              <span class="bar-name" title="${escapeHtml(row.algo)}">${escapeHtml(row.title)}</span>
+              <a class="bar-name" href="/algo/${encodeURIComponent(row.algo).replaceAll("%2F", "/")}/" title="View ${escapeHtml(row.algo)} subpage">${escapeHtml(row.title)}</a>
               <span class="bar-cat">${escapeHtml(row.category)}</span>
             </div>
             <div class="bar-track-wrap">
@@ -465,6 +472,15 @@ const payload = JSON.stringify({ subs: cleanSubs, history: cleanHistory, backend
     return el;
   }
 
+  function boxesOverlap(a: Box, b: Box, pad = 3): boolean {
+    return !(
+      a.x2 + pad <= b.x1 ||
+      a.x1 >= b.x2 + pad ||
+      a.y2 + pad <= b.y1 ||
+      a.y1 >= b.y2 + pad
+    );
+  }
+
   function renderScatter() {
     const svg = document.getElementById("scatter-svg") as SVGSVGElement | null;
     const tip = document.getElementById("scatter-tooltip");
@@ -477,7 +493,7 @@ const payload = JSON.stringify({ subs: cleanSubs, history: cleanHistory, backend
     );
 
     const W = 860;
-    const H = 390;
+    const H = 400;
     const PAD_L = 72;
     const PAD_R = 28;
     const PAD_T = 26;
@@ -504,6 +520,54 @@ const payload = JSON.stringify({ subs: cleanSubs, history: cleanHistory, backend
     const yPos = (bw: number) =>
       PAD_T + PH - ((Math.log10(bw) - yMin) / Math.max(yMax - yMin, 1)) * PH;
 
+    const xMid = PAD_L + PW * 0.5;
+    const yMid = PAD_T + PH * 0.5;
+
+    // Optimal Quadrant (Top-Left: Low Latency + High Bandwidth)
+    svg.appendChild(
+      svgEl("rect", {
+        x: PAD_L,
+        y: PAD_T,
+        width: PW * 0.5,
+        height: PH * 0.5,
+        fill: "#16A34A",
+        "fill-opacity": 0.065,
+      })
+    );
+    // Bad / Bottleneck Quadrant (Bottom-Right: High Latency + Low Bandwidth)
+    svg.appendChild(
+      svgEl("rect", {
+        x: xMid,
+        y: yMid,
+        width: PW * 0.5,
+        height: PH * 0.5,
+        fill: "#DC2626",
+        "fill-opacity": 0.06,
+      })
+    );
+    // Quadrant crosshair dividers
+    svg.appendChild(
+      svgEl("line", { x1: xMid, y1: PAD_T, x2: xMid, y2: PAD_T + PH, stroke: "#A1A1AA", "stroke-width": 1.2, "stroke-dasharray": "5 4" })
+    );
+    svg.appendChild(
+      svgEl("line", { x1: PAD_L, y1: yMid, x2: W - PAD_R, y2: yMid, stroke: "#A1A1AA", "stroke-width": 1.2, "stroke-dasharray": "5 4" })
+    );
+
+    // Quadrant labels inside subtle pills so they stay crystal clear
+    svg.appendChild(
+      svgEl("rect", { x: PAD_L + 8, y: PAD_T + 7, width: 226, height: 20, rx: 4, fill: "#FFFFFF", "fill-opacity": 0.9, stroke: "#16A34A", "stroke-width": 1 })
+    );
+    svg.appendChild(
+      svgEl("text", { x: PAD_L + 16, y: PAD_T + 21, fill: "#15803D", "font-family": "monospace", "font-size": 10.5, "font-weight": 800 }, "OPTIMAL · LOW LATENCY / HIGH BW")
+    );
+
+    svg.appendChild(
+      svgEl("rect", { x: W - PAD_R - 246, y: PAD_T + PH - 27, width: 238, height: 20, rx: 4, fill: "#FFFFFF", "fill-opacity": 0.9, stroke: "#DC2626", "stroke-width": 1 })
+    );
+    svg.appendChild(
+      svgEl("text", { x: W - PAD_R - 14, y: PAD_T + PH - 13, "text-anchor": "end", fill: "#B91C1C", "font-family": "monospace", "font-size": 10.5, "font-weight": 800 }, "BOTTLENECK · HIGH LATENCY / LOW BW")
+    );
+
     // Grid X ticks (powers of 10 us)
     for (let e = xMin; e <= xMax; e++) {
       const val = Math.pow(10, e);
@@ -529,63 +593,47 @@ const payload = JSON.stringify({ subs: cleanSubs, history: cleanHistory, backend
     svg.appendChild(
       svgEl("text", { x: PAD_L + PW / 2, y: H - 6, "text-anchor": "middle", fill: "#18181B", "font-size": 11.5, "font-weight": 700 }, "Latency (log scale — lower is faster) →")
     );
-    const yAxisLabel = svgEl("text", {
-      x: 18,
-      y: PAD_T + PH / 2,
-      "text-anchor": "middle",
-      fill: "#18181B",
-      "font-size": 11.5,
-      "font-weight": 700,
-      transform: `rotate(-90 18 ${PAD_T + PH / 2})`,
-    }, "Throughput GB/s (log scale)");
-    svg.appendChild(yAxisLabel);
-
-    // Subtle frontier callout top-left
     svg.appendChild(
-      svgEl("text", { x: PAD_L + 10, y: PAD_T + 16, fill: "#16A34A", "font-family": "monospace", "font-size": 10.5, "font-weight": 700 }, "↖ OPTIMAL FRONTIER (LOW LATENCY + HIGH BW)")
+      svgEl("text", {
+        x: 18,
+        y: PAD_T + PH / 2,
+        "text-anchor": "middle",
+        fill: "#18181B",
+        "font-size": 11.5,
+        "font-weight": 700,
+        transform: `rotate(-90 18 ${PAD_T + PH / 2})`,
+      }, "Throughput GB/s (log scale)")
     );
 
-    // Pick top 5 highest-bandwidth or top-speedup SM121 points to label cleanly
-    const labelSet = new Set(
-      [...pts]
-        .sort((a, b) => b.throughput_gbps * Math.log10(Math.max(b.speedup_x, 1.5)) - a.throughput_gbps * Math.log10(Math.max(a.speedup_x, 1.5)))
-        .slice(0, 5)
-        .map((p) => p.id)
-    );
+    // Reserve occupied boxes: quadrant labels + every bubble center
+    const placedBoxes: Box[] = [
+      { x1: PAD_L + 6, y1: PAD_T + 5, x2: PAD_L + 238, y2: PAD_T + 30 },
+      { x1: W - PAD_R - 250, y1: PAD_T + PH - 30, x2: W - PAD_R - 6, y2: PAD_T + PH - 4 },
+    ];
 
-    pts.forEach((pt) => {
+    const coords = pts.map((pt) => {
       const cx = xPos(pt.latency_us);
       const cy = yPos(pt.throughput_gbps);
+      placedBoxes.push({ x1: cx - 7, y1: cy - 7, x2: cx + 7, y2: cy + 7 });
+      return { pt, cx, cy };
+    });
+
+    // Render bubbles first
+    coords.forEach(({ pt, cx, cy }) => {
       const color = CAT_COLORS[pt.category] || "#111111";
-      const r = pt.backend === "cuda_sm121" ? 6.5 : 5;
-
+      const r = pt.backend === "cuda_sm121" ? 6.5 : 4.8;
       const g = svgEl("g", { class: "scatter-node", tabindex: 0 });
-      const circle = svgEl("circle", {
-        cx: cx.toFixed(1),
-        cy: cy.toFixed(1),
-        r,
-        fill: color,
-        "fill-opacity": pt.backend === "cuda_sm121" ? "0.9" : "0.55",
-        stroke: "#111111",
-        "stroke-width": pt.backend === "cuda_sm121" ? "1.6" : "1",
-      });
-      g.appendChild(circle);
-
-      if (labelSet.has(pt.id)) {
-        const dx = cx > W - 180 ? -10 : 10;
-        const anchor = cx > W - 180 ? "end" : "start";
-        g.appendChild(
-          svgEl("text", {
-            x: (cx + dx).toFixed(1),
-            y: (cy - 6).toFixed(1),
-            "text-anchor": anchor,
-            fill: "#111111",
-            "font-family": "monospace",
-            "font-size": 10.5,
-            "font-weight": 700,
-          }, `${pt.challenge} (${pt.backend === "cuda_sm121" ? "SM121" : pt.backend})`)
-        );
-      }
+      g.appendChild(
+        svgEl("circle", {
+          cx: cx.toFixed(1),
+          cy: cy.toFixed(1),
+          r,
+          fill: color,
+          "fill-opacity": pt.backend === "cuda_sm121" ? "0.92" : "0.55",
+          stroke: "#111111",
+          "stroke-width": pt.backend === "cuda_sm121" ? "1.6" : "1",
+        })
+      );
 
       const showTip = () => {
         if (!tip) return;
@@ -601,8 +649,72 @@ const payload = JSON.stringify({ subs: cleanSubs, history: cleanHistory, backend
       g.addEventListener("mouseleave", () => {
         if (tip) tip.hidden = true;
       });
+      g.addEventListener("click", () => {
+        window.location.href = `/algo/${pt.algo}/`;
+      });
       svg.appendChild(g);
     });
+
+    // Prioritize top performers, then run zero-overlap bounding-box placement (max 7 clean non-overlapping labels)
+    const labelCandidates = [...coords].sort(
+      (a, b) =>
+        (b.pt.backend === "cuda_sm121" ? 1e6 : 0) +
+        b.pt.throughput_gbps * Math.log10(Math.max(b.pt.speedup_x, 1.5)) -
+        ((a.pt.backend === "cuda_sm121" ? 1e6 : 0) +
+          a.pt.throughput_gbps * Math.log10(Math.max(a.pt.speedup_x, 1.5)))
+    );
+
+    let placedLabelCount = 0;
+    for (const { pt, cx, cy } of labelCandidates) {
+      if (placedLabelCount >= 7) break;
+      const textStr = `${pt.challenge} (${pt.backend === "cuda_sm121" ? "SM121" : pt.backend})`;
+      const lw = textStr.length * 6.3 + 8;
+      const lh = 13;
+
+      const placements: Array<{ x: number; y: number; anchor: "start" | "end" | "middle"; box: Box }> = [
+        { x: cx + 9, y: cy - 7, anchor: "start", box: { x1: cx + 8, y1: cy - 18, x2: cx + 8 + lw, y2: cy - 5 } },
+        { x: cx - 9, y: cy - 7, anchor: "end", box: { x1: cx - 8 - lw, y1: cy - 18, x2: cx - 8, y2: cy - 5 } },
+        { x: cx + 9, y: cy + 13, anchor: "start", box: { x1: cx + 8, y1: cy + 2, x2: cx + 8 + lw, y2: cy + 2 + lh } },
+        { x: cx - 9, y: cy + 13, anchor: "end", box: { x1: cx - 8 - lw, y1: cy + 2, x2: cx - 8, y2: cy + 2 + lh } },
+        { x: cx, y: cy - 11, anchor: "middle", box: { x1: cx - lw / 2, y1: cy - 22, x2: cx + lw / 2, y2: cy - 9 } },
+        { x: cx, y: cy + 18, anchor: "middle", box: { x1: cx - lw / 2, y1: cy + 7, x2: cx + lw / 2, y2: cy + 20 } },
+      ];
+
+      for (const pl of placements) {
+        if (pl.box.x1 < PAD_L + 4 || pl.box.x2 > W - PAD_R - 4 || pl.box.y1 < PAD_T + 4 || pl.box.y2 > PAD_T + PH - 4) {
+          continue;
+        }
+        const collides = placedBoxes.some((b) => boxesOverlap(pl.box, b, 4));
+        if (!collides) {
+          placedBoxes.push(pl.box);
+          svg.appendChild(
+            svgEl("rect", {
+              x: (pl.box.x1 - 2).toFixed(1),
+              y: (pl.box.y1 - 1).toFixed(1),
+              width: (pl.box.x2 - pl.box.x1 + 4).toFixed(1),
+              height: (pl.box.y2 - pl.box.y1 + 2).toFixed(1),
+              rx: 3,
+              fill: "#FFFFFF",
+              "fill-opacity": 0.88,
+            })
+          );
+          svg.appendChild(
+            svgEl("text", {
+              x: pl.x.toFixed(1),
+              y: pl.y.toFixed(1),
+              "text-anchor": pl.anchor,
+              fill: "#111111",
+              "font-family": "monospace",
+              "font-size": 10,
+              "font-weight": 700,
+              "pointer-events": "none",
+            }, textStr)
+          );
+          placedLabelCount += 1;
+          break;
+        }
+      }
+    }
   }
 
   function renderTimeline() {
@@ -636,7 +748,6 @@ const payload = JSON.stringify({ subs: cleanSubs, history: cleanHistory, backend
     const nSpan = Math.max(pts.length - 1, 1);
     const xPos = (i: number) => PAD_L + (i / nSpan) * PW;
 
-    // Clean log Y ticks
     const candidateTicks = [1, 2, 5, 10, 25, 100, 250, 1000, 2500].filter((t) => t <= maxSpeed * 1.15);
     candidateTicks.forEach((tick) => {
       const y = yPos(tick);
@@ -664,7 +775,6 @@ const payload = JSON.stringify({ subs: cleanSubs, history: cleanHistory, backend
       );
     });
 
-    // Group per backend: plot running peak step-curve + distinct speedup dots (prevents piling overlapping baseline dots)
     const backendsPresent = Array.from(new Set(pts.map((p) => p.backend)));
     backendsPresent.forEach((b) => {
       const color = BACKEND_INFO[b]?.color ?? "#111111";
@@ -691,7 +801,6 @@ const payload = JSON.stringify({ subs: cleanSubs, history: cleanHistory, backend
       }
     });
 
-    // Plot milestone dots cleanly with gentle hover tooltip
     pts.forEach((p, idx) => {
       const cx = xPos(idx);
       const cy = yPos(p.speedup_x);
@@ -721,10 +830,12 @@ const payload = JSON.stringify({ subs: cleanSubs, history: cleanHistory, backend
       g.addEventListener("mouseleave", () => {
         if (tip) tip.hidden = true;
       });
+      g.addEventListener("click", () => {
+        window.location.href = `/algo/${p.algo}/`;
+      });
       svg.appendChild(g);
     });
 
-    // Clean X-axis date ticks (at most 5 non-overlapping dates)
     const labelCount = Math.min(5, pts.length);
     for (let k = 0; k < labelCount; k++) {
       const idx = labelCount === 1 ? 0 : Math.round((k / (labelCount - 1)) * (pts.length - 1));
@@ -782,6 +893,5 @@ const payload = JSON.stringify({ subs: cleanSubs, history: cleanHistory, backend
     }
   });
 
-  // Initial sync
   renderBars();
 </script>

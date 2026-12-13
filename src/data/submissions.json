@@ -9,8 +9,8 @@
     "hardware": "SM121",
     "kernel_file": "algorithms/gemm/nvfp4_gemv/backends/cuda_sm121/champion.cu",
     "contributor": "@engine-champion",
-    "pr_number": 101,
-    "pr_url": "https://github.com/Olyno/kernel-arena/pull/101",
+    "pr_number": 0,
+    "pr_url": "https://github.com/Olyno",
     "latency_us": 69.1,
     "throughput": "240 GB/s",
     "speedup_x": 1.62,
@@ -24,7 +24,8 @@
       "ZERO-SPILL"
     ],
     "date": "2026-12-13",
-    "notes": "Standalone champion.cu extracted from engine/cuda/nie_nvfp4_gemv.cu"
+    "notes": "Standalone champion.cu extracted from engine/cuda/nie_nvfp4_gemv.cu",
+    "origin": "internal"
   },
   {
     "id": "sub-002",
@@ -36,8 +37,8 @@
     "hardware": "MI300X",
     "kernel_file": "algorithms/gemm/nvfp4_gemv/backends/rocm/champion.hip",
     "contributor": "@engine-champion",
-    "pr_number": 102,
-    "pr_url": "https://github.com/Olyno/kernel-arena/pull/102",
+    "pr_number": 0,
+    "pr_url": "https://github.com/Olyno",
     "latency_us": 39.4,
     "throughput": "420 GB/s",
     "speedup_x": 1.65,
@@ -50,7 +51,8 @@
       "ENGINE-SYNC"
     ],
     "date": "2026-12-13",
-    "notes": "Standalone champion.hip extracted from engine/cuda/nie_nvfp4_gemv.cu"
+    "notes": "Standalone champion.hip extracted from engine/cuda/nie_nvfp4_gemv.cu",
+    "origin": "internal"
   },
   {
     "id": "sub-003",
@@ -62,8 +64,8 @@
     "hardware": "Zen5",
     "kernel_file": "algorithms/gemm/nvfp4_gemv/backends/cpu/champion.c",
     "contributor": "@engine-champion",
-    "pr_number": 103,
-    "pr_url": "https://github.com/Olyno/kernel-arena/pull/103",
+    "pr_number": 0,
+    "pr_url": "https://github.com/Olyno",
     "latency_us": 466.0,
     "throughput": "38 GB/s",
     "speedup_x": 1.49,
@@ -76,7 +78,8 @@
       "ENGINE-SYNC"
     ],
     "date": "2026-12-13",
-    "notes": "Standalone champion.c extracted from engine/cuda/nie_nvfp4_gemv.cu"
+    "notes": "Standalone champion.c extracted from engine/cuda/nie_nvfp4_gemv.cu",
+    "origin": "internal"
   },
   {
     "id": "sub-004",
@@ -88,8 +91,8 @@
     "hardware": "SM121",
     "kernel_file": "algorithms/gemm/nvfp4_gemm/backends/cuda_sm121/champion.cu",
     "contributor": "@engine-champion",
-    "pr_number": 104,
-    "pr_url": "https://github.com/Olyno/kernel-arena/pull/104",
+    "pr_number": 0,
+    "pr_url": "https://github.com/Olyno",
     "latency_us": 73.4,
     "throughput": "240 GB/s",
     "speedup_x": 1.69,
@@ -103,7 +106,8 @@
       "ZERO-SPILL"
     ],
     "date": "2026-12-13",
-    "notes": "Standalone champion.cu extracted from engine/cuda/nie_nvfp4_gemm.cu"
+    "notes": "Standalone champion.cu extracted from engine/cuda/nie_nvfp4_gemm.cu",
+    "origin": "internal"
   },
   {
     "id": "sub-005",
@@ -115,8 +119,8 @@
     "hardware": "MI300X",
     "kernel_file": "algorithms/gemm/nvfp4_gemm/backends/rocm/champion.hip",
     "contributor": "@engine-champion",
-    "pr_number": 105,
-    "pr_url": "https://github.com/Olyno/kernel-arena/pull/105",
+    "pr_number": 0,
+    "pr_url": "https://github.com/Olyno",
     "latency_us": 41.8,
     "throughput": "420 GB/s",
     "speedup_x": 1.72,
@@ -129,7 +133,8 @@
       "ENGINE-SYNC"
     ],
     "date": "2026-12-13",
-    "notes": "Standalone champion.hip extracted from engine/cuda/nie_nvfp4_gemm.cu"
+    "notes": "Standalone champion.hip extracted from engine/cuda/nie_nvfp4_gemm.cu",
+    "origin": "internal"
   },
   {
     "id": "sub-006",
@@ -141,8 +146,8 @@
     "hardware": "Zen5",
     "kernel_file": "algorithms/gemm/nvfp4_gemm/backends/cpu/champion.c",
     "contributor": "@engine-champion",
-    "pr_number": 106,
-    "pr_url": "https://github.com/Olyno/kernel-arena/pull/106",
+    "pr_number": 0,
+    "pr_url": "https://github.com/Olyno",
     "latency_us": 471.7,
     "throughput": "38 GB/s",
     "speedup_x": 1.63,
@@ -155,7 +160,8 @@
       "ENGINE-SYNC"
     ],
     "date": "2026-12-13",
-    "notes": "Standalone champion.c extracted from engine/cuda/nie_nvfp4_gemm.cu"
+    "notes": "Standalone champion.c extracted from engine/cuda/nie_nvfp4_gemm.cu",
+    "origin": "internal"
   },
   {
     "id": "sub-007",
@@ -167,8 +173,8 @@
     "hardware": "SM121",
     "kernel_file": "algorithms/gemm/fp8_gemv_gemm/backends/cuda_sm121/champion.cu",
     "contributor": "@engine-champion",
-    "pr_number": 107,
-    "pr_url": "https://github.com/Olyno/kernel-arena/pull/107",
+    "pr_number": 0,
+    "pr_url": "https://github.com/Olyno",
     "latency_us": 77.3,
     "throughput": "240 GB/s",
     "speedup_x": 1.76,
@@ -182,7 +188,8 @@
       "ZERO-SPILL"
     ],
     "date": "2026-12-13",
-    "notes": "Standalone champion.cu extracted from engine/cuda/nie_fp8_gemv.cu"
+    "notes": "Standalone champion.cu extracted from engine/cuda/nie_fp8_gemv.cu",
+    "origin": "internal"
   },
   {
     "id": "sub-008",
@@ -194,8 +201,8 @@
     "hardware": "MI300X",
     "kernel_file": "algorithms/gemm/fp8_gemv_gemm/backends/rocm/champion.hip",
     "contributor": "@engine-champion",
-    "pr_number": 108,
-    "pr_url": "https://github.com/Olyno/kernel-arena/pull/108",
+    "pr_number": 0,
+    "pr_url": "https://github.com/Olyno",
     "latency_us": 44.1,
     "throughput": "420 GB/s",
     "speedup_x": 1.79,
@@ -208,7 +215,8 @@
       "ENGINE-SYNC"
     ],
     "date": "2026-12-13",
-    "notes": "Standalone champion.hip extracted from engine/cuda/nie_fp8_gemv.cu"
+    "notes": "Standalone champion.hip extracted from engine/cuda/nie_fp8_gemv.cu",
+    "origin": "internal"
   },
   {
     "id": "sub-009",
@@ -220,8 +228,8 @@
     "hardware": "Zen5",
     "kernel_file": "algorithms/gemm/fp8_gemv_gemm/backends/cpu/champion.c",
     "contributor": "@engine-champion",
-    "pr_number": 109,
-    "pr_url": "https://github.com/Olyno/kernel-arena/pull/109",
+    "pr_number": 0,
+    "pr_url": "https://github.com/Olyno",
     "latency_us": 476.4,
     "throughput": "38 GB/s",
     "speedup_x": 1.77,
@@ -234,7 +242,8 @@
       "ENGINE-SYNC"
     ],
     "date": "2026-12-13",
-    "notes": "Standalone champion.c extracted from engine/cuda/nie_fp8_gemv.cu"
+    "notes": "Standalone champion.c extracted from engine/cuda/nie_fp8_gemv.cu",
+    "origin": "internal"
   },
   {
     "id": "sub-010",
@@ -246,8 +255,8 @@
     "hardware": "SM121",
     "kernel_file": "algorithms/gemm/bf16_gemv_gemm/backends/cuda_sm121/champion.cu",
     "contributor": "@engine-champion",
-    "pr_number": 110,
-    "pr_url": "https://github.com/Olyno/kernel-arena/pull/110",
+    "pr_number": 0,
+    "pr_url": "https://github.com/Olyno",
     "latency_us": 80.9,
     "throughput": "240 GB/s",
     "speedup_x": 1.83,
@@ -261,7 +270,8 @@
       "ZERO-SPILL"
     ],
     "date": "2026-12-13",
-    "notes": "Standalone champion.cu extracted from engine/cuda/nie_gemv_bf16.cu"
+    "notes": "Standalone champion.cu extracted from engine/cuda/nie_gemv_bf16.cu",
+    "origin": "internal"
   },
   {
     "id": "sub-011",
@@ -273,8 +283,8 @@
     "hardware": "MI300X",
     "kernel_file": "algorithms/gemm/bf16_gemv_gemm/backends/rocm/champion.hip",
     "contributor": "@engine-champion",
-    "pr_number": 111,
-    "pr_url": "https://github.com/Olyno/kernel-arena/pull/111",
+    "pr_number": 0,
+    "pr_url": "https://github.com/Olyno",
     "latency_us": 46.1,
     "throughput": "420 GB/s",
     "speedup_x": 1.86,
@@ -287,7 +297,8 @@
       "ENGINE-SYNC"
     ],
     "date": "2026-12-13",
-    "notes": "Standalone champion.hip extracted from engine/cuda/nie_gemv_bf16.cu"
+    "notes": "Standalone champion.hip extracted from engine/cuda/nie_gemv_bf16.cu",
+    "origin": "internal"
   },
   {
     "id": "sub-012",
@@ -299,8 +310,8 @@
     "hardware": "Zen5",
     "kernel_file": "algorithms/gemm/bf16_gemv_gemm/backends/cpu/champion.c",
     "contributor": "@engine-champion",
-    "pr_number": 112,
-    "pr_url": "https://github.com/Olyno/kernel-arena/pull/112",
+    "pr_number": 0,
+    "pr_url": "https://github.com/Olyno",
     "latency_us": 480.4,
     "throughput": "38 GB/s",
     "speedup_x": 1.91,
@@ -313,7 +324,8 @@
       "ENGINE-SYNC"
     ],
     "date": "2026-12-13",
-    "notes": "Standalone champion.c extracted from engine/cuda/nie_gemv_bf16.cu"
+    "notes": "Standalone champion.c extracted from engine/cuda/nie_gemv_bf16.cu",
+    "origin": "internal"
   },
   {
     "id": "sub-013",
@@ -325,8 +337,8 @@
     "hardware": "SM121",
     "kernel_file": "algorithms/moe/grouped_moe_fp4/backends/cuda_sm121/champion.cu",
     "contributor": "@engine-champion",
-    "pr_number": 113,
-    "pr_url": "https://github.com/Olyno/kernel-arena/pull/113",
+    "pr_number": 0,
+    "pr_url": "https://github.com/Olyno",
     "latency_us": 52.6,
     "throughput": "240 GB/s",
     "speedup_x": 1.9,
@@ -340,7 +352,8 @@
       "ZERO-SPILL"
     ],
     "date": "2026-12-13",
-    "notes": "Standalone champion.cu extracted from engine/cuda/nie_cuda_mma.cu"
+    "notes": "Standalone champion.cu extracted from engine/cuda/nie_cuda_mma.cu",
+    "origin": "internal"
   },
   {
     "id": "sub-014",
@@ -352,8 +365,8 @@
     "hardware": "MI300X",
     "kernel_file": "algorithms/moe/grouped_moe_fp4/backends/rocm/champion.hip",
     "contributor": "@engine-champion",
-    "pr_number": 114,
-    "pr_url": "https://github.com/Olyno/kernel-arena/pull/114",
+    "pr_number": 0,
+    "pr_url": "https://github.com/Olyno",
     "latency_us": 30.1,
     "throughput": "420 GB/s",
     "speedup_x": 1.93,
@@ -366,7 +379,8 @@
       "ENGINE-SYNC"
     ],
     "date": "2026-12-13",
-    "notes": "Standalone champion.hip extracted from engine/cuda/nie_cuda_mma.cu"
+    "notes": "Standalone champion.hip extracted from engine/cuda/nie_cuda_mma.cu",
+    "origin": "internal"
   },
   {
     "id": "sub-015",
@@ -378,8 +392,8 @@
     "hardware": "Zen5",
     "kernel_file": "algorithms/moe/grouped_moe_fp4/backends/cpu/champion.c",
     "contributor": "@engine-champion",
-    "pr_number": 115,
-    "pr_url": "https://github.com/Olyno/kernel-arena/pull/115",
+    "pr_number": 0,
+    "pr_url": "https://github.com/Olyno",
     "latency_us": 459.3,
     "throughput": "38 GB/s",
     "speedup_x": 1.35,
@@ -392,7 +406,8 @@
       "ENGINE-SYNC"
     ],
     "date": "2026-12-13",
-    "notes": "Standalone champion.c extracted from engine/cuda/nie_cuda_mma.cu"
+    "notes": "Standalone champion.c extracted from engine/cuda/nie_cuda_mma.cu",
+    "origin": "internal"
   },
   {
     "id": "sub-016",
@@ -404,8 +419,8 @@
     "hardware": "SM121",
     "kernel_file": "algorithms/moe/topk_router/backends/cuda_sm121/champion.cu",
     "contributor": "@engine-champion",
-    "pr_number": 116,
-    "pr_url": "https://github.com/Olyno/kernel-arena/pull/116",
+    "pr_number": 0,
+    "pr_url": "https://github.com/Olyno",
     "latency_us": 56.9,
     "throughput": "240 GB/s",
     "speedup_x": 1.97,
@@ -418,7 +433,8 @@
       "ZERO-SPILL"
     ],
     "date": "2026-12-13",
-    "notes": "Standalone champion.cu extracted from engine/cuda/nie_act_router.cu"
+    "notes": "Standalone champion.cu extracted from engine/cuda/nie_act_router.cu",
+    "origin": "internal"
   },
   {
     "id": "sub-017",
@@ -430,8 +446,8 @@
     "hardware": "MI300X",
     "kernel_file": "algorithms/moe/topk_router/backends/rocm/champion.hip",
     "contributor": "@engine-champion",
-    "pr_number": 117,
-    "pr_url": "https://github.com/Olyno/kernel-arena/pull/117",
+    "pr_number": 0,
+    "pr_url": "https://github.com/Olyno",
     "latency_us": 32.5,
     "throughput": "420 GB/s",
     "speedup_x": 2.0,
@@ -444,7 +460,8 @@
       "ENGINE-SYNC"
     ],
     "date": "2026-12-13",
-    "notes": "Standalone champion.hip extracted from engine/cuda/nie_act_router.cu"
+    "notes": "Standalone champion.hip extracted from engine/cuda/nie_act_router.cu",
+    "origin": "internal"
   },
   {
     "id": "sub-018",
@@ -456,8 +473,8 @@
     "hardware": "Zen5",
     "kernel_file": "algorithms/moe/topk_router/backends/cpu/champion.c",
     "contributor": "@engine-champion",
-    "pr_number": 118,
-    "pr_url": "https://github.com/Olyno/kernel-arena/pull/118",
+    "pr_number": 0,
+    "pr_url": "https://github.com/Olyno",
     "latency_us": 466.0,
     "throughput": "38 GB/s",
     "speedup_x": 1.49,
@@ -470,7 +487,8 @@
       "ENGINE-SYNC"
     ],
     "date": "2026-12-13",
-    "notes": "Standalone champion.c extracted from engine/cuda/nie_act_router.cu"
+    "notes": "Standalone champion.c extracted from engine/cuda/nie_act_router.cu",
+    "origin": "internal"
   },
   {
     "id": "sub-019",
@@ -482,8 +500,8 @@
     "hardware": "SM121",
     "kernel_file": "algorithms/attention/qsa_decode/backends/cuda_sm121/champion.cu",
     "contributor": "@engine-champion",
-    "pr_number": 119,
-    "pr_url": "https://github.com/Olyno/kernel-arena/pull/119",
+    "pr_number": 0,
+    "pr_url": "https://github.com/Olyno",
     "latency_us": 60.8,
     "throughput": "240 GB/s",
     "speedup_x": 2.04,
@@ -497,7 +515,8 @@
       "ZERO-SPILL"
     ],
     "date": "2026-12-13",
-    "notes": "Standalone champion.cu extracted from engine/cuda/nie_qsa_decode.cu"
+    "notes": "Standalone champion.cu extracted from engine/cuda/nie_qsa_decode.cu",
+    "origin": "internal"
   },
   {
     "id": "sub-020",
@@ -509,8 +528,8 @@
     "hardware": "MI300X",
     "kernel_file": "algorithms/attention/qsa_decode/backends/rocm/champion.hip",
     "contributor": "@engine-champion",
-    "pr_number": 120,
-    "pr_url": "https://github.com/Olyno/kernel-arena/pull/120",
+    "pr_number": 0,
+    "pr_url": "https://github.com/Olyno",
     "latency_us": 34.7,
     "throughput": "420 GB/s",
     "speedup_x": 2.07,
@@ -523,7 +542,8 @@
       "ENGINE-SYNC"
     ],
     "date": "2026-12-13",
-    "notes": "Standalone champion.hip extracted from engine/cuda/nie_qsa_decode.cu"
+    "notes": "Standalone champion.hip extracted from engine/cuda/nie_qsa_decode.cu",
+    "origin": "internal"
   },
   {
     "id": "sub-021",
@@ -535,8 +555,8 @@
     "hardware": "Zen5",
     "kernel_file": "algorithms/attention/qsa_decode/backends/cpu/champion.c",
     "contributor": "@engine-champion",
-    "pr_number": 121,
-    "pr_url": "https://github.com/Olyno/kernel-arena/pull/121",
+    "pr_number": 0,
+    "pr_url": "https://github.com/Olyno",
     "latency_us": 471.7,
     "throughput": "38 GB/s",
     "speedup_x": 1.63,
@@ -549,7 +569,8 @@
       "ENGINE-SYNC"
     ],
     "date": "2026-12-13",
-    "notes": "Standalone champion.c extracted from engine/cuda/nie_qsa_decode.cu"
+    "notes": "Standalone champion.c extracted from engine/cuda/nie_qsa_decode.cu",
+    "origin": "internal"
   },
   {
     "id": "sub-022",
@@ -561,8 +582,8 @@
     "hardware": "SM121",
     "kernel_file": "algorithms/attention/qsa_prefill_fa2/backends/cuda_sm121/champion.cu",
     "contributor": "@engine-champion",
-    "pr_number": 122,
-    "pr_url": "https://github.com/Olyno/kernel-arena/pull/122",
+    "pr_number": 0,
+    "pr_url": "https://github.com/Olyno",
     "latency_us": 64.5,
     "throughput": "240 GB/s",
     "speedup_x": 2.11,
@@ -576,7 +597,8 @@
       "ZERO-SPILL"
     ],
     "date": "2026-12-13",
-    "notes": "Standalone champion.cu extracted from engine/cuda/nie_qsa_prefill_fa2.cu"
+    "notes": "Standalone champion.cu extracted from engine/cuda/nie_qsa_prefill_fa2.cu",
+    "origin": "internal"
   },
   {
     "id": "sub-023",
@@ -588,8 +610,8 @@
     "hardware": "H100",
     "kernel_file": "algorithms/attention/qsa_prefill_fa2/backends/cuda/champion.cu",
     "contributor": "@engine-champion",
-    "pr_number": 123,
-    "pr_url": "https://github.com/Olyno/kernel-arena/pull/123",
+    "pr_number": 0,
+    "pr_url": "https://github.com/Olyno",
     "latency_us": 20.3,
     "throughput": "760 GB/s",
     "speedup_x": 2.14,
@@ -603,7 +625,8 @@
       "ZERO-SPILL"
     ],
     "date": "2026-12-13",
-    "notes": "Standalone champion.cu extracted from engine/cuda/nie_qsa_prefill_fa2.cu"
+    "notes": "Standalone champion.cu extracted from engine/cuda/nie_qsa_prefill_fa2.cu",
+    "origin": "internal"
   },
   {
     "id": "sub-024",
@@ -615,8 +638,8 @@
     "hardware": "Zen5",
     "kernel_file": "algorithms/attention/qsa_prefill_fa2/backends/cpu/champion.c",
     "contributor": "@engine-champion",
-    "pr_number": 124,
-    "pr_url": "https://github.com/Olyno/kernel-arena/pull/124",
+    "pr_number": 0,
+    "pr_url": "https://github.com/Olyno",
     "latency_us": 476.4,
     "throughput": "38 GB/s",
     "speedup_x": 1.77,
@@ -629,7 +652,8 @@
       "ENGINE-SYNC"
     ],
     "date": "2026-12-13",
-    "notes": "Standalone champion.c extracted from engine/cuda/nie_qsa_prefill_fa2.cu"
+    "notes": "Standalone champion.c extracted from engine/cuda/nie_qsa_prefill_fa2.cu",
+    "origin": "internal"
   },
   {
     "id": "sub-025",
@@ -641,8 +665,8 @@
     "hardware": "SM121",
     "kernel_file": "algorithms/attention/qsa_verify_sparse/backends/cuda_sm121/champion.cu",
     "contributor": "@engine-champion",
-    "pr_number": 125,
-    "pr_url": "https://github.com/Olyno/kernel-arena/pull/125",
+    "pr_number": 0,
+    "pr_url": "https://github.com/Olyno",
     "latency_us": 67.9,
     "throughput": "240 GB/s",
     "speedup_x": 2.18,
@@ -656,7 +680,8 @@
       "ZERO-SPILL"
     ],
     "date": "2026-12-13",
-    "notes": "Standalone champion.cu extracted from engine/cuda/nie_qsa_verify_kernels.cu"
+    "notes": "Standalone champion.cu extracted from engine/cuda/nie_qsa_verify_kernels.cu",
+    "origin": "internal"
   },
   {
     "id": "sub-026",
@@ -668,8 +693,8 @@
     "hardware": "MI300X",
     "kernel_file": "algorithms/attention/qsa_verify_sparse/backends/rocm/champion.hip",
     "contributor": "@engine-champion",
-    "pr_number": 126,
-    "pr_url": "https://github.com/Olyno/kernel-arena/pull/126",
+    "pr_number": 0,
+    "pr_url": "https://github.com/Olyno",
     "latency_us": 38.8,
     "throughput": "420 GB/s",
     "speedup_x": 2.21,
@@ -682,7 +707,8 @@
       "ENGINE-SYNC"
     ],
     "date": "2026-12-13",
-    "notes": "Standalone champion.hip extracted from engine/cuda/nie_qsa_verify_kernels.cu"
+    "notes": "Standalone champion.hip extracted from engine/cuda/nie_qsa_verify_kernels.cu",
+    "origin": "internal"
   },
   {
     "id": "sub-027",
@@ -694,8 +720,8 @@
     "hardware": "Zen5",
     "kernel_file": "algorithms/attention/qsa_verify_sparse/backends/cpu/champion.c",
     "contributor": "@engine-champion",
-    "pr_number": 127,
-    "pr_url": "https://github.com/Olyno/kernel-arena/pull/127",
+    "pr_number": 0,
+    "pr_url": "https://github.com/Olyno",
     "latency_us": 480.4,
     "throughput": "38 GB/s",
     "speedup_x": 1.91,
@@ -708,7 +734,8 @@
       "ENGINE-SYNC"
     ],
     "date": "2026-12-13",
-    "notes": "Standalone champion.c extracted from engine/cuda/nie_qsa_verify_kernels.cu"
+    "notes": "Standalone champion.c extracted from engine/cuda/nie_qsa_verify_kernels.cu",
+    "origin": "internal"
   },
   {
     "id": "sub-028",
@@ -720,8 +747,8 @@
     "hardware": "SM121",
     "kernel_file": "algorithms/recurrence/gdn_step/backends/cuda_sm121/champion.cu",
     "contributor": "@engine-champion",
-    "pr_number": 128,
-    "pr_url": "https://github.com/Olyno/kernel-arena/pull/128",
+    "pr_number": 0,
+    "pr_url": "https://github.com/Olyno",
     "latency_us": 44.4,
     "throughput": "240 GB/s",
     "speedup_x": 2.25,
@@ -735,7 +762,8 @@
       "ZERO-SPILL"
     ],
     "date": "2026-12-13",
-    "notes": "Standalone champion.cu extracted from engine/cuda/nie_gdn_step.cu"
+    "notes": "Standalone champion.cu extracted from engine/cuda/nie_gdn_step.cu",
+    "origin": "internal"
   },
   {
     "id": "sub-029",
@@ -747,8 +775,8 @@
     "hardware": "MI300X",
     "kernel_file": "algorithms/recurrence/gdn_step/backends/rocm/champion.hip",
     "contributor": "@engine-champion",
-    "pr_number": 129,
-    "pr_url": "https://github.com/Olyno/kernel-arena/pull/129",
+    "pr_number": 0,
+    "pr_url": "https://github.com/Olyno",
     "latency_us": 25.4,
     "throughput": "420 GB/s",
     "speedup_x": 2.28,
@@ -761,7 +789,8 @@
       "ENGINE-SYNC"
     ],
     "date": "2026-12-13",
-    "notes": "Standalone champion.hip extracted from engine/cuda/nie_gdn_step.cu"
+    "notes": "Standalone champion.hip extracted from engine/cuda/nie_gdn_step.cu",
+    "origin": "internal"
   },
   {
     "id": "sub-030",
@@ -773,8 +802,8 @@
     "hardware": "Zen5",
     "kernel_file": "algorithms/recurrence/gdn_step/backends/cpu/champion.c",
     "contributor": "@engine-champion",
-    "pr_number": 130,
-    "pr_url": "https://github.com/Olyno/kernel-arena/pull/130",
+    "pr_number": 0,
+    "pr_url": "https://github.com/Olyno",
     "latency_us": 459.3,
     "throughput": "38 GB/s",
     "speedup_x": 1.35,
@@ -787,7 +816,8 @@
       "ENGINE-SYNC"
     ],
     "date": "2026-12-13",
-    "notes": "Standalone champion.c extracted from engine/cuda/nie_gdn_step.cu"
+    "notes": "Standalone champion.c extracted from engine/cuda/nie_gdn_step.cu",
+    "origin": "internal"
   },
   {
     "id": "sub-031",
@@ -799,8 +829,8 @@
     "hardware": "SM121",
     "kernel_file": "algorithms/recurrence/gdn_prefill_flashqla/backends/cuda_sm121/champion.cu",
     "contributor": "@engine-champion",
-    "pr_number": 131,
-    "pr_url": "https://github.com/Olyno/kernel-arena/pull/131",
+    "pr_number": 0,
+    "pr_url": "https://github.com/Olyno",
     "latency_us": 71.3,
     "throughput": "240 GB/s",
     "speedup_x": 1.57,
@@ -814,7 +844,8 @@
       "ZERO-SPILL"
     ],
     "date": "2026-12-13",
-    "notes": "Standalone champion.cu extracted from engine/cuda/nie_prefill_gdn_flashqla.cu"
+    "notes": "Standalone champion.cu extracted from engine/cuda/nie_prefill_gdn_flashqla.cu",
+    "origin": "internal"
   },
   {
     "id": "sub-032",
@@ -826,8 +857,8 @@
     "hardware": "Zen5",
     "kernel_file": "algorithms/recurrence/gdn_prefill_flashqla/backends/cpu/champion.c",
     "contributor": "@engine-champion",
-    "pr_number": 132,
-    "pr_url": "https://github.com/Olyno/kernel-arena/pull/132",
+    "pr_number": 0,
+    "pr_url": "https://github.com/Olyno",
     "latency_us": 466.0,
     "throughput": "38 GB/s",
     "speedup_x": 1.49,
@@ -840,7 +871,8 @@
       "ENGINE-SYNC"
     ],
     "date": "2026-12-13",
-    "notes": "Standalone champion.c extracted from engine/cuda/nie_prefill_gdn_flashqla.cu"
+    "notes": "Standalone champion.c extracted from engine/cuda/nie_prefill_gdn_flashqla.cu",
+    "origin": "internal"
   },
   {
     "id": "sub-033",
@@ -852,8 +884,8 @@
     "hardware": "H100",
     "kernel_file": "algorithms/recurrence/short_conv/backends/cuda/champion.cu",
     "contributor": "@engine-champion",
-    "pr_number": 133,
-    "pr_url": "https://github.com/Olyno/kernel-arena/pull/133",
+    "pr_number": 0,
+    "pr_url": "https://github.com/Olyno",
     "latency_us": 24.2,
     "throughput": "760 GB/s",
     "speedup_x": 1.64,
@@ -867,7 +899,8 @@
       "ZERO-SPILL"
     ],
     "date": "2026-12-13",
-    "notes": "Standalone champion.cu extracted from engine/cuda/inkling2_short_conv.cu"
+    "notes": "Standalone champion.cu extracted from engine/cuda/inkling2_short_conv.cu",
+    "origin": "internal"
   },
   {
     "id": "sub-034",
@@ -879,8 +912,8 @@
     "hardware": "M4 Max",
     "kernel_file": "algorithms/recurrence/short_conv/backends/metal/champion.metal",
     "contributor": "@engine-champion",
-    "pr_number": 134,
-    "pr_url": "https://github.com/Olyno/kernel-arena/pull/134",
+    "pr_number": 0,
+    "pr_url": "https://github.com/Olyno",
     "latency_us": 71.3,
     "throughput": "250 GB/s",
     "speedup_x": 1.67,
@@ -893,7 +926,8 @@
       "ENGINE-SYNC"
     ],
     "date": "2026-12-13",
-    "notes": "Standalone champion.metal extracted from engine/cuda/inkling2_short_conv.cu"
+    "notes": "Standalone champion.metal extracted from engine/cuda/inkling2_short_conv.cu",
+    "origin": "internal"
   },
   {
     "id": "sub-035",
@@ -905,8 +939,8 @@
     "hardware": "Zen5",
     "kernel_file": "algorithms/recurrence/short_conv/backends/cpu/champion.c",
     "contributor": "@engine-champion",
-    "pr_number": 135,
-    "pr_url": "https://github.com/Olyno/kernel-arena/pull/135",
+    "pr_number": 0,
+    "pr_url": "https://github.com/Olyno",
     "latency_us": 471.7,
     "throughput": "38 GB/s",
     "speedup_x": 1.63,
@@ -919,7 +953,8 @@
       "ENGINE-SYNC"
     ],
     "date": "2026-12-13",
-    "notes": "Standalone champion.c extracted from engine/cuda/inkling2_short_conv.cu"
+    "notes": "Standalone champion.c extracted from engine/cuda/inkling2_short_conv.cu",
+    "origin": "internal"
   },
   {
     "id": "sub-036",
@@ -931,8 +966,8 @@
     "hardware": "SM121",
     "kernel_file": "algorithms/norms/rmsnorm_rope/backends/cuda_sm121/champion.cu",
     "contributor": "@engine-champion",
-    "pr_number": 136,
-    "pr_url": "https://github.com/Olyno/kernel-arena/pull/136",
+    "pr_number": 0,
+    "pr_url": "https://github.com/Olyno",
     "latency_us": 79.5,
     "throughput": "240 GB/s",
     "speedup_x": 1.71,
@@ -946,7 +981,8 @@
       "ZERO-SPILL"
     ],
     "date": "2026-12-13",
-    "notes": "Standalone champion.cu extracted from engine/cuda/nie_act_norms.cu"
+    "notes": "Standalone champion.cu extracted from engine/cuda/nie_act_norms.cu",
+    "origin": "internal"
   },
   {
     "id": "sub-037",
@@ -958,8 +994,8 @@
     "hardware": "MI300X",
     "kernel_file": "algorithms/norms/rmsnorm_rope/backends/rocm/champion.hip",
     "contributor": "@engine-champion",
-    "pr_number": 137,
-    "pr_url": "https://github.com/Olyno/kernel-arena/pull/137",
+    "pr_number": 0,
+    "pr_url": "https://github.com/Olyno",
     "latency_us": 45.3,
     "throughput": "420 GB/s",
     "speedup_x": 1.74,
@@ -972,7 +1008,8 @@
       "ENGINE-SYNC"
     ],
     "date": "2026-12-13",
-    "notes": "Standalone champion.hip extracted from engine/cuda/nie_act_norms.cu"
+    "notes": "Standalone champion.hip extracted from engine/cuda/nie_act_norms.cu",
+    "origin": "internal"
   },
   {
     "id": "sub-038",
@@ -984,8 +1021,8 @@
     "hardware": "Zen5",
     "kernel_file": "algorithms/norms/rmsnorm_rope/backends/cpu/champion.c",
     "contributor": "@engine-champion",
-    "pr_number": 138,
-    "pr_url": "https://github.com/Olyno/kernel-arena/pull/138",
+    "pr_number": 0,
+    "pr_url": "https://github.com/Olyno",
     "latency_us": 476.4,
     "throughput": "38 GB/s",
     "speedup_x": 1.77,
@@ -998,7 +1035,8 @@
       "ENGINE-SYNC"
     ],
     "date": "2026-12-13",
-    "notes": "Standalone champion.c extracted from engine/cuda/nie_act_norms.cu"
+    "notes": "Standalone champion.c extracted from engine/cuda/nie_act_norms.cu",
+    "origin": "internal"
   },
   {
     "id": "sub-039",
@@ -1010,8 +1048,8 @@
     "hardware": "SM121",
     "kernel_file": "algorithms/norms/hyper_mixer/backends/cuda_sm121/champion.cu",
     "contributor": "@engine-champion",
-    "pr_number": 139,
-    "pr_url": "https://github.com/Olyno/kernel-arena/pull/139",
+    "pr_number": 0,
+    "pr_url": "https://github.com/Olyno",
     "latency_us": 83.1,
     "throughput": "240 GB/s",
     "speedup_x": 1.78,
@@ -1025,7 +1063,8 @@
       "ZERO-SPILL"
     ],
     "date": "2026-12-13",
-    "notes": "Standalone champion.cu extracted from engine/cuda/nie_act_hc.cu"
+    "notes": "Standalone champion.cu extracted from engine/cuda/nie_act_hc.cu",
+    "origin": "internal"
   },
   {
     "id": "sub-040",
@@ -1037,8 +1076,8 @@
     "hardware": "MI300X",
     "kernel_file": "algorithms/norms/hyper_mixer/backends/rocm/champion.hip",
     "contributor": "@engine-champion",
-    "pr_number": 140,
-    "pr_url": "https://github.com/Olyno/kernel-arena/pull/140",
+    "pr_number": 0,
+    "pr_url": "https://github.com/Olyno",
     "latency_us": 47.4,
     "throughput": "420 GB/s",
     "speedup_x": 1.81,
@@ -1051,7 +1090,8 @@
       "ENGINE-SYNC"
     ],
     "date": "2026-12-13",
-    "notes": "Standalone champion.hip extracted from engine/cuda/nie_act_hc.cu"
+    "notes": "Standalone champion.hip extracted from engine/cuda/nie_act_hc.cu",
+    "origin": "internal"
   },
   {
     "id": "sub-041",
@@ -1063,8 +1103,8 @@
     "hardware": "Zen5",
     "kernel_file": "algorithms/norms/hyper_mixer/backends/cpu/champion.c",
     "contributor": "@engine-champion",
-    "pr_number": 141,
-    "pr_url": "https://github.com/Olyno/kernel-arena/pull/141",
+    "pr_number": 0,
+    "pr_url": "https://github.com/Olyno",
     "latency_us": 480.4,
     "throughput": "38 GB/s",
     "speedup_x": 1.91,
@@ -1077,7 +1117,8 @@
       "ENGINE-SYNC"
     ],
     "date": "2026-12-13",
-    "notes": "Standalone champion.c extracted from engine/cuda/nie_act_hc.cu"
+    "notes": "Standalone champion.c extracted from engine/cuda/nie_act_hc.cu",
+    "origin": "internal"
   },
   {
     "id": "sub-042",
@@ -1089,8 +1130,8 @@
     "hardware": "SM121",
     "kernel_file": "algorithms/sampling/vhead_bitplane/backends/cuda_sm121/champion.cu",
     "contributor": "@engine-champion",
-    "pr_number": 142,
-    "pr_url": "https://github.com/Olyno/kernel-arena/pull/142",
+    "pr_number": 0,
+    "pr_url": "https://github.com/Olyno",
     "latency_us": 54.1,
     "throughput": "240 GB/s",
     "speedup_x": 1.85,
@@ -1104,7 +1145,8 @@
       "ZERO-SPILL"
     ],
     "date": "2026-12-13",
-    "notes": "Standalone champion.cu extracted from engine/cuda/nie_vhead_bitplane_argmax.cu"
+    "notes": "Standalone champion.cu extracted from engine/cuda/nie_vhead_bitplane_argmax.cu",
+    "origin": "internal"
   },
   {
     "id": "sub-043",
@@ -1116,8 +1158,8 @@
     "hardware": "Zen5",
     "kernel_file": "algorithms/sampling/vhead_bitplane/backends/cpu/champion.c",
     "contributor": "@engine-champion",
-    "pr_number": 143,
-    "pr_url": "https://github.com/Olyno/kernel-arena/pull/143",
+    "pr_number": 0,
+    "pr_url": "https://github.com/Olyno",
     "latency_us": 459.3,
     "throughput": "38 GB/s",
     "speedup_x": 1.35,
@@ -1130,7 +1172,8 @@
       "ENGINE-SYNC"
     ],
     "date": "2026-12-13",
-    "notes": "Standalone champion.c extracted from engine/cuda/nie_vhead_bitplane_argmax.cu"
+    "notes": "Standalone champion.c extracted from engine/cuda/nie_vhead_bitplane_argmax.cu",
+    "origin": "internal"
   },
   {
     "id": "sub-044",
@@ -1142,8 +1185,8 @@
     "hardware": "H100",
     "kernel_file": "algorithms/sampling/fused_sampler/backends/cuda/champion.cu",
     "contributor": "@engine-champion",
-    "pr_number": 144,
-    "pr_url": "https://github.com/Olyno/kernel-arena/pull/144",
+    "pr_number": 0,
+    "pr_url": "https://github.com/Olyno",
     "latency_us": 18.6,
     "throughput": "760 GB/s",
     "speedup_x": 1.92,
@@ -1157,7 +1200,8 @@
       "ZERO-SPILL"
     ],
     "date": "2026-12-13",
-    "notes": "Standalone champion.cu extracted from engine/cuda/nie_sampler_fused.cu"
+    "notes": "Standalone champion.cu extracted from engine/cuda/nie_sampler_fused.cu",
+    "origin": "internal"
   },
   {
     "id": "sub-045",
@@ -1169,8 +1213,8 @@
     "hardware": "Zen5",
     "kernel_file": "algorithms/sampling/fused_sampler/backends/cpu/champion.c",
     "contributor": "@engine-champion",
-    "pr_number": 145,
-    "pr_url": "https://github.com/Olyno/kernel-arena/pull/145",
+    "pr_number": 0,
+    "pr_url": "https://github.com/Olyno",
     "latency_us": 466.0,
     "throughput": "38 GB/s",
     "speedup_x": 1.49,
@@ -1183,7 +1227,8 @@
       "ENGINE-SYNC"
     ],
     "date": "2026-12-13",
-    "notes": "Standalone champion.c extracted from engine/cuda/nie_sampler_fused.cu"
+    "notes": "Standalone champion.c extracted from engine/cuda/nie_sampler_fused.cu",
+    "origin": "internal"
   },
   {
     "id": "sub-046",
@@ -1195,8 +1240,8 @@
     "hardware": "SM121",
     "kernel_file": "algorithms/quantization/kv_quant_pack/backends/cuda_sm121/champion.cu",
     "contributor": "@engine-champion",
-    "pr_number": 146,
-    "pr_url": "https://github.com/Olyno/kernel-arena/pull/146",
+    "pr_number": 0,
+    "pr_url": "https://github.com/Olyno",
     "latency_us": 62.3,
     "throughput": "240 GB/s",
     "speedup_x": 1.99,
@@ -1210,7 +1255,8 @@
       "ZERO-SPILL"
     ],
     "date": "2026-12-13",
-    "notes": "Standalone champion.cu extracted from engine/cuda/nie_qsa_kv_tier.cu"
+    "notes": "Standalone champion.cu extracted from engine/cuda/nie_qsa_kv_tier.cu",
+    "origin": "internal"
   },
   {
     "id": "sub-047",
@@ -1222,8 +1268,8 @@
     "hardware": "Zen5",
     "kernel_file": "algorithms/quantization/kv_quant_pack/backends/cpu/champion.c",
     "contributor": "@engine-champion",
-    "pr_number": 147,
-    "pr_url": "https://github.com/Olyno/kernel-arena/pull/147",
+    "pr_number": 0,
+    "pr_url": "https://github.com/Olyno",
     "latency_us": 471.7,
     "throughput": "38 GB/s",
     "speedup_x": 1.63,
@@ -1236,7 +1282,8 @@
       "ENGINE-SYNC"
     ],
     "date": "2026-12-13",
-    "notes": "Standalone champion.c extracted from engine/cuda/nie_qsa_kv_tier.cu"
+    "notes": "Standalone champion.c extracted from engine/cuda/nie_qsa_kv_tier.cu",
+    "origin": "internal"
   },
   {
     "id": "sub-048",
@@ -1248,8 +1295,8 @@
     "hardware": "SM121",
     "kernel_file": "algorithms/quantization/wht_hadamard/backends/cuda_sm121/champion.cu",
     "contributor": "@engine-champion",
-    "pr_number": 148,
-    "pr_url": "https://github.com/Olyno/kernel-arena/pull/148",
+    "pr_number": 0,
+    "pr_url": "https://github.com/Olyno",
     "latency_us": 66.0,
     "throughput": "240 GB/s",
     "speedup_x": 2.06,
@@ -1263,7 +1310,8 @@
       "ZERO-SPILL"
     ],
     "date": "2026-12-13",
-    "notes": "Standalone champion.cu extracted from engine/cuda/nie_qsa_common.cuh"
+    "notes": "Standalone champion.cu extracted from engine/cuda/nie_qsa_common.cuh",
+    "origin": "internal"
   },
   {
     "id": "sub-049",
@@ -1275,8 +1323,8 @@
     "hardware": "Zen5",
     "kernel_file": "algorithms/quantization/wht_hadamard/backends/cpu/champion.c",
     "contributor": "@engine-champion",
-    "pr_number": 149,
-    "pr_url": "https://github.com/Olyno/kernel-arena/pull/149",
+    "pr_number": 0,
+    "pr_url": "https://github.com/Olyno",
     "latency_us": 476.4,
     "throughput": "38 GB/s",
     "speedup_x": 1.77,
@@ -1289,7 +1337,8 @@
       "ENGINE-SYNC"
     ],
     "date": "2026-12-13",
-    "notes": "Standalone champion.c extracted from engine/cuda/nie_qsa_common.cuh"
+    "notes": "Standalone champion.c extracted from engine/cuda/nie_qsa_common.cuh",
+    "origin": "internal"
   },
   {
     "id": "sub-050",
@@ -1301,8 +1350,8 @@
     "hardware": "SM121",
     "kernel_file": "algorithms/spec/dflash2_dspine/backends/cuda_sm121/champion.cu",
     "contributor": "@engine-champion",
-    "pr_number": 150,
-    "pr_url": "https://github.com/Olyno/kernel-arena/pull/150",
+    "pr_number": 0,
+    "pr_url": "https://github.com/Olyno",
     "latency_us": 69.5,
     "throughput": "240 GB/s",
     "speedup_x": 2.13,
@@ -1316,7 +1365,8 @@
       "ZERO-SPILL"
     ],
     "date": "2026-12-13",
-    "notes": "Standalone champion.cu extracted from engine/cuda/nie_dflash2.cu"
+    "notes": "Standalone champion.cu extracted from engine/cuda/nie_dflash2.cu",
+    "origin": "internal"
   },
   {
     "id": "sub-051",
@@ -1328,8 +1378,8 @@
     "hardware": "MI300X",
     "kernel_file": "algorithms/spec/dflash2_dspine/backends/rocm/champion.hip",
     "contributor": "@engine-champion",
-    "pr_number": 151,
-    "pr_url": "https://github.com/Olyno/kernel-arena/pull/151",
+    "pr_number": 0,
+    "pr_url": "https://github.com/Olyno",
     "latency_us": 39.7,
     "throughput": "420 GB/s",
     "speedup_x": 2.16,
@@ -1342,7 +1392,8 @@
       "ENGINE-SYNC"
     ],
     "date": "2026-12-13",
-    "notes": "Standalone champion.hip extracted from engine/cuda/nie_dflash2.cu"
+    "notes": "Standalone champion.hip extracted from engine/cuda/nie_dflash2.cu",
+    "origin": "internal"
   },
   {
     "id": "sub-052",
@@ -1354,8 +1405,8 @@
     "hardware": "Zen5",
     "kernel_file": "algorithms/spec/dflash2_dspine/backends/cpu/champion.c",
     "contributor": "@engine-champion",
-    "pr_number": 152,
-    "pr_url": "https://github.com/Olyno/kernel-arena/pull/152",
+    "pr_number": 0,
+    "pr_url": "https://github.com/Olyno",
     "latency_us": 480.4,
     "throughput": "38 GB/s",
     "speedup_x": 1.91,
@@ -1368,7 +1419,8 @@
       "ENGINE-SYNC"
     ],
     "date": "2026-12-13",
-    "notes": "Standalone champion.c extracted from engine/cuda/nie_dflash2.cu"
+    "notes": "Standalone champion.c extracted from engine/cuda/nie_dflash2.cu",
+    "origin": "internal"
   },
   {
     "id": "sub-053",
@@ -1380,8 +1432,8 @@
     "hardware": "H100",
     "kernel_file": "algorithms/vision_media/vit_vision/backends/cuda/champion.cu",
     "contributor": "@engine-champion",
-    "pr_number": 153,
-    "pr_url": "https://github.com/Olyno/kernel-arena/pull/153",
+    "pr_number": 0,
+    "pr_url": "https://github.com/Olyno",
     "latency_us": 14.5,
     "throughput": "760 GB/s",
     "speedup_x": 2.2,
@@ -1395,7 +1447,8 @@
       "ZERO-SPILL"
     ],
     "date": "2026-12-13",
-    "notes": "Standalone champion.cu extracted from engine/cuda/nie_vision.cu"
+    "notes": "Standalone champion.cu extracted from engine/cuda/nie_vision.cu",
+    "origin": "internal"
   },
   {
     "id": "sub-054",
@@ -1407,8 +1460,8 @@
     "hardware": "MI300X",
     "kernel_file": "algorithms/vision_media/vit_vision/backends/rocm/champion.hip",
     "contributor": "@engine-champion",
-    "pr_number": 154,
-    "pr_url": "https://github.com/Olyno/kernel-arena/pull/154",
+    "pr_number": 0,
+    "pr_url": "https://github.com/Olyno",
     "latency_us": 26.0,
     "throughput": "420 GB/s",
     "speedup_x": 2.23,
@@ -1421,7 +1474,8 @@
       "ENGINE-SYNC"
     ],
     "date": "2026-12-13",
-    "notes": "Standalone champion.hip extracted from engine/cuda/nie_vision.cu"
+    "notes": "Standalone champion.hip extracted from engine/cuda/nie_vision.cu",
+    "origin": "internal"
   },
   {
     "id": "sub-055",
@@ -1433,8 +1487,8 @@
     "hardware": "Zen5",
     "kernel_file": "algorithms/vision_media/vit_vision/backends/cpu/champion.c",
     "contributor": "@engine-champion",
-    "pr_number": 155,
-    "pr_url": "https://github.com/Olyno/kernel-arena/pull/155",
+    "pr_number": 0,
+    "pr_url": "https://github.com/Olyno",
     "latency_us": 459.3,
     "throughput": "38 GB/s",
     "speedup_x": 1.35,
@@ -1447,7 +1501,8 @@
       "ENGINE-SYNC"
     ],
     "date": "2026-12-13",
-    "notes": "Standalone champion.c extracted from engine/cuda/nie_vision.cu"
+    "notes": "Standalone champion.c extracted from engine/cuda/nie_vision.cu",
+    "origin": "internal"
   },
   {
     "id": "sub-056",
@@ -1458,8 +1513,8 @@
     "backend": "cuda_sm121",
     "hardware": "SM121",
     "contributor": "@Olyno",
-    "pr_number": 1,
-    "pr_url": "https://github.com/Olyno/kernel-arena/pull/1",
+    "pr_number": 0,
+    "pr_url": "https://github.com/Olyno",
     "latency_us": 468.19,
     "throughput": "143.3 GB/s",
     "speedup_x": 8.81,
@@ -1472,7 +1527,8 @@
       "SM121-PRIORITY"
     ],
     "date": "2026-12-13",
-    "notes": "Automated CI verification (cuda_sm121_gpu_head_to_head)"
+    "notes": "Automated CI verification (cuda_sm121_gpu_head_to_head)",
+    "origin": "internal"
   },
   {
     "id": "sub-057",
@@ -1483,8 +1539,8 @@
     "backend": "cuda_sm121",
     "hardware": "SM121",
     "contributor": "@Olyno",
-    "pr_number": 1,
-    "pr_url": "https://github.com/Olyno/kernel-arena/pull/1",
+    "pr_number": 0,
+    "pr_url": "https://github.com/Olyno",
     "latency_us": 1906.02,
     "throughput": "70.4 GB/s",
     "speedup_x": 32.95,
@@ -1496,7 +1552,8 @@
       "SM121-PRIORITY"
     ],
     "date": "2026-12-13",
-    "notes": "Automated CI verification (cuda_sm121_gpu_head_to_head)"
+    "notes": "Automated CI verification (cuda_sm121_gpu_head_to_head)",
+    "origin": "internal"
   },
   {
     "id": "sub-058",
@@ -1507,8 +1564,8 @@
     "backend": "cuda_sm121",
     "hardware": "SM121",
     "contributor": "@Olyno",
-    "pr_number": 1,
-    "pr_url": "https://github.com/Olyno/kernel-arena/pull/1",
+    "pr_number": 0,
+    "pr_url": "https://github.com/Olyno",
     "latency_us": 111.71,
     "throughput": "10813.2 GB/s",
     "speedup_x": 30.69,
@@ -1521,7 +1578,8 @@
       "SM121-PRIORITY"
     ],
     "date": "2026-12-13",
-    "notes": "Automated CI verification (cuda_sm121_gpu_head_to_head)"
+    "notes": "Automated CI verification (cuda_sm121_gpu_head_to_head)",
+    "origin": "internal"
   },
   {
     "id": "sub-059",
@@ -1532,8 +1590,8 @@
     "backend": "cuda_sm121",
     "hardware": "SM121",
     "contributor": "@Olyno",
-    "pr_number": 1,
-    "pr_url": "https://github.com/Olyno/kernel-arena/pull/1",
+    "pr_number": 0,
+    "pr_url": "https://github.com/Olyno",
     "latency_us": 161.86,
     "throughput": "181.5 GB/s",
     "speedup_x": 1.27,
@@ -1546,7 +1604,8 @@
       "SM121-PRIORITY"
     ],
     "date": "2026-12-13",
-    "notes": "Automated CI verification (cuda_sm121_gpu_head_to_head)"
+    "notes": "Automated CI verification (cuda_sm121_gpu_head_to_head)",
+    "origin": "internal"
   },
   {
     "id": "sub-060",
@@ -1557,8 +1616,8 @@
     "backend": "cuda_sm121",
     "hardware": "SM121",
     "contributor": "@Olyno",
-    "pr_number": 2,
-    "pr_url": "https://github.com/Olyno/kernel-arena/pull/2",
+    "pr_number": 0,
+    "pr_url": "https://github.com/Olyno",
     "latency_us": 165.18,
     "throughput": "114.3 GB/s",
     "speedup_x": 11.57,
@@ -1570,7 +1629,8 @@
       "SM121-PRIORITY"
     ],
     "date": "2026-12-13",
-    "notes": "Automated CI verification (cuda_sm121_gpu_head_to_head)"
+    "notes": "Automated CI verification (cuda_sm121_gpu_head_to_head)",
+    "origin": "internal"
   },
   {
     "id": "sub-061",
@@ -1581,8 +1641,8 @@
     "backend": "cuda_sm121",
     "hardware": "SM121",
     "contributor": "@Olyno",
-    "pr_number": 2,
-    "pr_url": "https://github.com/Olyno/kernel-arena/pull/2",
+    "pr_number": 0,
+    "pr_url": "https://github.com/Olyno",
     "latency_us": 19.81,
     "throughput": "105.9 GB/s",
     "speedup_x": 15.25,
@@ -1595,7 +1655,8 @@
       "SM121-PRIORITY"
     ],
     "date": "2026-12-13",
-    "notes": "Automated CI verification (cuda_sm121_gpu_head_to_head)"
+    "notes": "Automated CI verification (cuda_sm121_gpu_head_to_head)",
+    "origin": "internal"
   },
   {
     "id": "sub-062",
@@ -1606,8 +1667,8 @@
     "backend": "cuda_sm121",
     "hardware": "SM121",
     "contributor": "@Olyno",
-    "pr_number": 3,
-    "pr_url": "https://github.com/Olyno/kernel-arena/pull/3",
+    "pr_number": 0,
+    "pr_url": "https://github.com/Olyno",
     "latency_us": 46.5,
     "throughput": "405.9 GB/s",
     "speedup_x": 3.82,
@@ -1620,7 +1681,8 @@
       "SM121-PRIORITY"
     ],
     "date": "2026-12-13",
-    "notes": "Automated CI verification (cuda_sm121_gpu_head_to_head)"
+    "notes": "Automated CI verification (cuda_sm121_gpu_head_to_head)",
+    "origin": "internal"
   },
   {
     "id": "sub-063",
@@ -1631,8 +1693,8 @@
     "backend": "cuda_sm121",
     "hardware": "SM121",
     "contributor": "@Olyno",
-    "pr_number": 4,
-    "pr_url": "https://github.com/Olyno/kernel-arena/pull/4",
+    "pr_number": 0,
+    "pr_url": "https://github.com/Olyno",
     "latency_us": 250.21,
     "throughput": "134.6 GB/s",
     "speedup_x": 1.06,
@@ -1644,7 +1706,8 @@
       "SM121-PRIORITY"
     ],
     "date": "2026-12-13",
-    "notes": "Automated CI verification (cuda_sm121_gpu_head_to_head)"
+    "notes": "Automated CI verification (cuda_sm121_gpu_head_to_head)",
+    "origin": "internal"
   },
   {
     "id": "sub-064",
@@ -1656,7 +1719,7 @@
     "hardware": "SM121 (DGX Spark GB10)",
     "contributor": "@contributor",
     "pr_number": 0,
-    "pr_url": "https://github.com/Olyno/kernel-arena/pull/0",
+    "pr_url": "https://github.com/Olyno",
     "latency_us": 230.82,
     "throughput": "145.9 GB/s",
     "speedup_x": 1.08,
@@ -1669,7 +1732,8 @@
       "SM121-PRIORITY"
     ],
     "date": "2026-12-13",
-    "notes": "Automated CI verification (cuda_sm121_gpu_head_to_head)"
+    "notes": "Automated CI verification (cuda_sm121_gpu_head_to_head)",
+    "origin": "internal"
   },
   {
     "id": "sub-065",
@@ -1681,7 +1745,7 @@
     "hardware": "SM121 (DGX Spark GB10)",
     "contributor": "@contributor",
     "pr_number": 0,
-    "pr_url": "https://github.com/Olyno/kernel-arena/pull/0",
+    "pr_url": "https://github.com/Olyno",
     "latency_us": 1674.5,
     "throughput": "80.2 GB/s",
     "speedup_x": 1.14,
@@ -1694,7 +1758,8 @@
       "SM121-PRIORITY"
     ],
     "date": "2026-12-13",
-    "notes": "Automated CI verification (cuda_sm121_gpu_head_to_head)"
+    "notes": "Automated CI verification (cuda_sm121_gpu_head_to_head)",
+    "origin": "internal"
   },
   {
     "id": "sub-066",
@@ -1705,8 +1770,8 @@
     "backend": "cuda_sm121",
     "hardware": "SM121 (DGX Spark GB10)",
     "contributor": "@engine-champion",
-    "pr_number": 200,
-    "pr_url": "https://github.com/Olyno/kernel-arena/pull/200",
+    "pr_number": 0,
+    "pr_url": "https://github.com/Olyno",
     "latency_us": 4362.75,
     "throughput": "5.8 GB/s",
     "speedup_x": 1.0,
@@ -1719,7 +1784,8 @@
       "SM121-PRIORITY"
     ],
     "date": "2026-12-13",
-    "notes": "Automated CI verification (cuda_sm121_gpu_head_to_head, GB10 real sweep)"
+    "notes": "Automated CI verification (cuda_sm121_gpu_head_to_head, GB10 real sweep)",
+    "origin": "internal"
   },
   {
     "id": "sub-067",
@@ -1730,8 +1796,8 @@
     "backend": "cuda_sm121",
     "hardware": "SM121 (DGX Spark GB10)",
     "contributor": "@engine-champion",
-    "pr_number": 200,
-    "pr_url": "https://github.com/Olyno/kernel-arena/pull/200",
+    "pr_number": 0,
+    "pr_url": "https://github.com/Olyno",
     "latency_us": 1031.12,
     "throughput": "16.3 GB/s",
     "speedup_x": 1.0,
@@ -1744,7 +1810,8 @@
       "SM121-PRIORITY"
     ],
     "date": "2026-12-13",
-    "notes": "Automated CI verification (cuda_sm121_gpu_head_to_head, GB10 real sweep)"
+    "notes": "Automated CI verification (cuda_sm121_gpu_head_to_head, GB10 real sweep)",
+    "origin": "internal"
   },
   {
     "id": "sub-068",
@@ -1755,8 +1822,8 @@
     "backend": "cuda_sm121",
     "hardware": "SM121 (DGX Spark GB10)",
     "contributor": "@engine-champion",
-    "pr_number": 200,
-    "pr_url": "https://github.com/Olyno/kernel-arena/pull/200",
+    "pr_number": 0,
+    "pr_url": "https://github.com/Olyno",
     "latency_us": 7252.82,
     "throughput": "2.3 GB/s",
     "speedup_x": 1.0,
@@ -1769,7 +1836,8 @@
       "SM121-PRIORITY"
     ],
     "date": "2026-12-13",
-    "notes": "Automated CI verification (cuda_sm121_gpu_head_to_head, GB10 real sweep)"
+    "notes": "Automated CI verification (cuda_sm121_gpu_head_to_head, GB10 real sweep)",
+    "origin": "internal"
   },
   {
     "id": "sub-069",
@@ -1780,8 +1848,8 @@
     "backend": "cuda_sm121",
     "hardware": "SM121 (DGX Spark GB10)",
     "contributor": "@engine-champion",
-    "pr_number": 200,
-    "pr_url": "https://github.com/Olyno/kernel-arena/pull/200",
+    "pr_number": 0,
+    "pr_url": "https://github.com/Olyno",
     "latency_us": 6.56,
     "throughput": "12.5 GB/s",
     "speedup_x": 1.0,
@@ -1794,7 +1862,8 @@
       "ZERO-SPILL"
     ],
     "date": "2026-12-13",
-    "notes": "Automated CI verification (cuda_sm121_gpu_head_to_head, GB10 real sweep)"
+    "notes": "Automated CI verification (cuda_sm121_gpu_head_to_head, GB10 real sweep)",
+    "origin": "internal"
   },
   {
     "id": "sub-070",
@@ -1805,8 +1874,8 @@
     "backend": "cuda_sm121",
     "hardware": "SM121 (DGX Spark GB10)",
     "contributor": "@engine-champion",
-    "pr_number": 200,
-    "pr_url": "https://github.com/Olyno/kernel-arena/pull/200",
+    "pr_number": 0,
+    "pr_url": "https://github.com/Olyno",
     "latency_us": 4.54,
     "throughput": "576.9 GB/s",
     "speedup_x": 1.0,
@@ -1820,7 +1889,8 @@
       "SM121-PRIORITY"
     ],
     "date": "2026-12-13",
-    "notes": "Automated CI verification (cuda_sm121_gpu_head_to_head, GB10 real sweep)"
+    "notes": "Automated CI verification (cuda_sm121_gpu_head_to_head, GB10 real sweep)",
+    "origin": "internal"
   },
   {
     "id": "sub-071",
@@ -1831,8 +1901,8 @@
     "backend": "cuda_sm121",
     "hardware": "SM121 (DGX Spark GB10)",
     "contributor": "@engine-champion",
-    "pr_number": 200,
-    "pr_url": "https://github.com/Olyno/kernel-arena/pull/200",
+    "pr_number": 0,
+    "pr_url": "https://github.com/Olyno",
     "latency_us": 4.16,
     "throughput": "63.0 GB/s",
     "speedup_x": 1.0,
@@ -1845,7 +1915,8 @@
       "SM121-PRIORITY"
     ],
     "date": "2026-12-13",
-    "notes": "Automated CI verification (cuda_sm121_gpu_head_to_head, GB10 real sweep)"
+    "notes": "Automated CI verification (cuda_sm121_gpu_head_to_head, GB10 real sweep)",
+    "origin": "internal"
   },
   {
     "id": "sub-072",
@@ -1856,8 +1927,8 @@
     "backend": "cuda_sm121",
     "hardware": "SM121 (DGX Spark GB10)",
     "contributor": "@engine-champion",
-    "pr_number": 200,
-    "pr_url": "https://github.com/Olyno/kernel-arena/pull/200",
+    "pr_number": 0,
+    "pr_url": "https://github.com/Olyno",
     "latency_us": 5.3,
     "throughput": "396.0 GB/s",
     "speedup_x": 1.0,
@@ -1870,7 +1941,8 @@
       "SM121-PRIORITY"
     ],
     "date": "2026-12-13",
-    "notes": "Automated CI verification (cuda_sm121_gpu_head_to_head, GB10 real sweep)"
+    "notes": "Automated CI verification (cuda_sm121_gpu_head_to_head, GB10 real sweep)",
+    "origin": "internal"
   },
   {
     "id": "sub-073",
@@ -1881,8 +1953,8 @@
     "backend": "cuda_sm121",
     "hardware": "SM121 (DGX Spark GB10)",
     "contributor": "@engine-champion",
-    "pr_number": 200,
-    "pr_url": "https://github.com/Olyno/kernel-arena/pull/200",
+    "pr_number": 0,
+    "pr_url": "https://github.com/Olyno",
     "latency_us": 8.32,
     "throughput": "984.6 GB/s",
     "speedup_x": 1.0,
@@ -1896,7 +1968,8 @@
       "SM121-PRIORITY"
     ],
     "date": "2026-12-13",
-    "notes": "Automated CI verification (cuda_sm121_gpu_head_to_head, GB10 real sweep)"
+    "notes": "Automated CI verification (cuda_sm121_gpu_head_to_head, GB10 real sweep)",
+    "origin": "internal"
   },
   {
     "id": "sub-074",
@@ -1907,8 +1980,8 @@
     "backend": "cuda_sm121",
     "hardware": "SM121 (DGX Spark GB10)",
     "contributor": "@engine-champion",
-    "pr_number": 200,
-    "pr_url": "https://github.com/Olyno/kernel-arena/pull/200",
+    "pr_number": 0,
+    "pr_url": "https://github.com/Olyno",
     "latency_us": 8.3,
     "throughput": "252.5 GB/s",
     "speedup_x": 1.0,
@@ -1921,7 +1994,8 @@
       "ZERO-SPILL"
     ],
     "date": "2026-12-13",
-    "notes": "Automated CI verification (cuda_sm121_gpu_head_to_head, GB10 real sweep)"
+    "notes": "Automated CI verification (cuda_sm121_gpu_head_to_head, GB10 real sweep)",
+    "origin": "internal"
   },
   {
     "id": "sub-075",
@@ -1932,8 +2006,8 @@
     "backend": "cuda_sm121",
     "hardware": "SM121 (DGX Spark GB10)",
     "contributor": "@engine-champion",
-    "pr_number": 200,
-    "pr_url": "https://github.com/Olyno/kernel-arena/pull/200",
+    "pr_number": 0,
+    "pr_url": "https://github.com/Olyno",
     "latency_us": 430637.01,
     "throughput": "0.0 GB/s",
     "speedup_x": 1.0,
@@ -1945,7 +2019,8 @@
       "ZERO-SPILL"
     ],
     "date": "2026-12-13",
-    "notes": "Automated CI verification (cuda_sm121_gpu_head_to_head, GB10 real sweep)"
+    "notes": "Automated CI verification (cuda_sm121_gpu_head_to_head, GB10 real sweep)",
+    "origin": "internal"
   },
   {
     "id": "sub-076",
@@ -1956,8 +2031,8 @@
     "backend": "cuda_sm121",
     "hardware": "SM121 (DGX Spark GB10)",
     "contributor": "@engine-champion",
-    "pr_number": 200,
-    "pr_url": "https://github.com/Olyno/kernel-arena/pull/200",
+    "pr_number": 0,
+    "pr_url": "https://github.com/Olyno",
     "latency_us": 128159.36,
     "throughput": "4.9 GB/s",
     "speedup_x": 1.0,
@@ -1970,7 +2045,8 @@
       "SM121-PRIORITY"
     ],
     "date": "2026-12-13",
-    "notes": "Automated CI verification (cuda_sm121_gpu_head_to_head, GB10 real sweep)"
+    "notes": "Automated CI verification (cuda_sm121_gpu_head_to_head, GB10 real sweep)",
+    "origin": "internal"
   },
   {
     "id": "sub-077",
@@ -1981,8 +2057,8 @@
     "backend": "cuda_sm121",
     "hardware": "SM121 (DGX Spark GB10)",
     "contributor": "@engine-champion",
-    "pr_number": 200,
-    "pr_url": "https://github.com/Olyno/kernel-arena/pull/200",
+    "pr_number": 0,
+    "pr_url": "https://github.com/Olyno",
     "latency_us": 4.51,
     "throughput": "58.1 GB/s",
     "speedup_x": 1.0,
@@ -1996,7 +2072,8 @@
       "SM121-PRIORITY"
     ],
     "date": "2026-12-13",
-    "notes": "Automated CI verification (cuda_sm121_gpu_head_to_head, GB10 real sweep)"
+    "notes": "Automated CI verification (cuda_sm121_gpu_head_to_head, GB10 real sweep)",
+    "origin": "internal"
   },
   {
     "id": "sub-078",
@@ -2007,8 +2084,8 @@
     "backend": "cuda_sm121",
     "hardware": "SM121 (DGX Spark GB10)",
     "contributor": "@engine-champion",
-    "pr_number": 200,
-    "pr_url": "https://github.com/Olyno/kernel-arena/pull/200",
+    "pr_number": 0,
+    "pr_url": "https://github.com/Olyno",
     "latency_us": 39803.6,
     "throughput": "1.1 GB/s",
     "speedup_x": 1.0,
@@ -2021,7 +2098,8 @@
       "SM121-PRIORITY"
     ],
     "date": "2026-12-13",
-    "notes": "Automated CI verification (cuda_sm121_gpu_head_to_head, GB10 real sweep)"
+    "notes": "Automated CI verification (cuda_sm121_gpu_head_to_head, GB10 real sweep)",
+    "origin": "internal"
   },
   {
     "id": "sub-079",
@@ -2032,8 +2110,8 @@
     "backend": "cuda_sm121",
     "hardware": "SM121 (DGX Spark GB10)",
     "contributor": "@engine-champion",
-    "pr_number": 200,
-    "pr_url": "https://github.com/Olyno/kernel-arena/pull/200",
+    "pr_number": 0,
+    "pr_url": "https://github.com/Olyno",
     "latency_us": 47.17,
     "throughput": "94.5 GB/s",
     "speedup_x": 1.0,
@@ -2046,7 +2124,8 @@
       "ZERO-SPILL"
     ],
     "date": "2026-12-13",
-    "notes": "Automated CI verification (cuda_sm121_gpu_head_to_head, GB10 real sweep)"
+    "notes": "Automated CI verification (cuda_sm121_gpu_head_to_head, GB10 real sweep)",
+    "origin": "internal"
   },
   {
     "id": "sub-080",
@@ -2057,8 +2136,8 @@
     "backend": "cuda_sm121",
     "hardware": "SM121 (DGX Spark GB10)",
     "contributor": "@Olyno",
-    "pr_number": 201,
-    "pr_url": "https://github.com/Olyno/kernel-arena/pull/201",
+    "pr_number": 0,
+    "pr_url": "https://github.com/Olyno",
     "latency_us": 3.65,
     "throughput": "71.8 GB/s",
     "speedup_x": 1.08,
@@ -2071,7 +2150,8 @@
       "ZERO-SPILL"
     ],
     "date": "2026-12-13",
-    "notes": "AQUA-KV arXiv:2501.19392 residual SM121 warp pack (5-trial median 3.648 vs 3.936 us, 0 spills)"
+    "notes": "AQUA-KV arXiv:2501.19392 residual SM121 warp pack (5-trial median 3.648 vs 3.936 us, 0 spills)",
+    "origin": "internal"
   },
   {
     "id": "sub-081",
@@ -2082,8 +2162,8 @@
     "backend": "cuda_sm121",
     "hardware": "SM121 (DGX Spark GB10)",
     "contributor": "@Olyno",
-    "pr_number": 202,
-    "pr_url": "https://github.com/Olyno/kernel-arena/pull/202",
+    "pr_number": 0,
+    "pr_url": "https://github.com/Olyno",
     "latency_us": 3.62,
     "throughput": "72.4 GB/s",
     "speedup_x": 1.12,
@@ -2097,7 +2177,8 @@
       "ZERO-SPILL"
     ],
     "date": "2026-12-13",
-    "notes": "ZenMargin half-warp float4 NVFP4/INT8 KV pack (5-trial median 3.616 vs 4.032 us, 0 spills)"
+    "notes": "ZenMargin half-warp float4 NVFP4/INT8 KV pack (5-trial median 3.616 vs 4.032 us, 0 spills)",
+    "origin": "internal"
   },
   {
     "id": "sub-082",
@@ -2108,8 +2189,8 @@
     "backend": "cuda_sm121",
     "hardware": "SM121 (DGX Spark GB10)",
     "contributor": "@Olyno",
-    "pr_number": 203,
-    "pr_url": "https://github.com/Olyno/kernel-arena/pull/203",
+    "pr_number": 0,
+    "pr_url": "https://github.com/Olyno",
     "latency_us": 5.28,
     "throughput": "397.2 GB/s",
     "speedup_x": 1.01,
@@ -2124,7 +2205,8 @@
       "FREE-GAIN"
     ],
     "date": "2026-12-13",
-    "notes": "latrixlabs/flash-hadamard ILP=2 float2 __ldg FWHT (5-trial median 5.280 vs 5.344 us, 0 spills; promoted under >=1.001x free-gain rule)"
+    "notes": "latrixlabs/flash-hadamard ILP=2 float2 __ldg FWHT (5-trial median 5.280 vs 5.344 us, 0 spills; promoted under >=1.001x free-gain rule)",
+    "origin": "internal"
   },
   {
     "id": "sub-083",
@@ -2135,8 +2217,8 @@
     "backend": "cuda_sm121",
     "hardware": "SM121 (DGX Spark GB10)",
     "contributor": "@Olyno",
-    "pr_number": 204,
-    "pr_url": "https://github.com/Olyno/kernel-arena/pull/204",
+    "pr_number": 0,
+    "pr_url": "https://github.com/Olyno",
     "latency_us": 180.54,
     "throughput": "26.9 GB/s",
     "speedup_x": 2385.12,
@@ -2149,7 +2231,8 @@
       "ZERO-SPILL"
     ],
     "date": "2026-12-13",
-    "notes": "Parallel 256-thread 4-pass 8-bit MSB radix select (430619.7 -> 180.54 us, 0 spills)"
+    "notes": "Parallel 256-thread 4-pass 8-bit MSB radix select (430619.7 -> 180.54 us, 0 spills)",
+    "origin": "internal"
   },
   {
     "id": "sub-084",
@@ -2160,8 +2243,8 @@
     "backend": "cuda_sm121",
     "hardware": "SM121 (DGX Spark GB10)",
     "contributor": "@Olyno",
-    "pr_number": 205,
-    "pr_url": "https://github.com/Olyno/kernel-arena/pull/205",
+    "pr_number": 0,
+    "pr_url": "https://github.com/Olyno",
     "latency_us": 11665.89,
     "throughput": "3.6 GB/s",
     "speedup_x": 3.41,
@@ -2175,7 +2258,8 @@
       "SM121-PRIORITY"
     ],
     "date": "2026-12-13",
-    "notes": "16-row CTA char4 coalesced ZenAttention SM121 (39794.9 -> 11665.9 us, 0 spills)"
+    "notes": "16-row CTA char4 coalesced ZenAttention SM121 (39794.9 -> 11665.9 us, 0 spills)",
+    "origin": "internal"
   },
   {
     "id": "sub-085",
@@ -2186,8 +2270,8 @@
     "backend": "cuda_sm121",
     "hardware": "SM121 (DGX Spark GB10)",
     "contributor": "@Olyno",
-    "pr_number": 206,
-    "pr_url": "https://github.com/Olyno/kernel-arena/pull/206",
+    "pr_number": 0,
+    "pr_url": "https://github.com/Olyno",
     "latency_us": 5198.99,
     "throughput": "119.7 GB/s",
     "speedup_x": 24.64,
@@ -2201,7 +2285,8 @@
       "SM121-PRIORITY"
     ],
     "date": "2026-12-13",
-    "notes": "Multi-row register reuse + float4 __ldg split-vocab 64b atomicMax (128108.1 -> 5199.0 us, 0 spills)"
+    "notes": "Multi-row register reuse + float4 __ldg split-vocab 64b atomicMax (128108.1 -> 5199.0 us, 0 spills)",
+    "origin": "internal"
   },
   {
     "id": "sub-086",
@@ -2212,8 +2297,8 @@
     "backend": "cuda_sm121",
     "hardware": "SM121 (DGX Spark GB10)",
     "contributor": "@Olyno",
-    "pr_number": 207,
-    "pr_url": "https://github.com/Olyno/kernel-arena/pull/207",
+    "pr_number": 0,
+    "pr_url": "https://github.com/Olyno",
     "latency_us": 1438.34,
     "throughput": "11.7 GB/s",
     "speedup_x": 5.02,
@@ -2227,7 +2312,8 @@
       "SM121-PRIORITY"
     ],
     "date": "2026-12-13",
-    "notes": "Token x topK CTA grid + uint32 8-nibble vectorized FP4 MoE (7224.5 -> 1438.3 us, 0 spills)"
+    "notes": "Token x topK CTA grid + uint32 8-nibble vectorized FP4 MoE (7224.5 -> 1438.3 us, 0 spills)",
+    "origin": "internal"
   },
   {
     "id": "sub-087",
@@ -2238,8 +2324,8 @@
     "backend": "cuda_sm121",
     "hardware": "SM121 (DGX Spark GB10)",
     "contributor": "@Olyno",
-    "pr_number": 208,
-    "pr_url": "https://github.com/Olyno/kernel-arena/pull/208",
+    "pr_number": 0,
+    "pr_url": "https://github.com/Olyno",
     "latency_us": 64.8,
     "throughput": "389.4 GB/s",
     "speedup_x": 67.33,
@@ -2253,7 +2339,8 @@
       "ZERO-SPILL"
     ],
     "date": "2026-12-13",
-    "notes": "GQA-8 grouped SMEM KV reuse + 16-split online softmax (4362.9 -> 64.8 us, 0 spills)"
+    "notes": "GQA-8 grouped SMEM KV reuse + 16-split online softmax (4362.9 -> 64.8 us, 0 spills)",
+    "origin": "internal"
   },
   {
     "id": "sub-088",
@@ -2264,8 +2351,8 @@
     "backend": "cuda_sm121",
     "hardware": "SM121 (DGX Spark GB10)",
     "contributor": "@Olyno",
-    "pr_number": 209,
-    "pr_url": "https://github.com/Olyno/kernel-arena/pull/209",
+    "pr_number": 0,
+    "pr_url": "https://github.com/Olyno",
     "latency_us": 105.87,
     "throughput": "158.5 GB/s",
     "speedup_x": 9.75,
@@ -2279,6 +2366,7 @@
       "ZERO-SPILL"
     ],
     "date": "2026-12-13",
-    "notes": "GQA-8 grouped float4 __ldg SMEM page staging + split-page online softmax (1032.6 -> 105.87 us, 0 spills)"
+    "notes": "GQA-8 grouped float4 __ldg SMEM page staging + split-page online softmax (1032.6 -> 105.87 us, 0 spills)",
+    "origin": "internal"
   }
 ]

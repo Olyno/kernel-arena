@@ -27,6 +27,7 @@ interface SubmissionItem {
   contributor: string;
   pr_number: number;
   pr_url: string;
+  origin?: string;
   latency_us: number;
   throughput: string;
   speedup_x: number;
@@ -57,9 +58,12 @@ const BACKEND_LABEL: Record<string, string> = {
 
 const challengeMap = new Map(challenges.map((c) => [c.id, c]));
 
-// Precompute per-challenge backend champion summary for expandable detail drawer
+// Precompute per-challenge backend champion summary and contributor count for expandable detail drawer
 const backendRosterByChallenge = new Map<string, Array<{ backend: string; label: string; hardware: string; latency_us: number; throughput: string; speedup_x: number; contributor: string }>>();
+const contribCountByChallenge = new Map<string, number>();
+
 for (const s of submissions) {
+  contribCountByChallenge.set(s.challenge, (contribCountByChallenge.get(s.challenge) ?? 0) + 1);
   if (!s.is_champion) continue;
   const list = backendRosterByChallenge.get(s.challenge) ?? [];
   list.push({
@@ -74,11 +78,8 @@ for (const s of submissions) {
   backendRosterByChallenge.set(s.challenge, list);
 }
 
-// Compute active champion view (prefer cuda_sm121 if tied/present, otherwise highest speedup champion per challenge)
-// Plus keep full list sorted by speedup_x descending for "All Submissions" toggle.
 const sortedAll = [...submissions].sort((a, b) => b.speedup_x - a.speedup_x);
 
-// Mark one canonical "primary champion" row per challenge so the default 21-row overview is scannable
 const bestSm121IdByChallenge = new Map<string, string>();
 for (const c of challenges) {
   const sm121 = submissions.find((s) => s.challenge === c.id && s.backend.toLowerCase() === "cuda_sm121" && s.is_champion);
@@ -111,7 +112,7 @@ function formatLat(us: number): string {
       <div>
         <h2 class="section-title">Kernel Benchmark Index</h2>
         <p class="section-subtitle">
-          Unified leaderboard across all {challenges.length} kernel domains. Click any row to inspect tensor geometry, tolerances, backend coverage, and benchmark commands.
+          Unified leaderboard across all {challenges.length} kernel domains. Click any algorithm name for its dedicated telemetry subpage, or click a row for inline preview.
         </p>
       </div>
 
@@ -128,7 +129,7 @@ function formatLat(us: number): string {
     <div class="aa-panel table-shell">
       <div class="table-meta-bar">
         <span id="table-row-counter" class="tnum">Showing {challenges.length} primary SM121 champions</span>
-        <span class="table-hint">Click any row to expand details · Click column headers to sort</span>
+        <span class="table-hint">Click title for subpage &amp; history · Click row for inline specs · Click column headers to sort</span>
       </div>
 
       <div class="table-scroll">
@@ -152,12 +153,14 @@ function formatLat(us: number): string {
               const catKey = (row.category || ch?.category || "general").toLowerCase();
               const prioKey = (row.priority || ch?.priority || "general").toLowerCase();
               const isPrimaryChampion = bestSm121IdByChallenge.get(row.challenge) === row.id;
-              const logRatio = Math.max(0.06, Math.log10(Math.max(row.speedup_x, 1.05)) / Math.max(peakLog, 0.1));
+              const logRatio = Math.max(0.06, Math.min(1, Math.log10(Math.max(row.speedup_x, 1.05)) / Math.max(peakLog, 0.1)));
               const bwNum = Number.parseFloat((row.throughput || "0").match(/([0-9]+(?:\.[0-9]+)?)/)?.[1] ?? "0");
               const roster = backendRosterByChallenge.get(row.challenge) ?? [];
               const geomEntries = Object.entries(ch?.geometry ?? {});
               const algoSlug = row.algo ?? ch?.algo ?? row.challenge;
+              const subCount = contribCountByChallenge.get(row.challenge) ?? 1;
               const benchCmd = `python3 scripts/bench.py --algo ${algoSlug} --backend ${bKey} --submission ${row.kernel_file}`;
+              const isInternal = row.origin === "internal" || row.pr_number <= 0;
 
               return (
                 <>
@@ -181,11 +184,16 @@ function formatLat(us: number): string {
                     <td class="col-rank tnum rank-cell">—</td>
                     <td>
                       <div class="algo-cell">
-                        <span class="algo-title">{ch?.title ?? row.challenge}</span>
+                        <a
+                          class="algo-title-link"
+                          href={`/algo/${algoSlug}/`}
+                        >
+                          {ch?.title ?? row.challenge}
+                        </a>
                         <div class="algo-subline">
                           <code class="algo-code">{algoSlug}</code>
                           {prioKey === "sm121_priority" && <span class="tag-sm121">SM121</span>}
-                          {!row.is_champion && <span class="tag-history">HIST</span>}
+                          <span class="tag-history tnum">{subCount} runs</span>
                         </div>
                       </div>
                     </td>
@@ -246,7 +254,18 @@ function formatLat(us: number): string {
                               ))}
                             </div>
                             <div class="detail-meta-links">
-                              <span>Contributor: <strong>{row.contributor}</strong></span>
+                              <span>
+                                Origin:{" "}
+                                {isInternal ? (
+                                  <a href="https://github.com/Olyno" target="_blank" rel="noreferrer">
+                                    Internal · From Olyno
+                                  </a>
+                                ) : (
+                                  <a href={row.pr_url} target="_blank" rel="noreferrer">
+                                    PR #{row.pr_number} ({row.contributor})
+                                  </a>
+                                )}
+                              </span>
                               <span>
                                 Source:{" "}
                                 <a
@@ -255,16 +274,6 @@ function formatLat(us: number): string {
                                   rel="noreferrer"
                                 >
                                   <code>{row.kernel_file}</code>
-                                </a>
-                              </span>
-                              <span>
-                                Ref:{" "}
-                                <a
-                                  href={row.pr_url}
-                                  target="_blank"
-                                  rel="noreferrer"
-                                >
-                                  {row.pr_number > 0 ? `PR #${row.pr_number}` : "Repo"}
                                 </a>
                               </span>
                               <span>Date: <span class="tnum">{row.date}</span></span>
@@ -277,9 +286,14 @@ function formatLat(us: number): string {
 
                         <div class="detail-cmd-row">
                           <code class="cmd-code">{benchCmd}</code>
-                          <button type="button" class="copy-cmd-btn" data-copy-cmd={benchCmd}>
-                            Copy Benchmark Command
-                          </button>
+                          <div class="drawer-actions">
+                            <a class="subpage-link-btn" href={`/algo/${algoSlug}/`}>
+                              Full History &amp; Contributors &rarr;
+                            </a>
+                            <button type="button" class="copy-cmd-btn" data-copy-cmd={benchCmd}>
+                              Copy CLI
+                            </button>
+                          </div>
                         </div>
                       </div>
                     </td>
@@ -332,7 +346,6 @@ function formatLat(us: number): string {
   function sortAndRenderTable() {
     if (!tbody) return;
 
-    // Sort pairs cleanly (data-row + its detail-row right after)
     const pairs = dataRows.map((row) => {
       const detail = document.querySelector<HTMLTableRowElement>(`tr.detail-row[data-detail-for="${row.dataset.rowId}"]`);
       return { row, detail };
@@ -379,7 +392,6 @@ function formatLat(us: number): string {
         if (tableFilter.backend === "All") {
           scopeMatch = row.dataset.isPrimary === "true";
         } else {
-          // Show unique champion per challenge for the selected backend
           const ch = row.dataset.challenge || "";
           scopeMatch = row.dataset.isChampion === "true" && !seenChallengeInChampionMode.has(ch);
         }
@@ -440,8 +452,12 @@ function formatLat(us: number): string {
   });
 
   dataRows.forEach((row) => {
-    row.addEventListener("click", () => toggleDetail(row));
+    row.addEventListener("click", (e) => {
+      if ((e.target as HTMLElement | null)?.closest("a, button")) return;
+      toggleDetail(row);
+    });
     row.addEventListener("keydown", (e) => {
+      if ((e.target as HTMLElement | null)?.closest("a, button")) return;
       if (e.key === "Enter" || e.key === " ") {
         e.preventDefault();
         toggleDetail(row);

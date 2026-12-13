@@ -10,7 +10,8 @@
     "speedup_x": 1.64,
     "gain_label": "+64.0% faster",
     "contributor": "@engine-champion",
-    "pr_number": 133
+    "pr_number": 0,
+    "origin": "internal"
   },
   {
     "date": "2026-12-02",
@@ -23,7 +24,8 @@
     "speedup_x": 1.62,
     "gain_label": "+62.0% faster",
     "contributor": "@engine-champion",
-    "pr_number": 101
+    "pr_number": 0,
+    "origin": "internal"
   },
   {
     "date": "2026-12-02",
@@ -36,7 +38,8 @@
     "speedup_x": 1.65,
     "gain_label": "+65.0% faster",
     "contributor": "@engine-champion",
-    "pr_number": 102
+    "pr_number": 0,
+    "origin": "internal"
   },
   {
     "date": "2026-12-02",
@@ -49,7 +52,8 @@
     "speedup_x": 1.49,
     "gain_label": "+49.0% faster",
     "contributor": "@engine-champion",
-    "pr_number": 103
+    "pr_number": 0,
+    "origin": "internal"
   },
   {
     "date": "2026-12-02",
@@ -62,7 +66,8 @@
     "speedup_x": 1.71,
     "gain_label": "+71.0% faster",
     "contributor": "@engine-champion",
-    "pr_number": 136
+    "pr_number": 0,
+    "origin": "internal"
   },
   {
     "date": "2026-12-03",
@@ -75,7 +80,8 @@
     "speedup_x": 1.69,
     "gain_label": "+69.0% faster",
     "contributor": "@engine-champion",
-    "pr_number": 104
+    "pr_number": 0,
+    "origin": "internal"
   },
   {
     "date": "2026-12-03",
@@ -88,7 +94,8 @@
     "speedup_x": 1.72,
     "gain_label": "+72.0% faster",
     "contributor": "@engine-champion",
-    "pr_number": 105
+    "pr_number": 0,
+    "origin": "internal"
   },
   {
     "date": "2026-12-03",
@@ -101,7 +108,8 @@
     "speedup_x": 1.63,
     "gain_label": "+63.0% faster",
     "contributor": "@engine-champion",
-    "pr_number": 106
+    "pr_number": 0,
+    "origin": "internal"
   },
   {
     "date": "2026-12-03",
@@ -114,7 +122,8 @@
     "speedup_x": 1.78,
     "gain_label": "+78.0% faster",
     "contributor": "@engine-champion",
-    "pr_number": 139
+    "pr_number": 0,
+    "origin": "internal"
   },
   {
     "date": "2026-12-04",
@@ -127,7 +136,8 @@
     "speedup_x": 1.76,
     "gain_label": "+76.0% faster",
     "contributor": "@engine-champion",
-    "pr_number": 107
+    "pr_number": 0,
+    "origin": "internal"
   },
   {
     "date": "2026-12-04",
@@ -140,7 +150,8 @@
     "speedup_x": 1.79,
     "gain_label": "+79.0% faster",
     "contributor": "@engine-champion",
-    "pr_number": 108
+    "pr_number": 0,
+    "origin": "internal"
   },
   {
     "date": "2026-12-04",
@@ -153,7 +164,8 @@
     "speedup_x": 1.77,
     "gain_label": "+77.0% faster",
     "contributor": "@engine-champion",
-    "pr_number": 109
+    "pr_number": 0,
+    "origin": "internal"
   },
   {
     "date": "2026-12-04",
@@ -166,7 +178,8 @@
     "speedup_x": 1.85,
     "gain_label": "+85.0% faster",
     "contributor": "@engine-champion",
-    "pr_number": 142
+    "pr_number": 0,
+    "origin": "internal"
   },
   {
     "date": "2026-12-05",
@@ -179,7 +192,8 @@
     "speedup_x": 1.83,
     "gain_label": "+83.0% faster",
     "contributor": "@engine-champion",
-    "pr_number": 110
+    "pr_number": 0,
+    "origin": "internal"
   },
   {
     "date": "2026-12-05",
@@ -192,7 +206,8 @@
     "speedup_x": 1.86,
     "gain_label": "+86.0% faster",
     "contributor": "@engine-champion",
-    "pr_number": 111
+    "pr_number": 0,
+    "origin": "internal"
   },
   {
     "date": "2026-12-05",
@@ -205,7 +220,8 @@
     "speedup_x": 1.91,
     "gain_label": "+91.0% faster",
     "contributor": "@engine-champion",
-    "pr_number": 112
+    "pr_number": 0,
+    "origin": "internal"
   },
   {
     "date": "2026-12-05",
@@ -218,7 +234,8 @@
     "speedup_x": 1.92,
     "gain_label": "+92.0% faster",
     "contributor": "@engine-champion",
-    "pr_number": 144
+    "pr_number": 0,
+    "origin": "internal"
   },
   {
     "date": "2026-12-06",
@@ -231,7 +248,8 @@
     "speedup_x": 1.9,
     "gain_label": "+90.0% faster",
     "contributor": "@engine-champion",
-    "pr_number": 113
+    "pr_number": 0,
+    "origin": "internal"
   },
   {
     "date": "2026-12-06",
@@ -244,7 +262,8 @@
     "speedup_x": 1.93,
     "gain_label": "+93.0% faster",
     "contributor": "@engine-champion",
-    "pr_number": 114
+    "pr_number": 0,
+    "origin": "internal"
   },
   {
     "date": "2026-12-06",
@@ -257,7 +276,8 @@
     "speedup_x": 1.35,
     "gain_label": "+35.0% faster",
     "contributor": "@engine-champion",
-    "pr_number": 115
+    "pr_number": 0,
+    "origin": "internal"
   },
   {
     "date": "2026-12-06",
@@ -270,7 +290,8 @@
     "speedup_x": 1.99,
     "gain_label": "+99.0% faster",
     "contributor": "@engine-champion",
-    "pr_number": 146
+    "pr_number": 0,
+    "origin": "internal"
   },
   {
     "date": "2026-12-07",
@@ -283,7 +304,8 @@
     "speedup_x": 1.97,
     "gain_label": "+97.0% faster",
     "contributor": "@engine-champion",
-    "pr_number": 116
+    "pr_number": 0,
+    "origin": "internal"
   },
   {
     "date": "2026-12-07",
@@ -296,7 +318,8 @@
     "speedup_x": 2.0,
     "gain_label": "+100.0% faster",
     "contributor": "@engine-champion",
-    "pr_number": 117
+    "pr_number": 0,
+    "origin": "internal"
   },
   {
     "date": "2026-12-07",
@@ -309,7 +332,8 @@
     "speedup_x": 1.49,
     "gain_label": "+49.0% faster",
     "contributor": "@engine-champion",
-    "pr_number": 118
+    "pr_number": 0,
+    "origin": "internal"
   },
   {
     "date": "2026-12-07",
@@ -322,7 +346,8 @@
     "speedup_x": 2.06,
     "gain_label": "+106.0% faster",
     "contributor": "@engine-champion",
-    "pr_number": 148
+    "pr_number": 0,
+    "origin": "internal"
   },
   {
     "date": "2026-12-08",
@@ -335,7 +360,8 @@
     "speedup_x": 2.04,
     "gain_label": "+104.0% faster",
     "contributor": "@engine-champion",
-    "pr_number": 119
+    "pr_number": 0,
+    "origin": "internal"
   },
   {
     "date": "2026-12-08",
@@ -348,7 +374,8 @@
     "speedup_x": 2.13,
     "gain_label": "+113.0% faster",
     "contributor": "@engine-champion",
-    "pr_number": 150
+    "pr_number": 0,
+    "origin": "internal"
   },
   {
     "date": "2026-12-09",
@@ -361,7 +388,8 @@
     "speedup_x": 2.11,
     "gain_label": "+111.0% faster",
     "contributor": "@engine-champion",
-    "pr_number": 122
+    "pr_number": 0,
+    "origin": "internal"
   },
   {
     "date": "2026-12-09",
@@ -374,7 +402,8 @@
     "speedup_x": 2.2,
     "gain_label": "+120.0% faster",
     "contributor": "@engine-champion",
-    "pr_number": 153
+    "pr_number": 0,
+    "origin": "internal"
   },
   {
     "date": "2026-12-10",
@@ -387,7 +416,8 @@
     "speedup_x": 2.18,
     "gain_label": "+118.0% faster",
     "contributor": "@engine-champion",
-    "pr_number": 125
+    "pr_number": 0,
+    "origin": "internal"
   },
   {
     "date": "2026-12-11",
@@ -400,7 +430,8 @@
     "speedup_x": 2.25,
     "gain_label": "+125.0% faster",
     "contributor": "@engine-champion",
-    "pr_number": 128
+    "pr_number": 0,
+    "origin": "internal"
   },
   {
     "date": "2026-12-12",
@@ -413,7 +444,8 @@
     "speedup_x": 1.57,
     "gain_label": "+57.0% faster",
     "contributor": "@engine-champion",
-    "pr_number": 131
+    "pr_number": 0,
+    "origin": "internal"
   },
   {
     "date": "2026-12-13",
@@ -426,7 +458,8 @@
     "speedup_x": 8.81,
     "gain_label": "+780.6% faster",
     "contributor": "@Olyno",
-    "pr_number": 1
+    "pr_number": 0,
+    "origin": "internal"
   },
   {
     "date": "2026-12-13",
@@ -439,7 +472,8 @@
     "speedup_x": 32.95,
     "gain_label": "+3195.5% faster",
     "contributor": "@Olyno",
-    "pr_number": 1
+    "pr_number": 0,
+    "origin": "internal"
   },
   {
     "date": "2026-12-13",
@@ -452,7 +486,8 @@
     "speedup_x": 30.69,
     "gain_label": "+2968.9% faster",
     "contributor": "@Olyno",
-    "pr_number": 1
+    "pr_number": 0,
+    "origin": "internal"
   },
   {
     "date": "2026-12-13",
@@ -465,7 +500,8 @@
     "speedup_x": 1.27,
     "gain_label": "+26.8% faster",
     "contributor": "@Olyno",
-    "pr_number": 1
+    "pr_number": 0,
+    "origin": "internal"
   },
   {
     "date": "2026-12-13",
@@ -478,7 +514,8 @@
     "speedup_x": 11.57,
     "gain_label": "+1056.6% faster",
     "contributor": "@Olyno",
-    "pr_number": 2
+    "pr_number": 0,
+    "origin": "internal"
   },
   {
     "date": "2026-12-13",
@@ -491,7 +528,8 @@
     "speedup_x": 15.25,
     "gain_label": "+1424.7% faster",
     "contributor": "@Olyno",
-    "pr_number": 2
+    "pr_number": 0,
+    "origin": "internal"
   },
   {
     "date": "2026-12-13",
@@ -504,7 +542,8 @@
     "speedup_x": 3.82,
     "gain_label": "+282.0% faster",
     "contributor": "@Olyno",
-    "pr_number": 3
+    "pr_number": 0,
+    "origin": "internal"
   },
   {
     "date": "2026-12-13",
@@ -517,7 +556,8 @@
     "speedup_x": 1.06,
     "gain_label": "+6.1% faster",
     "contributor": "@Olyno",
-    "pr_number": 4
+    "pr_number": 0,
+    "origin": "internal"
   },
   {
     "date": "2026-12-13",
@@ -530,7 +570,8 @@
     "speedup_x": 1.08,
     "gain_label": "+7.9% faster",
     "contributor": "@contributor",
-    "pr_number": 0
+    "pr_number": 0,
+    "origin": "internal"
   },
   {
     "date": "2026-12-13",
@@ -543,7 +584,8 @@
     "speedup_x": 1.14,
     "gain_label": "+14.4% faster",
     "contributor": "@contributor",
-    "pr_number": 0
+    "pr_number": 0,
+    "origin": "internal"
   },
   {
     "date": "2026-12-13",
@@ -556,7 +598,8 @@
     "speedup_x": 1.0,
     "gain_label": "+0.0% baseline (GB10 measured)",
     "contributor": "@engine-champion",
-    "pr_number": 200
+    "pr_number": 0,
+    "origin": "internal"
   },
   {
     "date": "2026-12-13",
@@ -569,7 +612,8 @@
     "speedup_x": 1.0,
     "gain_label": "+0.0% baseline (GB10 measured)",
     "contributor": "@engine-champion",
-    "pr_number": 200
+    "pr_number": 0,
+    "origin": "internal"
   },
   {
     "date": "2026-12-13",
@@ -582,7 +626,8 @@
     "speedup_x": 1.0,
     "gain_label": "+0.0% baseline (GB10 measured)",
     "contributor": "@engine-champion",
-    "pr_number": 200
+    "pr_number": 0,
+    "origin": "internal"
   },
   {
     "date": "2026-12-13",
@@ -595,7 +640,8 @@
     "speedup_x": 1.0,
     "gain_label": "+0.0% baseline (GB10 measured)",
     "contributor": "@engine-champion",
-    "pr_number": 200
+    "pr_number": 0,
+    "origin": "internal"
   },
   {
     "date": "2026-12-13",
@@ -608,7 +654,8 @@
     "speedup_x": 1.0,
     "gain_label": "+0.0% baseline (GB10 measured)",
     "contributor": "@engine-champion",
-    "pr_number": 200
+    "pr_number": 0,
+    "origin": "internal"
   },
   {
     "date": "2026-12-13",
@@ -621,7 +668,8 @@
     "speedup_x": 1.0,
     "gain_label": "+0.0% baseline (GB10 measured)",
     "contributor": "@engine-champion",
-    "pr_number": 200
+    "pr_number": 0,
+    "origin": "internal"
   },
   {
     "date": "2026-12-13",
@@ -634,7 +682,8 @@
     "speedup_x": 1.0,
     "gain_label": "+0.0% baseline (GB10 measured)",
     "contributor": "@engine-champion",
-    "pr_number": 200
+    "pr_number": 0,
+    "origin": "internal"
   },
   {
     "date": "2026-12-13",
@@ -647,7 +696,8 @@
     "speedup_x": 1.0,
     "gain_label": "+0.0% baseline (GB10 measured)",
     "contributor": "@engine-champion",
-    "pr_number": 200
+    "pr_number": 0,
+    "origin": "internal"
   },
   {
     "date": "2026-12-13",
@@ -660,7 +710,8 @@
     "speedup_x": 1.0,
     "gain_label": "+0.0% baseline (GB10 measured)",
     "contributor": "@engine-champion",
-    "pr_number": 200
+    "pr_number": 0,
+    "origin": "internal"
   },
   {
     "date": "2026-12-13",
@@ -673,7 +724,8 @@
     "speedup_x": 1.0,
     "gain_label": "+0.0% baseline (GB10 measured)",
     "contributor": "@engine-champion",
-    "pr_number": 200
+    "pr_number": 0,
+    "origin": "internal"
   },
   {
     "date": "2026-12-13",
@@ -686,7 +738,8 @@
     "speedup_x": 1.0,
     "gain_label": "+0.0% baseline (GB10 measured)",
     "contributor": "@engine-champion",
-    "pr_number": 200
+    "pr_number": 0,
+    "origin": "internal"
   },
   {
     "date": "2026-12-13",
@@ -699,7 +752,8 @@
     "speedup_x": 1.0,
     "gain_label": "+0.0% baseline (GB10 measured)",
     "contributor": "@engine-champion",
-    "pr_number": 200
+    "pr_number": 0,
+    "origin": "internal"
   },
   {
     "date": "2026-12-13",
@@ -712,7 +766,8 @@
     "speedup_x": 1.08,
     "gain_label": "+7.9% faster",
     "contributor": "@Olyno",
-    "pr_number": 201
+    "pr_number": 0,
+    "origin": "internal"
   },
   {
     "date": "2026-12-13",
@@ -725,7 +780,8 @@
     "speedup_x": 1.12,
     "gain_label": "+11.5% faster",
     "contributor": "@Olyno",
-    "pr_number": 202
+    "pr_number": 0,
+    "origin": "internal"
   },
   {
     "date": "2026-12-13",
@@ -738,7 +794,8 @@
     "speedup_x": 1.01,
     "gain_label": "+1.2% faster",
     "contributor": "@Olyno",
-    "pr_number": 203
+    "pr_number": 0,
+    "origin": "internal"
   },
   {
     "date": "2026-12-13",
@@ -751,7 +808,8 @@
     "speedup_x": 2385.12,
     "gain_label": "+238412.3% faster",
     "contributor": "@Olyno",
-    "pr_number": 204
+    "pr_number": 0,
+    "origin": "internal"
   },
   {
     "date": "2026-12-13",
@@ -764,7 +822,8 @@
     "speedup_x": 3.41,
     "gain_label": "+241.1% faster",
     "contributor": "@Olyno",
-    "pr_number": 205
+    "pr_number": 0,
+    "origin": "internal"
   },
   {
     "date": "2026-12-13",
@@ -777,7 +836,8 @@
     "speedup_x": 24.64,
     "gain_label": "+2364.1% faster",
     "contributor": "@Olyno",
-    "pr_number": 206
+    "pr_number": 0,
+    "origin": "internal"
   },
   {
     "date": "2026-12-13",
@@ -790,7 +850,8 @@
     "speedup_x": 5.02,
     "gain_label": "+402.3% faster",
     "contributor": "@Olyno",
-    "pr_number": 207
+    "pr_number": 0,
+    "origin": "internal"
   },
   {
     "date": "2026-12-13",
@@ -803,7 +864,8 @@
     "speedup_x": 67.33,
     "gain_label": "+6632.9% faster",
     "contributor": "@Olyno",
-    "pr_number": 208
+    "pr_number": 0,
+    "origin": "internal"
   },
   {
     "date": "2026-12-13",
@@ -816,6 +878,7 @@
     "speedup_x": 9.75,
     "gain_label": "+875.3% faster",
     "contributor": "@Olyno",
-    "pr_number": 209
+    "pr_number": 0,
+    "origin": "internal"
   }
 ]

@@ -1,0 +1,437 @@
+---
+import "../../styles/arena.css";
+import challenges from "../../data/challenges.json";
+import submissions from "../../data/submissions.json";
+import history from "../../data/history.json";
+
+export function getStaticPaths() {
+  return challenges.map((ch) => ({
+    params: { slug: ch.algo },
+    props: { ch },
+  }));
+}
+
+interface ChallengeProp {
+  id: string;
+  algo: string;
+  issue: string;
+  title: string;
+  subtitle: string;
+  category: string;
+  category_label: string;
+  priority: string;
+  roofline_target: string;
+  geometry: Record<string, string | number>;
+  tolerances: { max_abs_err: number; rel_l2: number };
+  engine_sources?: string[];
+  baselines: Record<string, { hardware: string; latency_us: number; throughput: string; champion_file?: string }>;
+}
+
+const { ch } = Astro.props as { ch: ChallengeProp };
+
+const BACKEND_INFO: Record<string, { label: string; color: string }> = {
+  cuda_sm121: { label: "SM121 (GB10)", color: "#FF4D00" },
+  cuda: { label: "CUDA", color: "#16A34A" },
+  rocm: { label: "ROCm", color: "#6D28D9" },
+  metal: { label: "Metal", color: "#0096C7" },
+  sycl: { label: "SYCL", color: "#2563EB" },
+  cpu: { label: "CPU", color: "#4B5563" },
+};
+
+const algoSubs = submissions
+  .filter((s) => s.challenge === ch.id)
+  .sort((a, b) => {
+    if (a.is_champion !== b.is_champion) return a.is_champion ? -1 : 1;
+    return b.speedup_x - a.speedup_x;
+  });
+
+const algoHistory = history
+  .filter((h) => h.challenge === ch.id)
+  .map((h, idx) => ({ ...h, idx, backendKey: h.backend.toLowerCase() }));
+
+// If history has fewer points than submissions, append any dated submissions missing from history for rich timeline tracking
+const histKeys = new Set(algoHistory.map((h) => `${h.date}:${h.backendKey}:${h.speedup_x.toFixed(2)}`));
+const combinedTimeline = [
+  ...algoHistory.map((h) => ({
+    date: h.date,
+    backendKey: h.backendKey,
+    speedup_x: Number(h.speedup_x) || 1,
+    gain_label: h.gain_label,
+    contributor: h.contributor,
+    label: h.label,
+  })),
+  ...algoSubs
+    .filter((s) => !histKeys.has(`${s.date}:${s.backend.toLowerCase()}:${Number(s.speedup_x).toFixed(2)}`))
+    .map((s) => ({
+      date: s.date,
+      backendKey: s.backend.toLowerCase(),
+      speedup_x: Number(s.speedup_x) || 1,
+      gain_label: s.gain_label,
+      contributor: s.contributor,
+      label: s.hardware,
+    })),
+].sort((a, b) => a.date.localeCompare(b.date) || a.speedup_x - b.speedup_x);
+
+const peakSub = [...algoSubs].sort((a, b) => b.speedup_x - a.speedup_x)[0];
+const sm121Champ = algoSubs.find((s) => s.backend.toLowerCase() === "cuda_sm121" && s.is_champion);
+const activeChamps = algoSubs.filter((s) => s.is_champion);
+
+function parseGbps(raw: string): number {
+  const m = String(raw || "").match(/([0-9]+(?:\.[0-9]+)?)/);
+  return m ? Number.parseFloat(m[1]) : 0;
+}
+
+const peakBwSub = [...algoSubs].sort((a, b) => parseGbps(b.throughput) - parseGbps(a.throughput))[0];
+
+// Contributor breakdown
+const contribMap = new Map<string, { contributor: string; count: number; champCount: number; bestSpeedup: number; backends: Set<string> }>();
+for (const s of algoSubs) {
+  const c = contribMap.get(s.contributor) ?? {
+    contributor: s.contributor,
+    count: 0,
+    champCount: 0,
+    bestSpeedup: 1.0,
+    backends: new Set<string>(),
+  };
+  c.count += 1;
+  if (s.is_champion) c.champCount += 1;
+  c.bestSpeedup = Math.max(c.bestSpeedup, s.speedup_x);
+  c.backends.add(s.backend.toLowerCase());
+  contribMap.set(s.contributor, c);
+}
+const contributors = Array.from(contribMap.values()).sort(
+  (a, b) => b.bestSpeedup - a.bestSpeedup || b.count - a.count
+);
+
+function formatSpeed(val: number): string {
+  if (val >= 100) return `${val.toFixed(0)}×`;
+  if (val >= 10) return `${val.toFixed(1)}×`;
+  return `${val.toFixed(2)}×`;
+}
+
+function formatLat(us: number): string {
+  if (us >= 10000) return `${(us / 1000).toFixed(1)} ms`;
+  if (us >= 1000) return `${(us / 1000).toFixed(2)} ms`;
+  return `${us.toFixed(2)} µs`;
+}
+
+// SVG timeline geometry (true log10 scale)
+const W = 820;
+const H = 300;
+const PAD_L = 62;
+const PAD_R = 26;
+const PAD_T = 22;
+const PAD_B = 42;
+const PW = W - PAD_L - PAD_R;
+const PH = H - PAD_T - PAD_B;
+const maxSpeed = Math.max(...combinedTimeline.map((t) => t.speedup_x), 2.0);
+const maxLog = Math.max(Math.log10(maxSpeed) * 1.08, 0.35);
+const yAt = (v: number) => PAD_T + PH - (Math.log10(Math.max(v, 1.0)) / maxLog) * PH;
+const nSpan = Math.max(combinedTimeline.length - 1, 1);
+const xAt = (i: number) => PAD_L + (i / nSpan) * PW;
+const yTicks = [1, 1.5, 2, 5, 10, 25, 100, 250, 1000, 2500].filter((t) => t <= maxSpeed * 1.15);
+
+const timelineBackends = Array.from(new Set(combinedTimeline.map((t) => t.backendKey)));
+const polylines = timelineBackends.map((bk) => {
+  let runningPeak = 1.0;
+  const pts: string[] = [];
+  combinedTimeline.forEach((entry, i) => {
+    if (entry.backendKey === bk) {
+      runningPeak = Math.max(runningPeak, entry.speedup_x);
+      pts.push(`${xAt(i).toFixed(1)},${yAt(runningPeak).toFixed(1)}`);
+    }
+  });
+  return { bk, color: BACKEND_INFO[bk]?.color ?? "#111111", points: pts.join(" "), count: pts.length };
+});
+
+const defaultBenchCmd = `python3 scripts/bench.py --algo ${ch.algo} --backend ${sm121Champ ? "cuda_sm121" : "cpu"} --submission algorithms/${ch.algo}/backends/${sm121Champ ? "cuda_sm121/champion.cu" : "cpu/champion.c"}`;
+---
+
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <title>{ch.title} — Kernel Arena</title>
+    <meta name="description" content={ch.subtitle} />
+  </head>
+  <body>
+    <header class="topbar">
+      <div class="container topbar-inner">
+        <a href="/" class="brand-mark">
+          <span class="brand-square" aria-hidden="true">KA</span>
+          <span>KERNEL ARENA</span>
+          <span class="brand-sub tnum">/ {ch.algo}</span>
+        </a>
+        <nav class="topbar-nav" aria-label="Subpage navigation">
+          <a href="/">&larr; All Algorithms</a>
+          <a href={`https://github.com/Olyno/kernel-arena/tree/main/algorithms/${ch.algo}`} target="_blank" rel="noreferrer">Source Tree &#8599;</a>
+          <a href="https://github.com/Olyno/kernel-arena" target="_blank" rel="noreferrer">GitHub &#8599;</a>
+        </nav>
+      </div>
+    </header>
+
+    <main>
+      <section class="hero-section">
+        <div class="container">
+          <div class="algo-sub-head">
+            <span class="cat-badge">{ch.issue} · {ch.category_label}</span>
+            {ch.priority === "sm121_priority" && <span class="tag-sm121">SM121 PRIORITY</span>}
+            <code class="algo-code">{ch.algo}</code>
+          </div>
+
+          <h1 class="hero-title" style="font-size: clamp(1.8rem, 3.2vw, 2.6rem); margin-top: 0.55rem;">
+            {ch.title}
+          </h1>
+          <p class="hero-lead">{ch.subtitle}</p>
+
+          <div class="subpage-kpi-grid">
+            <div class="kpi-card">
+              <span class="kpi-label">Peak Speedup</span>
+              <span class="kpi-val tnum">{peakSub ? formatSpeed(peakSub.speedup_x) : "1.00×"}</span>
+            </div>
+            <div class="kpi-card">
+              <span class="kpi-label">Best SM121 Latency</span>
+              <span class="kpi-val tnum">{sm121Champ ? formatLat(sm121Champ.latency_us) : "Open"}</span>
+            </div>
+            <div class="kpi-card">
+              <span class="kpi-label">Peak Bandwidth</span>
+              <span class="kpi-val tnum">{peakBwSub ? peakBwSub.throughput : "—"}</span>
+            </div>
+            <div class="kpi-card">
+              <span class="kpi-label">Contributions</span>
+              <span class="kpi-val tnum">{algoSubs.length}</span>
+            </div>
+            <div class="kpi-card">
+              <span class="kpi-label">Contributors</span>
+              <span class="kpi-val tnum">{contributors.length}</span>
+            </div>
+            <div class="kpi-card">
+              <span class="kpi-label">Active Backends</span>
+              <span class="kpi-val tnum">{activeChamps.length}</span>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <section class="section-band">
+        <div class="container">
+          <div class="section-head">
+            <div>
+              <h2 class="section-title">Improvement Over Time</h2>
+              <p class="section-subtitle">Logarithmic speedup progression and verified milestones across all recorded runs for <code>{ch.algo}</code>.</p>
+            </div>
+          </div>
+
+          <div class="aa-panel chart-card">
+            <div class="svg-stage">
+              <svg viewBox={`0 0 ${W} ${H}`} width="100%" height="auto" role="img" aria-label={`Improvement over time chart for ${ch.title}`}>
+                {yTicks.map((tick) => {
+                  const y = yAt(tick);
+                  return (
+                    <g>
+                      <line
+                        x1={PAD_L}
+                        y1={y.toFixed(1)}
+                        x2={W - PAD_R}
+                        y2={y.toFixed(1)}
+                        stroke={tick === 1 ? "#111111" : "#E4E4E7"}
+                        stroke-width={tick === 1 ? "1.5" : "1"}
+                        stroke-dasharray={tick === 1 ? "" : "4 4"}
+                      />
+                      <text x={PAD_L - 10} y={(y + 4).toFixed(1)} text-anchor="end" fill="#52525B" font-family="monospace" font-size="11">
+                        {tick}×
+                      </text>
+                    </g>
+                  );
+                })}
+
+                {polylines.map((line) => (
+                  line.count > 1 && (
+                    <polyline
+                      fill="none"
+                      stroke={line.color}
+                      stroke-width="2.5"
+                      stroke-linejoin="round"
+                      stroke-linecap="round"
+                      points={line.points}
+                    />
+                  )
+                ))}
+
+                {combinedTimeline.map((pt, i) => {
+                  const cx = xAt(i);
+                  const cy = yAt(pt.speedup_x);
+                  const color = BACKEND_INFO[pt.backendKey]?.color ?? "#111111";
+                  return (
+                    <g class="scatter-node">
+                      <title>{`${BACKEND_INFO[pt.backendKey]?.label ?? pt.backendKey} · ${formatSpeed(pt.speedup_x)} (${pt.gain_label}) · ${pt.contributor} (${pt.date})`}</title>
+                      <circle cx={cx.toFixed(1)} cy={cy.toFixed(1)} r="5.5" fill={color} stroke="#FFFFFF" stroke-width="1.5" />
+                    </g>
+                  );
+                })}
+
+                {combinedTimeline.length > 0 && (
+                  <g font-family="monospace" font-size="11" fill="#52525B">
+                    <text x={xAt(0).toFixed(1)} y={H - 12} text-anchor="start">{combinedTimeline[0].date}</text>
+                    {combinedTimeline.length > 1 && (
+                      <text x={xAt(combinedTimeline.length - 1).toFixed(1)} y={H - 12} text-anchor="end">
+                        {combinedTimeline[combinedTimeline.length - 1].date}
+                      </text>
+                    )}
+                  </g>
+                )}
+              </svg>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <section class="section-band">
+        <div class="container subpage-two-col">
+          <div class="aa-panel subpage-card">
+            <h2 class="section-title" style="font-size: 1.15rem;">Contributors</h2>
+            <p class="section-subtitle" style="margin-bottom: 0.9rem;">All internal &amp; community contributors benchmarked on this kernel.</p>
+            <div class="contrib-list">
+              {contributors.map((c) => {
+                const isOlyno = c.contributor === "@Olyno" || c.contributor === "@engine-champion";
+                return (
+                  <div class="contrib-row">
+                    <div>
+                      {isOlyno ? (
+                        <a href="https://github.com/Olyno" target="_blank" rel="noreferrer" class="algo-title-link">
+                          {c.contributor}
+                        </a>
+                      ) : (
+                        <strong class="tnum">{c.contributor}</strong>
+                      )}
+                      <div class="algo-subline">
+                        <span class="tag-history tnum">{c.count} runs</span>
+                        <span class="tag-history tnum">{c.champCount} active champ</span>
+                        {Array.from(c.backends).map((bk) => (
+                          <span class="tag-history tnum">{bk}</span>
+                        ))}
+                      </div>
+                    </div>
+                    <strong class="tnum speed-val">{formatSpeed(c.bestSpeedup)}</strong>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+
+          <div class="aa-panel subpage-card">
+            <h2 class="section-title" style="font-size: 1.15rem;">Active Backend Champions &amp; Specs</h2>
+            <div class="backend-roster" style="margin-top: 0.75rem;">
+              {activeChamps.map((s) => (
+                <div class="roster-chip">
+                  <span class={`backend-dot b-${s.backend.toLowerCase()}`}></span>
+                  <strong>{BACKEND_INFO[s.backend.toLowerCase()]?.label ?? s.backend}</strong>
+                  <span class="tnum">{formatLat(s.latency_us)}</span>
+                  <span class="tnum">{s.throughput}</span>
+                  <span class="tnum"><strong>{formatSpeed(s.speedup_x)}</strong></span>
+                </div>
+              ))}
+            </div>
+
+            <div class="kv-chips" style="margin-top: 0.95rem;">
+              {Object.entries(ch.geometry).map(([k, v]) => (
+                <span class="kv-chip tnum">{k}: <strong>{String(v)}</strong></span>
+              ))}
+              <span class="kv-chip tnum">max_abs_err: <strong>{ch.tolerances.max_abs_err}</strong></span>
+              <span class="kv-chip tnum">rel_l2: <strong>{ch.tolerances.rel_l2}</strong></span>
+              <span class="kv-chip tnum">target: <strong>{ch.roofline_target}</strong></span>
+            </div>
+
+            {ch.engine_sources && ch.engine_sources.length > 0 && (
+              <div class="detail-meta-links" style="margin-top: 0.85rem;">
+                <span>Engine Integration: {ch.engine_sources.map((src) => <code>{src}</code>)}</span>
+              </div>
+            )}
+
+            <div class="detail-cmd-row" style="margin-top: 0.95rem;">
+              <code class="cmd-code">{defaultBenchCmd}</code>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <section class="section-band">
+        <div class="container">
+          <div class="section-head">
+            <div>
+              <h2 class="section-title">Submission Log ({algoSubs.length})</h2>
+              <p class="section-subtitle">Complete benchmarked runs, numerical error residuals, and source file links.</p>
+            </div>
+          </div>
+
+          <div class="aa-panel table-shell">
+            <div class="table-scroll">
+              <table class="aa-table">
+                <thead>
+                  <tr>
+                    <th>Date</th>
+                    <th>Contributor</th>
+                    <th>Backend</th>
+                    <th class="num-col">Latency</th>
+                    <th class="num-col">Throughput</th>
+                    <th class="num-col">Speedup</th>
+                    <th class="num-col">Max Abs Err</th>
+                    <th>Origin / Source</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {algoSubs.map((s) => {
+                    const bk = s.backend.toLowerCase();
+                    const isInternal = s.origin === "internal" || s.pr_number <= 0;
+                    return (
+                      <tr>
+                        <td class="tnum">{s.date}</td>
+                        <td>
+                          <strong>{s.contributor}</strong>
+                          <div style="font-size: 0.74rem; color: var(--ink-subtle); max-width: 34ch;">{s.notes}</div>
+                        </td>
+                        <td>
+                          <div class="backend-cell">
+                            <span class={`backend-dot b-${bk}`}></span>
+                            <span class="tnum">{BACKEND_INFO[bk]?.label ?? s.backend}</span>
+                            {s.is_champion && <span class="tag-sm121">CHAMP</span>}
+                          </div>
+                        </td>
+                        <td class="num-col tnum">{formatLat(s.latency_us)}</td>
+                        <td class="num-col tnum">{s.throughput}</td>
+                        <td class="num-col tnum"><strong>{formatSpeed(s.speedup_x)}</strong></td>
+                        <td class="num-col tnum">{s.max_abs_err}</td>
+                        <td class="tnum" style="font-size: 0.76rem;">
+                          <div>
+                            {isInternal ? (
+                              <a href="https://github.com/Olyno" target="_blank" rel="noreferrer">Internal · From Olyno</a>
+                            ) : (
+                              <a href={s.pr_url} target="_blank" rel="noreferrer">PR #{s.pr_number}</a>
+                            )}
+                          </div>
+                          <div>
+                            <a href={`https://github.com/Olyno/kernel-arena/blob/main/${s.kernel_file}`} target="_blank" rel="noreferrer">
+                              <code>{s.kernel_file}</code>
+                            </a>
+                          </div>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      </section>
+    </main>
+
+    <footer class="arena-footer">
+      <div class="container footer-inner">
+        <span><strong>KERNEL ARENA</strong> · <a href="/">Overview</a> · <a href="https://github.com/Olyno/kernel-arena" target="_blank" rel="noreferrer">github.com/Olyno/kernel-arena</a></span>
+        <span class="tnum">Spec &amp; CI Rules: <a href="https://github.com/Olyno/kernel-arena/blob/main/ADD_ALGORITHM.md" target="_blank" rel="noreferrer"><code>ADD_ALGORITHM.md</code></a></span>
+      </div>
+    </footer>
+  </body>
+</html>
