@@ -297,8 +297,8 @@
     "baselines": {
       "cuda_sm121": {
         "hardware": "SM121 (DGX Spark GB10)",
-        "latency_us": 7252.82,
-        "throughput": "2.3 GB/s",
+        "latency_us": 1438.34,
+        "throughput": "11.7 GB/s",
         "champion_file": "champion.cu"
       },
       "rocm": {
@@ -421,8 +421,8 @@
     "baselines": {
       "cuda_sm121": {
         "hardware": "SM121 (DGX Spark GB10)",
-        "latency_us": 4362.75,
-        "throughput": "5.8 GB/s",
+        "latency_us": 64.8,
+        "throughput": "389.4 GB/s",
         "champion_file": "champion.cu"
       },
       "rocm": {
@@ -550,8 +550,8 @@
     "baselines": {
       "cuda_sm121": {
         "hardware": "SM121 (DGX Spark GB10)",
-        "latency_us": 1031.12,
-        "throughput": "16.3 GB/s",
+        "latency_us": 105.87,
+        "throughput": "158.5 GB/s",
         "champion_file": "champion.cu"
       },
       "rocm": {
@@ -910,8 +910,8 @@
     "baselines": {
       "cuda_sm121": {
         "hardware": "SM121 (DGX Spark GB10)",
-        "latency_us": 128159.36,
-        "throughput": "4.9 GB/s",
+        "latency_us": 5198.99,
+        "throughput": "119.7 GB/s",
         "champion_file": "champion.cu"
       },
       "cpu": {
@@ -969,8 +969,8 @@
       },
       "cuda_sm121": {
         "hardware": "SM121 (DGX Spark GB10)",
-        "latency_us": 430637.01,
-        "throughput": "0.0 GB/s",
+        "latency_us": 180.54,
+        "throughput": "26.9 GB/s",
         "champion_file": "champion.cu"
       }
     }
@@ -1225,8 +1225,8 @@
     "baselines": {
       "cuda_sm121": {
         "hardware": "SM121 (DGX Spark GB10)",
-        "latency_us": 39803.6,
-        "throughput": "1.1 GB/s",
+        "latency_us": 11665.89,
+        "throughput": "3.6 GB/s",
         "champion_file": "champion.cu"
       },
       "rocm": {

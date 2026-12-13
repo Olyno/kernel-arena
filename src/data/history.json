@@ -739,5 +739,83 @@
     "gain_label": "+1.2% faster",
     "contributor": "@qwen-arena",
     "pr_number": 203
+  },
+  {
+    "date": "2026-12-13",
+    "label": "SM121 (DGX Spark GB10) sampling/fused_sampler (New Champion)",
+    "backend": "cuda_sm121",
+    "category": "sampling",
+    "priority": "general",
+    "algo": "sampling/fused_sampler",
+    "challenge": "fused_sampler",
+    "speedup_x": 2385.12,
+    "gain_label": "+238412.3% faster",
+    "contributor": "@qwen-arena",
+    "pr_number": 204
+  },
+  {
+    "date": "2026-12-13",
+    "label": "SM121 (DGX Spark GB10) vision_media/dit_video_attn (New Champion)",
+    "backend": "cuda_sm121",
+    "category": "vision_media",
+    "priority": "sm121_priority",
+    "algo": "vision_media/dit_video_attn",
+    "challenge": "dit_video_attn",
+    "speedup_x": 3.41,
+    "gain_label": "+241.1% faster",
+    "contributor": "@qwen-arena",
+    "pr_number": 205
+  },
+  {
+    "date": "2026-12-13",
+    "label": "SM121 (DGX Spark GB10) sampling/vhead_bitplane (New Champion)",
+    "backend": "cuda_sm121",
+    "category": "sampling",
+    "priority": "sm121_priority",
+    "algo": "sampling/vhead_bitplane",
+    "challenge": "vhead_bitplane",
+    "speedup_x": 24.64,
+    "gain_label": "+2364.1% faster",
+    "contributor": "@qwen-arena",
+    "pr_number": 206
+  },
+  {
+    "date": "2026-12-13",
+    "label": "SM121 (DGX Spark GB10) moe/grouped_moe_fp4 (New Champion)",
+    "backend": "cuda_sm121",
+    "category": "moe",
+    "priority": "sm121_priority",
+    "algo": "moe/grouped_moe_fp4",
+    "challenge": "grouped_moe_fp4",
+    "speedup_x": 5.02,
+    "gain_label": "+402.3% faster",
+    "contributor": "@qwen-arena",
+    "pr_number": 207
+  },
+  {
+    "date": "2026-12-13",
+    "label": "SM121 (DGX Spark GB10) attention/qsa_decode (New Champion)",
+    "backend": "cuda_sm121",
+    "category": "attention",
+    "priority": "sm121_priority",
+    "algo": "attention/qsa_decode",
+    "challenge": "qsa_decode",
+    "speedup_x": 67.33,
+    "gain_label": "+6632.9% faster",
+    "contributor": "@qwen-arena",
+    "pr_number": 208
+  },
+  {
+    "date": "2026-12-13",
+    "label": "SM121 (DGX Spark GB10) attention/qsa_verify_sparse (New Champion)",
+    "backend": "cuda_sm121",
+    "category": "attention",
+    "priority": "sm121_priority",
+    "algo": "attention/qsa_verify_sparse",
+    "challenge": "qsa_verify_sparse",
+    "speedup_x": 9.75,
+    "gain_label": "+875.3% faster",
+    "contributor": "@qwen-arena",
+    "pr_number": 209
   }
 ]

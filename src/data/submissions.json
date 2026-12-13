@@ -1713,9 +1713,8 @@
     "gain_label": "+0.0% baseline (GB10 measured)",
     "max_abs_err": 7e-08,
     "rel_l2": 2.6e-07,
-    "is_champion": true,
+    "is_champion": false,
     "badges": [
-      "CHAMPION",
       "ZERO-SPILL",
       "SM121-PRIORITY"
     ],
@@ -1739,9 +1738,8 @@
     "gain_label": "+0.0% baseline (GB10 measured)",
     "max_abs_err": 4e-08,
     "rel_l2": 1.3e-07,
-    "is_champion": true,
+    "is_champion": false,
     "badges": [
-      "CHAMPION",
       "ZERO-SPILL",
       "SM121-PRIORITY"
     ],
@@ -1765,9 +1763,8 @@
     "gain_label": "+0.0% baseline (GB10 measured)",
     "max_abs_err": 4.8e-07,
     "rel_l2": 7e-08,
-    "is_champion": true,
+    "is_champion": false,
     "badges": [
-      "CHAMPION",
       "ZERO-SPILL",
       "SM121-PRIORITY"
     ],
@@ -1943,9 +1940,8 @@
     "gain_label": "+0.0% baseline (GB10 measured)",
     "max_abs_err": 3e-08,
     "rel_l2": 0.0,
-    "is_champion": true,
+    "is_champion": false,
     "badges": [
-      "CHAMPION",
       "ZERO-SPILL"
     ],
     "date": "2026-12-13",
@@ -1968,9 +1964,8 @@
     "gain_label": "+0.0% baseline (GB10 measured)",
     "max_abs_err": 2.4e-07,
     "rel_l2": 0.0,
-    "is_champion": true,
+    "is_champion": false,
     "badges": [
-      "CHAMPION",
       "ZERO-SPILL",
       "SM121-PRIORITY"
     ],
@@ -2020,9 +2015,8 @@
     "gain_label": "+0.0% baseline (GB10 measured)",
     "max_abs_err": 1.2e-07,
     "rel_l2": 1.6e-07,
-    "is_champion": true,
+    "is_champion": false,
     "badges": [
-      "CHAMPION",
       "ZERO-SPILL",
       "SM121-PRIORITY"
     ],
@@ -2131,5 +2125,160 @@
     ],
     "date": "2026-12-13",
     "notes": "latrixlabs/flash-hadamard ILP=2 float2 __ldg FWHT (5-trial median 5.280 vs 5.344 us, 0 spills; promoted under >=1.001x free-gain rule)"
+  },
+  {
+    "id": "sub-083",
+    "algo": "sampling/fused_sampler",
+    "challenge": "fused_sampler",
+    "category": "sampling",
+    "priority": "general",
+    "backend": "cuda_sm121",
+    "hardware": "SM121 (DGX Spark GB10)",
+    "contributor": "@qwen-arena",
+    "pr_number": 204,
+    "pr_url": "https://github.com/qwen-arena/kernel-arena/pull/204",
+    "latency_us": 180.54,
+    "throughput": "26.9 GB/s",
+    "speedup_x": 2385.12,
+    "gain_label": "+238412.3% faster",
+    "max_abs_err": 6e-08,
+    "rel_l2": 0.0,
+    "is_champion": true,
+    "badges": [
+      "CHAMPION",
+      "ZERO-SPILL"
+    ],
+    "date": "2026-12-13",
+    "notes": "Parallel 256-thread 4-pass 8-bit MSB radix select (430619.7 -> 180.54 us, 0 spills)"
+  },
+  {
+    "id": "sub-084",
+    "algo": "vision_media/dit_video_attn",
+    "challenge": "dit_video_attn",
+    "category": "vision_media",
+    "priority": "sm121_priority",
+    "backend": "cuda_sm121",
+    "hardware": "SM121 (DGX Spark GB10)",
+    "contributor": "@qwen-arena",
+    "pr_number": 205,
+    "pr_url": "https://github.com/qwen-arena/kernel-arena/pull/205",
+    "latency_us": 11665.89,
+    "throughput": "3.6 GB/s",
+    "speedup_x": 3.41,
+    "gain_label": "+241.1% faster",
+    "max_abs_err": 1.2e-07,
+    "rel_l2": 1.6e-07,
+    "is_champion": true,
+    "badges": [
+      "CHAMPION",
+      "ZERO-SPILL",
+      "SM121-PRIORITY"
+    ],
+    "date": "2026-12-13",
+    "notes": "16-row CTA char4 coalesced ZenAttention SM121 (39794.9 -> 11665.9 us, 0 spills)"
+  },
+  {
+    "id": "sub-085",
+    "algo": "sampling/vhead_bitplane",
+    "challenge": "vhead_bitplane",
+    "category": "sampling",
+    "priority": "sm121_priority",
+    "backend": "cuda_sm121",
+    "hardware": "SM121 (DGX Spark GB10)",
+    "contributor": "@qwen-arena",
+    "pr_number": 206,
+    "pr_url": "https://github.com/qwen-arena/kernel-arena/pull/206",
+    "latency_us": 5198.99,
+    "throughput": "119.7 GB/s",
+    "speedup_x": 24.64,
+    "gain_label": "+2364.1% faster",
+    "max_abs_err": 2.4e-07,
+    "rel_l2": 0.0,
+    "is_champion": true,
+    "badges": [
+      "CHAMPION",
+      "ZERO-SPILL",
+      "SM121-PRIORITY"
+    ],
+    "date": "2026-12-13",
+    "notes": "Multi-row register reuse + float4 __ldg split-vocab 64b atomicMax (128108.1 -> 5199.0 us, 0 spills)"
+  },
+  {
+    "id": "sub-086",
+    "algo": "moe/grouped_moe_fp4",
+    "challenge": "grouped_moe_fp4",
+    "category": "moe",
+    "priority": "sm121_priority",
+    "backend": "cuda_sm121",
+    "hardware": "SM121 (DGX Spark GB10)",
+    "contributor": "@qwen-arena",
+    "pr_number": 207,
+    "pr_url": "https://github.com/qwen-arena/kernel-arena/pull/207",
+    "latency_us": 1438.34,
+    "throughput": "11.7 GB/s",
+    "speedup_x": 5.02,
+    "gain_label": "+402.3% faster",
+    "max_abs_err": 1.43e-06,
+    "rel_l2": 2e-07,
+    "is_champion": true,
+    "badges": [
+      "CHAMPION",
+      "ZERO-SPILL",
+      "SM121-PRIORITY"
+    ],
+    "date": "2026-12-13",
+    "notes": "Token x topK CTA grid + uint32 8-nibble vectorized FP4 MoE (7224.5 -> 1438.3 us, 0 spills)"
+  },
+  {
+    "id": "sub-087",
+    "algo": "attention/qsa_decode",
+    "challenge": "qsa_decode",
+    "category": "attention",
+    "priority": "sm121_priority",
+    "backend": "cuda_sm121",
+    "hardware": "SM121 (DGX Spark GB10)",
+    "contributor": "@qwen-arena",
+    "pr_number": 208,
+    "pr_url": "https://github.com/qwen-arena/kernel-arena/pull/208",
+    "latency_us": 64.8,
+    "throughput": "389.4 GB/s",
+    "speedup_x": 67.33,
+    "gain_label": "+6632.9% faster",
+    "max_abs_err": 7e-08,
+    "rel_l2": 0.0,
+    "is_champion": true,
+    "badges": [
+      "CHAMPION",
+      "SM121-PRIORITY",
+      "ZERO-SPILL"
+    ],
+    "date": "2026-12-13",
+    "notes": "GQA-8 grouped SMEM KV reuse + 16-split online softmax (4362.9 -> 64.8 us, 0 spills)"
+  },
+  {
+    "id": "sub-088",
+    "algo": "attention/qsa_verify_sparse",
+    "challenge": "qsa_verify_sparse",
+    "category": "attention",
+    "priority": "sm121_priority",
+    "backend": "cuda_sm121",
+    "hardware": "SM121 (DGX Spark GB10)",
+    "contributor": "@qwen-arena",
+    "pr_number": 209,
+    "pr_url": "https://github.com/qwen-arena/kernel-arena/pull/209",
+    "latency_us": 105.87,
+    "throughput": "158.5 GB/s",
+    "speedup_x": 9.75,
+    "gain_label": "+875.3% faster",
+    "max_abs_err": 4e-08,
+    "rel_l2": 1.3e-07,
+    "is_champion": true,
+    "badges": [
+      "CHAMPION",
+      "SM121-PRIORITY",
+      "ZERO-SPILL"
+    ],
+    "date": "2026-12-13",
+    "notes": "GQA-8 grouped float4 __ldg SMEM page staging + split-page online softmax (1032.6 -> 105.87 us, 0 spills)"
   }
 ]
