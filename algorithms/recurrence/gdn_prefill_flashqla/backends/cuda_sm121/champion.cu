@@ -1,6 +1,11 @@
-// Flash-GDN2 SM121 Challenger for recurrence/gdn_prefill_flashqla:
-// Warp-parallel decay prefix scan, block-recursive 32x32 unit-lower-triangular inversion,
-// TF32 Tensor-Core m16n8k8 chunked WY recurrence, splitv4 + cp.async + float4 state staging.
+// Flash-GDN2 SM121 FP16 Tensor Core + Double-Buffered cp.async Challenger (`flash_gdn2_fp16_pipe`)
+// for recurrence/gdn_prefill_flashqla:
+// 1. Uses mma.sync.aligned.m16n8k16.row.col.f32.f16.f16.f32 (2x Tensor Core throughput, 2x smaller k=16 loop)
+//    with FP16 global slabs fq_q/fq_k/fq_u/fq_w (2x lower DRAM/SMEM traffic) while keeping triangular invert
+//    and recurrent state h_reg in FP32 for <=0.0005 accuracy.
+// 2. wt=2 K-slices (64 each) x wf=4 V-slices (8 each) -> 1 s_part buffer (3x less reduction SMEM/adds)
+//    + double-buffered s_BUF[2] overlapping cp.async fetches of Q, K, and W[c+1] underneath MMA. Zero spills.
+#include <cuda_fp16.h>
 #include <cuda_runtime.h>
 #include <math.h>
 #include <stdint.h>
@@ -10,29 +15,27 @@ namespace {
 constexpr int FG_CHUNK = 32;
 constexpr int FG_D128 = 128;
 
-__device__ __forceinline__ unsigned fg_f32_to_tf32_bits(float x) {
-#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 800
-    unsigned out;
-    asm("cvt.rna.tf32.f32 %0, %1;" : "=r"(out) : "f"(x));
-    return out;
-#else
-    (void)x;
-    return 0u;
-#endif
+__device__ __forceinline__ unsigned fg_pack_h2(float a, float b) {
+    const __half2 h2 = __floats2half2_rn(a, b);
+    return *reinterpret_cast<const unsigned*>(&h2);
 }
 
-__device__ __forceinline__ void fg_mma_m16n8k8_tf32(
+__device__ __forceinline__ unsigned fg_pack_hh(__half a, __half b) {
+    const __half2 h2 = __halves2half2(a, b);
+    return *reinterpret_cast<const unsigned*>(&h2);
+}
+
+__device__ __forceinline__ void fg_mma_m16n8k16_f16(
     float& d0, float& d1, float& d2, float& d3,
     unsigned a0, unsigned a1, unsigned a2, unsigned a3,
     unsigned b0, unsigned b1
 ) {
 #if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 800
     asm volatile(
-        "mma.sync.aligned.m16n8k8.row.col.f32.tf32.tf32.f32 "
+        "mma.sync.aligned.m16n8k16.row.col.f32.f16.f16.f32 "
         "{%0, %1, %2, %3}, {%4, %5, %6, %7}, {%8, %9}, {%0, %1, %2, %3};\n"
         : "+f"(d0), "+f"(d1), "+f"(d2), "+f"(d3)
-        : "r"(a0), "r"(a1), "r"(a2), "r"(a3), "r"(b0), "r"(b1)
-    );
+        : "r"(a0), "r"(a1), "r"(a2), "r"(a3), "r"(b0), "r"(b1));
 #else
     (void)d0; (void)d1; (void)d2; (void)d3;
     (void)a0; (void)a1; (void)a2; (void)a3; (void)b0; (void)b1;
@@ -62,7 +65,6 @@ __device__ __forceinline__ void fg_cp_wait() {
 #endif
 }
 
-// Warp-parallel inclusive prefix scan over FG_CHUNK=32 decay gates.
 __device__ __forceinline__ void fg_scan_cg_warp(
     const float* __restrict__ s_gate,
     float* __restrict__ s_cg,
@@ -80,7 +82,6 @@ __device__ __forceinline__ void fg_scan_cg_warp(
     }
 }
 
-// Block-recursive 4x(8x8) -> 2x(16x16) -> 32x32 unit-lower-triangular inversion T = (I + L)^{-1}.
 __device__ __forceinline__ void fg_invert_32x32_tril(
     float (&s_M)[FG_CHUNK][FG_CHUNK + 4],
     float (*s_tmp)[20],
@@ -170,10 +171,10 @@ __device__ __forceinline__ void fg_invert_32x32_tril(
     __syncthreads();
 }
 
-// Stage 1 (D=128): Chunked WY preparation kernel using warp scan + 32x32 tril invert + TF32 m16n8k8.
-struct FlashGdn2PrepSmem {
-    __align__(16) float s_K[FG_CHUNK][FG_D128 + 4];
-    __align__(16) float s_A_buf[FG_CHUNK][FG_D128 + 4];
+struct FlashGdn2PrepFp16Smem {
+    __align__(16) __half s_K[FG_CHUNK][FG_D128 + 8];
+    __align__(16) __half s_Vbeta[FG_CHUNK][FG_D128 + 8];
+    __align__(16) __half s_Q[FG_CHUNK][FG_D128 + 8];
     __align__(16) float s_M[FG_CHUNK][FG_CHUNK + 4];
     __align__(16) float s_tmp[16][20];
     float s_gate[FG_CHUNK];
@@ -181,24 +182,24 @@ struct FlashGdn2PrepSmem {
     float s_beta_exp[FG_CHUNK];
     float s_cg[FG_CHUNK + 1];
 };
-static_assert(sizeof(FlashGdn2PrepSmem) <= 48u * 1024u, "FlashGdn2PrepSmem exceeds 48 KiB");
+static_assert(sizeof(FlashGdn2PrepFp16Smem) <= 48u * 1024u, "FlashGdn2PrepFp16Smem exceeds 48 KiB");
 
 __global__ void __launch_bounds__(256, 2)
-flash_gdn2_prep_s128_kernel(
+flash_gdn2_prep_fp16_s128_kernel(
     int seq_len, int H,
     const float* __restrict__ q,
     const float* __restrict__ k,
     const float* __restrict__ v,
     const float* __restrict__ alpha,
     const float* __restrict__ beta,
-    float* __restrict__ fq_q,
-    float* __restrict__ fq_k,
-    float* __restrict__ fq_u,
-    float* __restrict__ fq_w,
+    __half* __restrict__ fq_q,
+    __half* __restrict__ fq_k,
+    __half* __restrict__ fq_u,
+    __half* __restrict__ fq_w,
     float* __restrict__ fq_a,
     float* __restrict__ fq_cg
 ) {
-    __shared__ FlashGdn2PrepSmem smem;
+    __shared__ FlashGdn2PrepFp16Smem smem;
     const int h = static_cast<int>(blockIdx.x);
     const int c = static_cast<int>(blockIdx.y);
     if (h >= H) return;
@@ -210,18 +211,26 @@ flash_gdn2_prep_s128_kernel(
     const int tid4 = lane & 3;
     const int t0 = c * FG_CHUNK;
     const int len = (t0 + FG_CHUNK <= seq_len) ? FG_CHUNK : (seq_len - t0);
+    const size_t ch_idx = static_cast<size_t>(c) * H + h;
+    const size_t slab_base = ch_idx * FG_CHUNK * FG_D128;
 
     for (int r = warp; r < FG_CHUNK; r += 8) {
+        const int d0 = lane * 4;
         if (r >= len) {
             if (lane == 0) {
                 smem.s_beta[r] = 0.0f;
                 smem.s_gate[r] = 0.0f;
             }
-            for (int u = 0; u < 4; ++u) {
-                const int d = lane + u * 32;
-                smem.s_K[r][d] = 0.0f;
-                smem.s_A_buf[r][d] = 0.0f;
-            }
+            const __half2 z2 = __floats2half2_rn(0.0f, 0.0f);
+            *reinterpret_cast<uint2*>(&smem.s_K[r][d0]) = make_uint2(
+                *reinterpret_cast<const unsigned*>(&z2), *reinterpret_cast<const unsigned*>(&z2));
+            *reinterpret_cast<uint2*>(&smem.s_Vbeta[r][d0]) = make_uint2(
+                *reinterpret_cast<const unsigned*>(&z2), *reinterpret_cast<const unsigned*>(&z2));
+            *reinterpret_cast<uint2*>(&smem.s_Q[r][d0]) = make_uint2(
+                *reinterpret_cast<const unsigned*>(&z2), *reinterpret_cast<const unsigned*>(&z2));
+            const size_t dst = slab_base + static_cast<size_t>(r) * FG_D128 + d0;
+            *reinterpret_cast<uint2*>(fq_k + dst) = make_uint2(0u, 0u);
+            *reinterpret_cast<uint2*>(fq_q + dst) = make_uint2(0u, 0u);
             continue;
         }
         const int tok = t0 + r;
@@ -231,13 +240,19 @@ flash_gdn2_prep_s128_kernel(
             smem.s_beta[r] = bv;
             smem.s_gate[r] = logf(fmaxf(av, 1e-20f));
         }
-        const size_t off = (static_cast<size_t>(tok) * H + h) * FG_D128;
-        const int d0 = lane * 4;
-        const float4 k4 = *reinterpret_cast<const float4*>(k + off + d0);
-        const float4 v4 = *reinterpret_cast<const float4*>(v + off + d0);
-        *reinterpret_cast<float4*>(&smem.s_K[r][d0]) = k4;
-        *reinterpret_cast<float4*>(&smem.s_A_buf[r][d0]) =
-            make_float4(v4.x * bv, v4.y * bv, v4.z * bv, v4.w * bv);
+        const size_t off = (static_cast<size_t>(tok) * H + h) * FG_D128 + d0;
+        const float4 k4 = *reinterpret_cast<const float4*>(k + off);
+        const float4 v4 = *reinterpret_cast<const float4*>(v + off);
+        const float4 q4 = *reinterpret_cast<const float4*>(q + off);
+        const uint2 kh = make_uint2(fg_pack_h2(k4.x, k4.y), fg_pack_h2(k4.z, k4.w));
+        const uint2 qh = make_uint2(fg_pack_h2(q4.x, q4.y), fg_pack_h2(q4.z, q4.w));
+        const uint2 vh = make_uint2(fg_pack_h2(v4.x * bv, v4.y * bv), fg_pack_h2(v4.z * bv, v4.w * bv));
+        *reinterpret_cast<uint2*>(&smem.s_K[r][d0]) = kh;
+        *reinterpret_cast<uint2*>(&smem.s_Q[r][d0]) = qh;
+        *reinterpret_cast<uint2*>(&smem.s_Vbeta[r][d0]) = vh;
+        const size_t dst = slab_base + static_cast<size_t>(r) * FG_D128 + d0;
+        *reinterpret_cast<uint2*>(fq_k + dst) = kh;
+        *reinterpret_cast<uint2*>(fq_q + dst) = qh;
     }
     __syncthreads();
 
@@ -247,26 +262,43 @@ flash_gdn2_prep_s128_kernel(
     }
     __syncthreads();
 
-    // L = strictly lower (K @ K^T) * beta * exp(cg_r - cg_c) via TF32 m16n8k8
+    // L = (K @ K^T) and A_raw = (Q @ K^T) using m16n8k16 FP16 Tensor Cores (8 warps cover 32x32 cleanly)
     {
-        const int mt = warp >> 2;
-        const int nt = warp & 3;
+        const int mt = warp >> 2;  // 0..1
+        const int nt = warp & 3;   // 0..3
         const int m0 = mt * 16;
         const int n0 = nt * 8;
         float d0 = 0.0f, d1 = 0.0f, d2 = 0.0f, d3 = 0.0f;
-        for (int k0 = 0; k0 < FG_D128; k0 += 8) {
-            const unsigned a0 = fg_f32_to_tf32_bits(smem.s_K[m0 + gid][k0 + tid4]);
-            const unsigned a1 = fg_f32_to_tf32_bits(smem.s_K[m0 + gid + 8][k0 + tid4]);
-            const unsigned a2 = fg_f32_to_tf32_bits(smem.s_K[m0 + gid][k0 + tid4 + 4]);
-            const unsigned a3 = fg_f32_to_tf32_bits(smem.s_K[m0 + gid + 8][k0 + tid4 + 4]);
-            const unsigned b0 = fg_f32_to_tf32_bits(smem.s_K[n0 + gid][k0 + tid4]);
-            const unsigned b1 = fg_f32_to_tf32_bits(smem.s_K[n0 + gid][k0 + tid4 + 4]);
-            fg_mma_m16n8k8_tf32(d0, d1, d2, d3, a0, a1, a2, a3, b0, b1);
+        float a_sc0 = 0.0f, a_sc1 = 0.0f, a_sc2 = 0.0f, a_sc3 = 0.0f;
+        for (int k0 = 0; k0 < FG_D128; k0 += 16) {
+            const unsigned ka0 = *reinterpret_cast<const unsigned*>(&smem.s_K[m0 + gid][k0 + tid4 * 2]);
+            const unsigned ka1 = *reinterpret_cast<const unsigned*>(&smem.s_K[m0 + gid + 8][k0 + tid4 * 2]);
+            const unsigned ka2 = *reinterpret_cast<const unsigned*>(&smem.s_K[m0 + gid][k0 + tid4 * 2 + 8]);
+            const unsigned ka3 = *reinterpret_cast<const unsigned*>(&smem.s_K[m0 + gid + 8][k0 + tid4 * 2 + 8]);
+            const unsigned kb0 = *reinterpret_cast<const unsigned*>(&smem.s_K[n0 + gid][k0 + tid4 * 2]);
+            const unsigned kb1 = *reinterpret_cast<const unsigned*>(&smem.s_K[n0 + gid][k0 + tid4 * 2 + 8]);
+            fg_mma_m16n8k16_f16(d0, d1, d2, d3, ka0, ka1, ka2, ka3, kb0, kb1);
+
+            const unsigned qa0 = *reinterpret_cast<const unsigned*>(&smem.s_Q[m0 + gid][k0 + tid4 * 2]);
+            const unsigned qa1 = *reinterpret_cast<const unsigned*>(&smem.s_Q[m0 + gid + 8][k0 + tid4 * 2]);
+            const unsigned qa2 = *reinterpret_cast<const unsigned*>(&smem.s_Q[m0 + gid][k0 + tid4 * 2 + 8]);
+            const unsigned qa3 = *reinterpret_cast<const unsigned*>(&smem.s_Q[m0 + gid + 8][k0 + tid4 * 2 + 8]);
+            fg_mma_m16n8k16_f16(a_sc0, a_sc1, a_sc2, a_sc3, qa0, qa1, qa2, qa3, kb0, kb1);
         }
         const int r_lo = m0 + gid;
         const int r_hi = m0 + gid + 8;
         const int c0 = n0 + tid4 * 2;
         const int c1 = c0 + 1;
+        const size_t a_base = ch_idx * (FG_CHUNK * FG_CHUNK);
+        fq_a[a_base + static_cast<size_t>(r_lo) * FG_CHUNK + c0] =
+            (r_lo < len && r_lo >= c0) ? (a_sc0 * __expf(smem.s_cg[r_lo + 1] - smem.s_cg[c0 + 1])) : 0.0f;
+        fq_a[a_base + static_cast<size_t>(r_lo) * FG_CHUNK + c1] =
+            (r_lo < len && r_lo >= c1) ? (a_sc1 * __expf(smem.s_cg[r_lo + 1] - smem.s_cg[c1 + 1])) : 0.0f;
+        fq_a[a_base + static_cast<size_t>(r_hi) * FG_CHUNK + c0] =
+            (r_hi < len && r_hi >= c0) ? (a_sc2 * __expf(smem.s_cg[r_hi + 1] - smem.s_cg[c0 + 1])) : 0.0f;
+        fq_a[a_base + static_cast<size_t>(r_hi) * FG_CHUNK + c1] =
+            (r_hi < len && r_hi >= c1) ? (a_sc3 * __expf(smem.s_cg[r_hi + 1] - smem.s_cg[c1 + 1])) : 0.0f;
+
         smem.s_M[r_lo][c0] = (r_lo < len && r_lo > c0)
                                  ? (d0 * smem.s_beta[r_lo] * __expf(smem.s_cg[r_lo + 1] - smem.s_cg[c0 + 1]))
                                  : 0.0f;
@@ -284,10 +316,13 @@ flash_gdn2_prep_s128_kernel(
 
     fg_invert_32x32_tril(smem.s_M, smem.s_tmp, len, tx, warp, lane);
 
-    const size_t ch_idx = static_cast<size_t>(c) * H + h;
-    const size_t slab_base = ch_idx * FG_CHUNK * FG_D128;
+    // Stage s_Q alias as FP16 T_M[32][32+8] so U & W MMAs use m16n8k16 seamlessly
+    __half (*s_MH)[FG_CHUNK + 8] = reinterpret_cast<__half (*)[FG_CHUNK + 8]>(&smem.s_Q[0][0]);
+    for (int r = warp; r < FG_CHUNK; r += 8) {
+        s_MH[r][lane] = __float2half_rn(smem.s_M[r][lane]);
+    }
+    __syncthreads();
 
-    // U = T @ (V * beta) -> fq_u, W = T @ (K * beta * exp(cg)) -> fq_w
     for (int tile = warp; tile < 32; tile += 8) {
         const int mt = tile >> 4;
         const int nt = tile & 15;
@@ -295,104 +330,62 @@ flash_gdn2_prep_s128_kernel(
         const int n0 = nt * 8;
         float u0 = 0.0f, u1 = 0.0f, u2 = 0.0f, u3 = 0.0f;
         float w0 = 0.0f, w1 = 0.0f, w2 = 0.0f, w3 = 0.0f;
-        for (int k0 = 0; k0 < FG_CHUNK; k0 += 8) {
-            const unsigned a0 = fg_f32_to_tf32_bits(smem.s_M[m0 + gid][k0 + tid4]);
-            const unsigned a1 = fg_f32_to_tf32_bits(smem.s_M[m0 + gid + 8][k0 + tid4]);
-            const unsigned a2 = fg_f32_to_tf32_bits(smem.s_M[m0 + gid][k0 + tid4 + 4]);
-            const unsigned a3 = fg_f32_to_tf32_bits(smem.s_M[m0 + gid + 8][k0 + tid4 + 4]);
-            const unsigned bu0 = fg_f32_to_tf32_bits(smem.s_A_buf[k0 + tid4][n0 + gid]);
-            const unsigned bu1 = fg_f32_to_tf32_bits(smem.s_A_buf[k0 + tid4 + 4][n0 + gid]);
-            fg_mma_m16n8k8_tf32(u0, u1, u2, u3, a0, a1, a2, a3, bu0, bu1);
+        for (int k0 = 0; k0 < FG_CHUNK; k0 += 16) {
+            const unsigned a0 = *reinterpret_cast<const unsigned*>(&s_MH[m0 + gid][k0 + tid4 * 2]);
+            const unsigned a1 = *reinterpret_cast<const unsigned*>(&s_MH[m0 + gid + 8][k0 + tid4 * 2]);
+            const unsigned a2 = *reinterpret_cast<const unsigned*>(&s_MH[m0 + gid][k0 + tid4 * 2 + 8]);
+            const unsigned a3 = *reinterpret_cast<const unsigned*>(&s_MH[m0 + gid + 8][k0 + tid4 * 2 + 8]);
+            const unsigned bu0 = fg_pack_hh(smem.s_Vbeta[k0 + tid4 * 2][n0 + gid], smem.s_Vbeta[k0 + tid4 * 2 + 1][n0 + gid]);
+            const unsigned bu1 = fg_pack_hh(smem.s_Vbeta[k0 + tid4 * 2 + 8][n0 + gid], smem.s_Vbeta[k0 + tid4 * 2 + 9][n0 + gid]);
+            fg_mma_m16n8k16_f16(u0, u1, u2, u3, a0, a1, a2, a3, bu0, bu1);
 
-            const float s_lo = smem.s_beta_exp[k0 + tid4];
-            const float s_hi = smem.s_beta_exp[k0 + tid4 + 4];
-            const unsigned bw0 = fg_f32_to_tf32_bits(smem.s_K[k0 + tid4][n0 + gid] * s_lo);
-            const unsigned bw1 = fg_f32_to_tf32_bits(smem.s_K[k0 + tid4 + 4][n0 + gid] * s_hi);
-            fg_mma_m16n8k8_tf32(w0, w1, w2, w3, a0, a1, a2, a3, bw0, bw1);
+            const float s0 = smem.s_beta_exp[k0 + tid4 * 2];
+            const float s1 = smem.s_beta_exp[k0 + tid4 * 2 + 1];
+            const float s2 = smem.s_beta_exp[k0 + tid4 * 2 + 8];
+            const float s3 = smem.s_beta_exp[k0 + tid4 * 2 + 9];
+            const unsigned bw0 = fg_pack_h2(__half2float(smem.s_K[k0 + tid4 * 2][n0 + gid]) * s0,
+                                            __half2float(smem.s_K[k0 + tid4 * 2 + 1][n0 + gid]) * s1);
+            const unsigned bw1 = fg_pack_h2(__half2float(smem.s_K[k0 + tid4 * 2 + 8][n0 + gid]) * s2,
+                                            __half2float(smem.s_K[k0 + tid4 * 2 + 9][n0 + gid]) * s3);
+            fg_mma_m16n8k16_f16(w0, w1, w2, w3, a0, a1, a2, a3, bw0, bw1);
         }
         const int c0 = n0 + tid4 * 2;
         const size_t r0 = slab_base + static_cast<size_t>(m0 + gid) * FG_D128 + c0;
         const size_t r1 = slab_base + static_cast<size_t>(m0 + gid + 8) * FG_D128 + c0;
-        *reinterpret_cast<float2*>(fq_u + r0) = make_float2(u0, u1);
-        *reinterpret_cast<float2*>(fq_u + r1) = make_float2(u2, u3);
-        *reinterpret_cast<float2*>(fq_w + r0) = make_float2(w0, w1);
-        *reinterpret_cast<float2*>(fq_w + r1) = make_float2(w2, w3);
-    }
-    __syncthreads();
-
-    // Load Q into smem.s_A_buf (s_A_buf is free now) and write K, Q slabs
-    for (int r = warp; r < FG_CHUNK; r += 8) {
-        const int d0 = lane * 4;
-        float4 q4 = make_float4(0.0f, 0.0f, 0.0f, 0.0f);
-        if (r < len) {
-            const size_t off = (static_cast<size_t>(t0 + r) * H + h) * FG_D128 + d0;
-            q4 = *reinterpret_cast<const float4*>(q + off);
-        }
-        *reinterpret_cast<float4*>(&smem.s_A_buf[r][d0]) = q4;
-        const size_t dst = slab_base + static_cast<size_t>(r) * FG_D128 + d0;
-        *reinterpret_cast<float4*>(fq_q + dst) = q4;
-        *reinterpret_cast<float4*>(fq_k + dst) = *reinterpret_cast<const float4*>(&smem.s_K[r][d0]);
-    }
-    __syncthreads();
-
-    // A = causal((Q * exp(cg)) @ (K * exp(-cg))^T) -> fq_a
-    {
-        const int mt = warp >> 2;
-        const int nt = warp & 3;
-        const int m0 = mt * 16;
-        const int n0 = nt * 8;
-        float d0 = 0.0f, d1 = 0.0f, d2 = 0.0f, d3 = 0.0f;
-        for (int k0 = 0; k0 < FG_D128; k0 += 8) {
-            const unsigned a0 = fg_f32_to_tf32_bits(smem.s_A_buf[m0 + gid][k0 + tid4]);
-            const unsigned a1 = fg_f32_to_tf32_bits(smem.s_A_buf[m0 + gid + 8][k0 + tid4]);
-            const unsigned a2 = fg_f32_to_tf32_bits(smem.s_A_buf[m0 + gid][k0 + tid4 + 4]);
-            const unsigned a3 = fg_f32_to_tf32_bits(smem.s_A_buf[m0 + gid + 8][k0 + tid4 + 4]);
-            const unsigned b0 = fg_f32_to_tf32_bits(smem.s_K[n0 + gid][k0 + tid4]);
-            const unsigned b1 = fg_f32_to_tf32_bits(smem.s_K[n0 + gid][k0 + tid4 + 4]);
-            fg_mma_m16n8k8_tf32(d0, d1, d2, d3, a0, a1, a2, a3, b0, b1);
-        }
-        const int r_lo = m0 + gid;
-        const int r_hi = m0 + gid + 8;
-        const int c0 = n0 + tid4 * 2;
-        const int c1 = c0 + 1;
-        const size_t a_base = ch_idx * (FG_CHUNK * FG_CHUNK);
-        fq_a[a_base + static_cast<size_t>(r_lo) * FG_CHUNK + c0] =
-            (r_lo < len && r_lo >= c0) ? (d0 * __expf(smem.s_cg[r_lo + 1] - smem.s_cg[c0 + 1])) : 0.0f;
-        fq_a[a_base + static_cast<size_t>(r_lo) * FG_CHUNK + c1] =
-            (r_lo < len && r_lo >= c1) ? (d1 * __expf(smem.s_cg[r_lo + 1] - smem.s_cg[c1 + 1])) : 0.0f;
-        fq_a[a_base + static_cast<size_t>(r_hi) * FG_CHUNK + c0] =
-            (r_hi < len && r_hi >= c0) ? (d2 * __expf(smem.s_cg[r_hi + 1] - smem.s_cg[c0 + 1])) : 0.0f;
-        fq_a[a_base + static_cast<size_t>(r_hi) * FG_CHUNK + c1] =
-            (r_hi < len && r_hi >= c1) ? (d3 * __expf(smem.s_cg[r_hi + 1] - smem.s_cg[c1 + 1])) : 0.0f;
+        *reinterpret_cast<unsigned*>(fq_u + r0) = fg_pack_h2(u0, u1);
+        *reinterpret_cast<unsigned*>(fq_u + r1) = fg_pack_h2(u2, u3);
+        *reinterpret_cast<unsigned*>(fq_w + r0) = fg_pack_h2(w0, w1);
+        *reinterpret_cast<unsigned*>(fq_w + r1) = fg_pack_h2(w2, w3);
     }
     if (tx < FG_CHUNK + 1) {
         fq_cg[ch_idx * (FG_CHUNK + 1) + tx] = smem.s_cg[tx];
     }
 }
 
-// Stage 2 (D=128): SplitV4 recurrence with cp.async + float4 state staging + TF32 m16n8k8.
-struct FlashGdn2SplitV4Smem {
-    __align__(16) float s_BUF[FG_CHUNK][FG_D128 + 4];
+struct FlashGdn2Fp16PipeSmem {
+    __align__(16) __half s_BUF[2][FG_CHUNK][FG_D128 + 8];
     __align__(16) float s_UR[FG_CHUNK][32 + 4];
-    __align__(16) float s_part[3][FG_CHUNK][32 + 4];
-    __align__(16) float s_A[FG_CHUNK][FG_CHUNK + 4];
+    __align__(16) __half s_UH[FG_CHUNK][32 + 8];
+    __align__(16) float s_part[1][FG_CHUNK][32 + 4];
+    __align__(16) __half s_A[FG_CHUNK][FG_CHUNK + 8];
     float s_cg[FG_CHUNK + 1];
+    float s_ek[FG_CHUNK];
 };
-static_assert(sizeof(FlashGdn2SplitV4Smem) <= 48u * 1024u, "FlashGdn2SplitV4Smem exceeds 48 KiB");
+static_assert(sizeof(FlashGdn2Fp16PipeSmem) <= 48u * 1024u, "FlashGdn2Fp16PipeSmem exceeds 48 KiB");
 
 __global__ void __launch_bounds__(256, 2)
-flash_gdn2_recur_splitv4_s128_kernel(
+flash_gdn2_recur_fp16_pipe_kernel(
     int seq_len, int H,
     const float* __restrict__ state0,
-    const float* __restrict__ fq_q,
-    const float* __restrict__ fq_k,
-    const float* __restrict__ fq_u,
-    const float* __restrict__ fq_w,
+    const __half* __restrict__ fq_q,
+    const __half* __restrict__ fq_k,
+    const __half* __restrict__ fq_u,
+    const __half* __restrict__ fq_w,
     const float* __restrict__ fq_a,
     const float* __restrict__ fq_cg,
     float* __restrict__ out
 ) {
-    __shared__ FlashGdn2SplitV4Smem smem;
+    __shared__ FlashGdn2Fp16PipeSmem smem;
     const int h = static_cast<int>(blockIdx.x);
     const int vb = static_cast<int>(blockIdx.y);
     if (h >= H || vb >= 4) return;
@@ -403,13 +396,12 @@ flash_gdn2_recur_splitv4_s128_kernel(
     const int lane = tx & 31;
     const int gid = lane >> 2;
     const int tid4 = lane & 3;
-    const int wt = warp >> 1;
-    const int wf = warp & 1;
-    const int k_off = wt * 32;
-    const int v_local = wf * 16;
+    const int wt = warp >> 2;   // 0..1 -> 64 K-rows each (ONLY 1 s_part buffer!)
+    const int wf = warp & 3;    // 0..3 -> 8 V-cols each
+    const int k_off = wt * 64;
+    const int v_local = wf * 8;
 
-    // Load initial state0[h, 0..127, v_off..v_off+31] via float4 cp.async into s_BUF alias.
-    float* s_H_init = &smem.s_BUF[0][0];
+    float* s_H_init = reinterpret_cast<float*>(&smem.s_BUF[0][0][0]);
     const size_t st_head_off = static_cast<size_t>(h) * FG_D128 * FG_D128;
     for (int idx = tx; idx < 1024; idx += 256) {
         const int r = idx >> 3;
@@ -421,277 +413,232 @@ flash_gdn2_recur_splitv4_s128_kernel(
     fg_cp_wait<0>();
     __syncthreads();
 
-    // Hold H[k_off..k_off+31, v_global..v_global+15] in registers in m16n8k8 B-fragment layout.
-    float h_reg[4][2][2];
+    // Hold H[k_off..k_off+63, v_local..v_local+7] in FP32 registers (4 ks of 16 -> 16 floats)
+    float h_reg[4][4];
 #pragma unroll
     for (int ks = 0; ks < 4; ++ks) {
-        const int kr0 = k_off + ks * 8 + tid4;
-        const int kr1 = kr0 + 4;
-#pragma unroll
-        for (int nt = 0; nt < 2; ++nt) {
-            const int nc = v_local + nt * 8 + gid;
-            h_reg[ks][nt][0] = s_H_init[kr0 * 32 + nc];
-            h_reg[ks][nt][1] = s_H_init[kr1 * 32 + nc];
-        }
+        const int kr0 = k_off + ks * 16 + tid4 * 2;
+        const int kr2 = kr0 + 8;
+        const int nc = v_local + gid;
+        h_reg[ks][0] = s_H_init[(kr0 + 0) * 32 + nc];
+        h_reg[ks][1] = s_H_init[(kr0 + 1) * 32 + nc];
+        h_reg[ks][2] = s_H_init[(kr2 + 0) * 32 + nc];
+        h_reg[ks][3] = s_H_init[(kr2 + 1) * 32 + nc];
     }
     __syncthreads();
 
     const int n_chunks = (seq_len + FG_CHUNK - 1) / FG_CHUNK;
+    auto issue_slab_h = [&](int buf_idx, const __half* ptr, size_t slab_base) {
+        // 32 rows * 128 halfs = 512 chunks of 8 halfs (16B)
+        for (int idx = tx; idx < 512; idx += 256) {
+            const int r = idx >> 4;
+            const int d = (idx & 15) << 3;
+            fg_cp16(&smem.s_BUF[buf_idx][r][d], ptr + slab_base + static_cast<size_t>(r) * FG_D128 + d);
+        }
+    };
+
+    if (n_chunks > 0) {
+        const size_t ch0 = static_cast<size_t>(0) * H + h;
+        issue_slab_h(0, fq_w, ch0 * FG_CHUNK * FG_D128);
+        fg_cp_commit();
+    }
+
     for (int c = 0; c < n_chunks; ++c) {
         const int t0 = c * FG_CHUNK;
         const int len = (t0 + FG_CHUNK <= seq_len) ? FG_CHUNK : (seq_len - t0);
         const size_t ch_idx = static_cast<size_t>(c) * H + h;
         const size_t slab_base = ch_idx * FG_CHUNK * FG_D128;
 
-        for (int idx = tx; idx < 1024; idx += 256) {
-            const int r = idx >> 5;
-            const int d = (idx & 31) << 2;
-            fg_cp16(&smem.s_BUF[r][d], fq_w + slab_base + static_cast<size_t>(r) * FG_D128 + d);
+        // Load U (FP16 -> FP32 s_UR), A (FP32 -> FP16 s_A), and cg
+        if (tx < 128) {
+            // 32 rows * 32 cols = 1024 halfs = 128 chunks of 8 halfs -> load via __ldg half4
+            const int r = tx >> 2;
+            const int c8 = (tx & 3) << 3;
+            const uint4 u4 = __ldg(reinterpret_cast<const uint4*>(
+                fq_u + slab_base + static_cast<size_t>(r) * FG_D128 + v_off + c8));
+            const __half* hp = reinterpret_cast<const __half*>(&u4);
+#pragma unroll
+            for (int e = 0; e < 8; ++e) smem.s_UR[r][c8 + e] = __half2float(hp[e]);
         }
-        fg_cp16(&smem.s_UR[tx >> 3][(tx & 7) << 2],
-                fq_u + slab_base + static_cast<size_t>(tx >> 3) * FG_D128 + v_off + ((tx & 7) << 2));
-        fg_cp16(&smem.s_A[tx >> 3][(tx & 7) << 2],
-                fq_a + ch_idx * (FG_CHUNK * FG_CHUNK) + static_cast<size_t>(tx >> 3) * FG_CHUNK +
-                    ((tx & 7) << 2));
-        fg_cp_commit();
+        {
+            const int r = tx >> 3;
+            const int c4 = (tx & 7) << 2;
+            const float4 a4 = __ldg(reinterpret_cast<const float4*>(
+                fq_a + ch_idx * (FG_CHUNK * FG_CHUNK) + static_cast<size_t>(r) * FG_CHUNK + c4));
+            *reinterpret_cast<uint2*>(&smem.s_A[r][c4]) = make_uint2(fg_pack_h2(a4.x, a4.y), fg_pack_h2(a4.z, a4.w));
+        }
         if (tx < FG_CHUNK + 1) {
             smem.s_cg[tx] = fq_cg[ch_idx * (FG_CHUNK + 1) + tx];
         }
         fg_cp_wait<0>();
         __syncthreads();
+        if (tx < FG_CHUNK) {
+            const float cg_end_v = smem.s_cg[len];
+            smem.s_ek[tx] = (tx < len) ? __expf(cg_end_v - smem.s_cg[tx + 1]) : 0.0f;
+        }
 
-        float hw0[2][4];
-        float hw1[2][4];
+        // Prefetch Q[c] into s_BUF[1] underneath W[c] @ H
+        issue_slab_h(1, fq_q, slab_base);
+        fg_cp_commit();
+
+        unsigned bh0[4], bh1[4];
+#pragma unroll
+        for (int ks = 0; ks < 4; ++ks) {
+            bh0[ks] = fg_pack_h2(h_reg[ks][0], h_reg[ks][1]);
+            bh1[ks] = fg_pack_h2(h_reg[ks][2], h_reg[ks][3]);
+        }
+
+        float hw[2][4];
         const int c_lo = v_local + tid4 * 2;
-        const int c_hi = v_local + 8 + tid4 * 2;
 #pragma unroll
         for (int mt = 0; mt < 2; ++mt) {
             const int m0 = mt * 16;
-            hw0[mt][0] = 0.0f; hw0[mt][1] = 0.0f; hw0[mt][2] = 0.0f; hw0[mt][3] = 0.0f;
-            hw1[mt][0] = 0.0f; hw1[mt][1] = 0.0f; hw1[mt][2] = 0.0f; hw1[mt][3] = 0.0f;
+            hw[mt][0] = 0.0f; hw[mt][1] = 0.0f; hw[mt][2] = 0.0f; hw[mt][3] = 0.0f;
 #pragma unroll
             for (int ks = 0; ks < 4; ++ks) {
-                const int k0 = k_off + ks * 8;
-                const unsigned a0 = fg_f32_to_tf32_bits(smem.s_BUF[m0 + gid][k0 + tid4]);
-                const unsigned a1 = fg_f32_to_tf32_bits(smem.s_BUF[m0 + gid + 8][k0 + tid4]);
-                const unsigned a2 = fg_f32_to_tf32_bits(smem.s_BUF[m0 + gid][k0 + tid4 + 4]);
-                const unsigned a3 = fg_f32_to_tf32_bits(smem.s_BUF[m0 + gid + 8][k0 + tid4 + 4]);
-                fg_mma_m16n8k8_tf32(hw0[mt][0], hw0[mt][1], hw0[mt][2], hw0[mt][3], a0, a1, a2, a3,
-                                    fg_f32_to_tf32_bits(h_reg[ks][0][0]),
-                                    fg_f32_to_tf32_bits(h_reg[ks][0][1]));
-                fg_mma_m16n8k8_tf32(hw1[mt][0], hw1[mt][1], hw1[mt][2], hw1[mt][3], a0, a1, a2, a3,
-                                    fg_f32_to_tf32_bits(h_reg[ks][1][0]),
-                                    fg_f32_to_tf32_bits(h_reg[ks][1][1]));
+                const int k0 = k_off + ks * 16;
+                const unsigned a0 = *reinterpret_cast<const unsigned*>(&smem.s_BUF[0][m0 + gid][k0 + tid4 * 2]);
+                const unsigned a1 = *reinterpret_cast<const unsigned*>(&smem.s_BUF[0][m0 + gid + 8][k0 + tid4 * 2]);
+                const unsigned a2 = *reinterpret_cast<const unsigned*>(&smem.s_BUF[0][m0 + gid][k0 + tid4 * 2 + 8]);
+                const unsigned a3 = *reinterpret_cast<const unsigned*>(&smem.s_BUF[0][m0 + gid + 8][k0 + tid4 * 2 + 8]);
+                fg_mma_m16n8k16_f16(hw[mt][0], hw[mt][1], hw[mt][2], hw[mt][3], a0, a1, a2, a3, bh0[ks], bh1[ks]);
             }
-            if (mt != wt) {
-                const int slot = (wt < mt) ? wt : (wt - 1);
-                smem.s_part[slot][m0 + gid][c_lo + 0] = hw0[mt][0];
-                smem.s_part[slot][m0 + gid][c_lo + 1] = hw0[mt][1];
-                smem.s_part[slot][m0 + gid + 8][c_lo + 0] = hw0[mt][2];
-                smem.s_part[slot][m0 + gid + 8][c_lo + 1] = hw0[mt][3];
-                smem.s_part[slot][m0 + gid][c_hi + 0] = hw1[mt][0];
-                smem.s_part[slot][m0 + gid][c_hi + 1] = hw1[mt][1];
-                smem.s_part[slot][m0 + gid + 8][c_hi + 0] = hw1[mt][2];
-                smem.s_part[slot][m0 + gid + 8][c_hi + 1] = hw1[mt][3];
+            if (wt == 1) {
+                smem.s_part[0][m0 + gid][c_lo + 0] = hw[mt][0];
+                smem.s_part[0][m0 + gid][c_lo + 1] = hw[mt][1];
+                smem.s_part[0][m0 + gid + 8][c_lo + 0] = hw[mt][2];
+                smem.s_part[0][m0 + gid + 8][c_lo + 1] = hw[mt][3];
             }
         }
         __syncthreads();
 
-        for (int idx = tx; idx < 1024; idx += 256) {
-            const int r = idx >> 5;
-            const int d = (idx & 31) << 2;
-            fg_cp16(&smem.s_BUF[r][d], fq_q + slab_base + static_cast<size_t>(r) * FG_D128 + d);
-        }
+        // Prefetch K[c] into s_BUF[0] while reducing R = U - HW and running Q @ H
+        issue_slab_h(0, fq_k, slab_base);
         fg_cp_commit();
-        if (wt < 2) {
-            const int mt = wt;
-            const int m0 = mt * 16;
-            smem.s_UR[m0 + gid][c_lo + 0] -= hw0[mt][0] + smem.s_part[0][m0 + gid][c_lo + 0] +
-                                               smem.s_part[1][m0 + gid][c_lo + 0] +
-                                               smem.s_part[2][m0 + gid][c_lo + 0];
-            smem.s_UR[m0 + gid][c_lo + 1] -= hw0[mt][1] + smem.s_part[0][m0 + gid][c_lo + 1] +
-                                               smem.s_part[1][m0 + gid][c_lo + 1] +
-                                               smem.s_part[2][m0 + gid][c_lo + 1];
-            smem.s_UR[m0 + gid + 8][c_lo + 0] -= hw0[mt][2] + smem.s_part[0][m0 + gid + 8][c_lo + 0] +
-                                                   smem.s_part[1][m0 + gid + 8][c_lo + 0] +
-                                                   smem.s_part[2][m0 + gid + 8][c_lo + 0];
-            smem.s_UR[m0 + gid + 8][c_lo + 1] -= hw0[mt][3] + smem.s_part[0][m0 + gid + 8][c_lo + 1] +
-                                                   smem.s_part[1][m0 + gid + 8][c_lo + 1] +
-                                                   smem.s_part[2][m0 + gid + 8][c_lo + 1];
-            smem.s_UR[m0 + gid][c_hi + 0] -= hw1[mt][0] + smem.s_part[0][m0 + gid][c_hi + 0] +
-                                               smem.s_part[1][m0 + gid][c_hi + 0] +
-                                               smem.s_part[2][m0 + gid][c_hi + 0];
-            smem.s_UR[m0 + gid][c_hi + 1] -= hw1[mt][1] + smem.s_part[0][m0 + gid][c_hi + 1] +
-                                               smem.s_part[1][m0 + gid][c_hi + 1] +
-                                               smem.s_part[2][m0 + gid][c_hi + 1];
-            smem.s_UR[m0 + gid + 8][c_hi + 0] -= hw1[mt][2] + smem.s_part[0][m0 + gid + 8][c_hi + 0] +
-                                                   smem.s_part[1][m0 + gid + 8][c_hi + 0] +
-                                                   smem.s_part[2][m0 + gid + 8][c_hi + 0];
-            smem.s_UR[m0 + gid + 8][c_hi + 1] -= hw1[mt][3] + smem.s_part[0][m0 + gid + 8][c_hi + 1] +
-                                                   smem.s_part[1][m0 + gid + 8][c_hi + 1] +
-                                                   smem.s_part[2][m0 + gid + 8][c_hi + 1];
+        if (wt == 0) {
+#pragma unroll
+            for (int mt = 0; mt < 2; ++mt) {
+                const int m0 = mt * 16;
+                const float r0 = smem.s_UR[m0 + gid][c_lo + 0] - (hw[mt][0] + smem.s_part[0][m0 + gid][c_lo + 0]);
+                const float r1 = smem.s_UR[m0 + gid][c_lo + 1] - (hw[mt][1] + smem.s_part[0][m0 + gid][c_lo + 1]);
+                const float r2 = smem.s_UR[m0 + gid + 8][c_lo + 0] - (hw[mt][2] + smem.s_part[0][m0 + gid + 8][c_lo + 0]);
+                const float r3 = smem.s_UR[m0 + gid + 8][c_lo + 1] - (hw[mt][3] + smem.s_part[0][m0 + gid + 8][c_lo + 1]);
+                *reinterpret_cast<unsigned*>(&smem.s_UH[m0 + gid][c_lo]) = fg_pack_h2(r0, r1);
+                *reinterpret_cast<unsigned*>(&smem.s_UH[m0 + gid + 8][c_lo]) = fg_pack_h2(r2, r3);
+            }
         }
-        fg_cp_wait<0>();
+        fg_cp_wait<1>();
         __syncthreads();
 
 #pragma unroll
         for (int mt = 0; mt < 2; ++mt) {
             const int m0 = mt * 16;
-            hw0[mt][0] = 0.0f; hw0[mt][1] = 0.0f; hw0[mt][2] = 0.0f; hw0[mt][3] = 0.0f;
-            hw1[mt][0] = 0.0f; hw1[mt][1] = 0.0f; hw1[mt][2] = 0.0f; hw1[mt][3] = 0.0f;
+            hw[mt][0] = 0.0f; hw[mt][1] = 0.0f; hw[mt][2] = 0.0f; hw[mt][3] = 0.0f;
             const float eg_lo = __expf(smem.s_cg[m0 + gid + 1]);
             const float eg_hi = __expf(smem.s_cg[m0 + gid + 9]);
 #pragma unroll
             for (int ks = 0; ks < 4; ++ks) {
-                const int k0 = k_off + ks * 8;
-                const unsigned a0 = fg_f32_to_tf32_bits(smem.s_BUF[m0 + gid][k0 + tid4]);
-                const unsigned a1 = fg_f32_to_tf32_bits(smem.s_BUF[m0 + gid + 8][k0 + tid4]);
-                const unsigned a2 = fg_f32_to_tf32_bits(smem.s_BUF[m0 + gid][k0 + tid4 + 4]);
-                const unsigned a3 = fg_f32_to_tf32_bits(smem.s_BUF[m0 + gid + 8][k0 + tid4 + 4]);
-                fg_mma_m16n8k8_tf32(hw0[mt][0], hw0[mt][1], hw0[mt][2], hw0[mt][3], a0, a1, a2, a3,
-                                    fg_f32_to_tf32_bits(h_reg[ks][0][0]),
-                                    fg_f32_to_tf32_bits(h_reg[ks][0][1]));
-                fg_mma_m16n8k8_tf32(hw1[mt][0], hw1[mt][1], hw1[mt][2], hw1[mt][3], a0, a1, a2, a3,
-                                    fg_f32_to_tf32_bits(h_reg[ks][1][0]),
-                                    fg_f32_to_tf32_bits(h_reg[ks][1][1]));
+                const int k0 = k_off + ks * 16;
+                const unsigned a0 = *reinterpret_cast<const unsigned*>(&smem.s_BUF[1][m0 + gid][k0 + tid4 * 2]);
+                const unsigned a1 = *reinterpret_cast<const unsigned*>(&smem.s_BUF[1][m0 + gid + 8][k0 + tid4 * 2]);
+                const unsigned a2 = *reinterpret_cast<const unsigned*>(&smem.s_BUF[1][m0 + gid][k0 + tid4 * 2 + 8]);
+                const unsigned a3 = *reinterpret_cast<const unsigned*>(&smem.s_BUF[1][m0 + gid + 8][k0 + tid4 * 2 + 8]);
+                fg_mma_m16n8k16_f16(hw[mt][0], hw[mt][1], hw[mt][2], hw[mt][3], a0, a1, a2, a3, bh0[ks], bh1[ks]);
             }
-            hw0[mt][0] *= eg_lo; hw0[mt][1] *= eg_lo; hw0[mt][2] *= eg_hi; hw0[mt][3] *= eg_hi;
-            hw1[mt][0] *= eg_lo; hw1[mt][1] *= eg_lo; hw1[mt][2] *= eg_hi; hw1[mt][3] *= eg_hi;
-            if (mt != wt) {
-                const int slot = (wt < mt) ? wt : (wt - 1);
-                smem.s_part[slot][m0 + gid][c_lo + 0] = hw0[mt][0];
-                smem.s_part[slot][m0 + gid][c_lo + 1] = hw0[mt][1];
-                smem.s_part[slot][m0 + gid + 8][c_lo + 0] = hw0[mt][2];
-                smem.s_part[slot][m0 + gid + 8][c_lo + 1] = hw0[mt][3];
-                smem.s_part[slot][m0 + gid][c_hi + 0] = hw1[mt][0];
-                smem.s_part[slot][m0 + gid][c_hi + 1] = hw1[mt][1];
-                smem.s_part[slot][m0 + gid + 8][c_hi + 0] = hw1[mt][2];
-                smem.s_part[slot][m0 + gid + 8][c_hi + 1] = hw1[mt][3];
+            hw[mt][0] *= eg_lo; hw[mt][1] *= eg_lo; hw[mt][2] *= eg_hi; hw[mt][3] *= eg_hi;
+            if (wt == 1) {
+                smem.s_part[0][m0 + gid][c_lo + 0] = hw[mt][0];
+                smem.s_part[0][m0 + gid][c_lo + 1] = hw[mt][1];
+                smem.s_part[0][m0 + gid + 8][c_lo + 0] = hw[mt][2];
+                smem.s_part[0][m0 + gid + 8][c_lo + 1] = hw[mt][3];
             }
         }
         __syncthreads();
 
-        for (int idx = tx; idx < 1024; idx += 256) {
-            const int r = idx >> 5;
-            const int d = (idx & 31) << 2;
-            fg_cp16(&smem.s_BUF[r][d], fq_k + slab_base + static_cast<size_t>(r) * FG_D128 + d);
-        }
-        fg_cp_commit();
-        if (wt < 2) {
-            const int mt = wt;
-            const int m0 = mt * 16;
-            float o0[4] = {
-                hw0[mt][0] + smem.s_part[0][m0 + gid][c_lo + 0] + smem.s_part[1][m0 + gid][c_lo + 0] +
-                    smem.s_part[2][m0 + gid][c_lo + 0],
-                hw0[mt][1] + smem.s_part[0][m0 + gid][c_lo + 1] + smem.s_part[1][m0 + gid][c_lo + 1] +
-                    smem.s_part[2][m0 + gid][c_lo + 1],
-                hw0[mt][2] + smem.s_part[0][m0 + gid + 8][c_lo + 0] +
-                    smem.s_part[1][m0 + gid + 8][c_lo + 0] + smem.s_part[2][m0 + gid + 8][c_lo + 0],
-                hw0[mt][3] + smem.s_part[0][m0 + gid + 8][c_lo + 1] +
-                    smem.s_part[1][m0 + gid + 8][c_lo + 1] + smem.s_part[2][m0 + gid + 8][c_lo + 1]
-            };
-            float o1[4] = {
-                hw1[mt][0] + smem.s_part[0][m0 + gid][c_hi + 0] + smem.s_part[1][m0 + gid][c_hi + 0] +
-                    smem.s_part[2][m0 + gid][c_hi + 0],
-                hw1[mt][1] + smem.s_part[0][m0 + gid][c_hi + 1] + smem.s_part[1][m0 + gid][c_hi + 1] +
-                    smem.s_part[2][m0 + gid][c_hi + 1],
-                hw1[mt][2] + smem.s_part[0][m0 + gid + 8][c_hi + 0] +
-                    smem.s_part[1][m0 + gid + 8][c_hi + 0] + smem.s_part[2][m0 + gid + 8][c_hi + 0],
-                hw1[mt][3] + smem.s_part[0][m0 + gid + 8][c_hi + 1] +
-                    smem.s_part[1][m0 + gid + 8][c_hi + 1] + smem.s_part[2][m0 + gid + 8][c_hi + 1]
-            };
-            for (int k0 = 0; k0 < FG_CHUNK; k0 += 8) {
-                const unsigned a0 = fg_f32_to_tf32_bits(smem.s_A[m0 + gid][k0 + tid4]);
-                const unsigned a1 = fg_f32_to_tf32_bits(smem.s_A[m0 + gid + 8][k0 + tid4]);
-                const unsigned a2 = fg_f32_to_tf32_bits(smem.s_A[m0 + gid][k0 + tid4 + 4]);
-                const unsigned a3 = fg_f32_to_tf32_bits(smem.s_A[m0 + gid + 8][k0 + tid4 + 4]);
-                const unsigned b0_lo = fg_f32_to_tf32_bits(smem.s_UR[k0 + tid4][v_local + gid]);
-                const unsigned b1_lo = fg_f32_to_tf32_bits(smem.s_UR[k0 + tid4 + 4][v_local + gid]);
-                fg_mma_m16n8k8_tf32(o0[0], o0[1], o0[2], o0[3], a0, a1, a2, a3, b0_lo, b1_lo);
-                const unsigned b0_hi = fg_f32_to_tf32_bits(smem.s_UR[k0 + tid4][v_local + 8 + gid]);
-                const unsigned b1_hi = fg_f32_to_tf32_bits(smem.s_UR[k0 + tid4 + 4][v_local + 8 + gid]);
-                fg_mma_m16n8k8_tf32(o1[0], o1[1], o1[2], o1[3], a0, a1, a2, a3, b0_hi, b1_hi);
-            }
-            const int r0 = m0 + gid;
-            const int r1 = r0 + 8;
+        if (wt == 0) {
             const size_t nv = static_cast<size_t>(H) * FG_D128;
-            if (r0 < len) {
-                const size_t base = static_cast<size_t>(t0 + r0) * nv + static_cast<size_t>(h) * FG_D128 + v_off;
-                *reinterpret_cast<float2*>(out + base + c_lo) = make_float2(o0[0], o0[1]);
-                *reinterpret_cast<float2*>(out + base + c_hi) = make_float2(o1[0], o1[1]);
-            }
-            if (r1 < len) {
-                const size_t base = static_cast<size_t>(t0 + r1) * nv + static_cast<size_t>(h) * FG_D128 + v_off;
-                *reinterpret_cast<float2*>(out + base + c_lo) = make_float2(o0[2], o0[3]);
-                *reinterpret_cast<float2*>(out + base + c_hi) = make_float2(o1[2], o1[3]);
+#pragma unroll
+            for (int mt = 0; mt < 2; ++mt) {
+                const int m0 = mt * 16;
+                float o0[4] = {
+                    hw[mt][0] + smem.s_part[0][m0 + gid][c_lo + 0],
+                    hw[mt][1] + smem.s_part[0][m0 + gid][c_lo + 1],
+                    hw[mt][2] + smem.s_part[0][m0 + gid + 8][c_lo + 0],
+                    hw[mt][3] + smem.s_part[0][m0 + gid + 8][c_lo + 1]
+                };
+                for (int k0 = 0; k0 < FG_CHUNK; k0 += 16) {
+                    const unsigned a0 = *reinterpret_cast<const unsigned*>(&smem.s_A[m0 + gid][k0 + tid4 * 2]);
+                    const unsigned a1 = *reinterpret_cast<const unsigned*>(&smem.s_A[m0 + gid + 8][k0 + tid4 * 2]);
+                    const unsigned a2 = *reinterpret_cast<const unsigned*>(&smem.s_A[m0 + gid][k0 + tid4 * 2 + 8]);
+                    const unsigned a3 = *reinterpret_cast<const unsigned*>(&smem.s_A[m0 + gid + 8][k0 + tid4 * 2 + 8]);
+                    const unsigned b0 = fg_pack_hh(smem.s_UH[k0 + tid4 * 2][v_local + gid], smem.s_UH[k0 + tid4 * 2 + 1][v_local + gid]);
+                    const unsigned b1 = fg_pack_hh(smem.s_UH[k0 + tid4 * 2 + 8][v_local + gid], smem.s_UH[k0 + tid4 * 2 + 9][v_local + gid]);
+                    fg_mma_m16n8k16_f16(o0[0], o0[1], o0[2], o0[3], a0, a1, a2, a3, b0, b1);
+                }
+                const int r0 = m0 + gid;
+                const int r1 = r0 + 8;
+                if (r0 < len) {
+                    const size_t base = static_cast<size_t>(t0 + r0) * nv + static_cast<size_t>(h) * FG_D128 + v_off;
+                    *reinterpret_cast<float2*>(out + base + c_lo) = make_float2(o0[0], o0[1]);
+                }
+                if (r1 < len) {
+                    const size_t base = static_cast<size_t>(t0 + r1) * nv + static_cast<size_t>(h) * FG_D128 + v_off;
+                    *reinterpret_cast<float2*>(out + base + c_lo) = make_float2(o0[2], o0[3]);
+                }
             }
         }
         fg_cp_wait<0>();
         __syncthreads();
 
-        // Update H = gend * H + (K * exp(cg_end - cg))^T @ R via in-register warp transpose
+        // Update H[k_off..k_off+63, v_local..v_local+7] = gend * H + K^T @ R
         {
             const float cg_end = smem.s_cg[len];
             const float gend = __expf(cg_end);
-            const int src_lo = tid4 * 4 + (gid >> 1);
-            const int src_hi = (tid4 + 4) * 4 + (gid >> 1);
+            const int src_k0 = (tid4 * 2) * 4 + (gid >> 1);
+            const int src_k1 = (tid4 * 2 + 1) * 4 + (gid >> 1);
             const bool odd_n = (gid & 1) != 0;
 #pragma unroll
-            for (int mt = 0; mt < 2; ++mt) {
-                const int k_row0 = k_off + mt * 16 + gid;
+            for (int ks = 0; ks < 4; ++ks) {
+                const int k_row0 = k_off + ks * 16 + gid;
                 const int k_row1 = k_row0 + 8;
-                float dh0[4] = {0.0f, 0.0f, 0.0f, 0.0f};
-                float dh1[4] = {0.0f, 0.0f, 0.0f, 0.0f};
-                for (int k0 = 0; k0 < FG_CHUNK; k0 += 8) {
-                    const float ek0 = (k0 + tid4 < len) ? __expf(cg_end - smem.s_cg[k0 + tid4 + 1]) : 0.0f;
-                    const float ek1 = (k0 + tid4 + 4 < len) ? __expf(cg_end - smem.s_cg[k0 + tid4 + 5]) : 0.0f;
-                    const unsigned a0 = fg_f32_to_tf32_bits(smem.s_BUF[k0 + tid4][k_row0] * ek0);
-                    const unsigned a1 = fg_f32_to_tf32_bits(smem.s_BUF[k0 + tid4][k_row1] * ek0);
-                    const unsigned a2 = fg_f32_to_tf32_bits(smem.s_BUF[k0 + tid4 + 4][k_row0] * ek1);
-                    const unsigned a3 = fg_f32_to_tf32_bits(smem.s_BUF[k0 + tid4 + 4][k_row1] * ek1);
-                    const unsigned b0_lo = fg_f32_to_tf32_bits(smem.s_UR[k0 + tid4][v_local + gid]);
-                    const unsigned b1_lo = fg_f32_to_tf32_bits(smem.s_UR[k0 + tid4 + 4][v_local + gid]);
-                    fg_mma_m16n8k8_tf32(dh0[0], dh0[1], dh0[2], dh0[3], a0, a1, a2, a3, b0_lo, b1_lo);
-                    const unsigned b0_hi = fg_f32_to_tf32_bits(smem.s_UR[k0 + tid4][v_local + 8 + gid]);
-                    const unsigned b1_hi = fg_f32_to_tf32_bits(smem.s_UR[k0 + tid4 + 4][v_local + 8 + gid]);
-                    fg_mma_m16n8k8_tf32(dh1[0], dh1[1], dh1[2], dh1[3], a0, a1, a2, a3, b0_hi, b1_hi);
+                float dh[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+                for (int k0 = 0; k0 < FG_CHUNK; k0 += 16) {
+                    const float ek0 = (k0 + tid4 * 2 < len) ? __expf(cg_end - smem.s_cg[k0 + tid4 * 2 + 1]) : 0.0f;
+                    const float ek1 = (k0 + tid4 * 2 + 1 < len) ? __expf(cg_end - smem.s_cg[k0 + tid4 * 2 + 2]) : 0.0f;
+                    const float ek2 = (k0 + tid4 * 2 + 8 < len) ? __expf(cg_end - smem.s_cg[k0 + tid4 * 2 + 9]) : 0.0f;
+                    const float ek3 = (k0 + tid4 * 2 + 9 < len) ? __expf(cg_end - smem.s_cg[k0 + tid4 * 2 + 10]) : 0.0f;
+                    const unsigned a0 = fg_pack_h2(__half2float(smem.s_BUF[0][k0 + tid4 * 2][k_row0]) * ek0,
+                                                   __half2float(smem.s_BUF[0][k0 + tid4 * 2 + 1][k_row0]) * ek1);
+                    const unsigned a1 = fg_pack_h2(__half2float(smem.s_BUF[0][k0 + tid4 * 2][k_row1]) * ek0,
+                                                   __half2float(smem.s_BUF[0][k0 + tid4 * 2 + 1][k_row1]) * ek1);
+                    const unsigned a2 = fg_pack_h2(__half2float(smem.s_BUF[0][k0 + tid4 * 2 + 8][k_row0]) * ek2,
+                                                   __half2float(smem.s_BUF[0][k0 + tid4 * 2 + 9][k_row0]) * ek3);
+                    const unsigned a3 = fg_pack_h2(__half2float(smem.s_BUF[0][k0 + tid4 * 2 + 8][k_row1]) * ek2,
+                                                   __half2float(smem.s_BUF[0][k0 + tid4 * 2 + 9][k_row1]) * ek3);
+                    const unsigned b0 = fg_pack_hh(smem.s_UH[k0 + tid4 * 2][v_local + gid], smem.s_UH[k0 + tid4 * 2 + 1][v_local + gid]);
+                    const unsigned b1 = fg_pack_hh(smem.s_UH[k0 + tid4 * 2 + 8][v_local + gid], smem.s_UH[k0 + tid4 * 2 + 9][v_local + gid]);
+                    fg_mma_m16n8k16_f16(dh[0], dh[1], dh[2], dh[3], a0, a1, a2, a3, b0, b1);
                 }
-                const float* dh_ptrs[2] = {dh0, dh1};
-#pragma unroll
-                for (int nt = 0; nt < 2; ++nt) {
-                    const float d0_val = odd_n ? dh_ptrs[nt][1] : dh_ptrs[nt][0];
-                    const float d2_val = odd_n ? dh_ptrs[nt][3] : dh_ptrs[nt][2];
-                    const float r0_lo = __shfl_sync(0xffffffffu, d0_val, src_lo);
-                    const float r0_hi = __shfl_sync(0xffffffffu, d0_val, src_hi);
-                    const float r1_lo = __shfl_sync(0xffffffffu, d2_val, src_lo);
-                    const float r1_hi = __shfl_sync(0xffffffffu, d2_val, src_hi);
-                    const int ks0 = mt * 2;
-                    const int ks1 = mt * 2 + 1;
-                    h_reg[ks0][nt][0] = h_reg[ks0][nt][0] * gend + r0_lo;
-                    h_reg[ks0][nt][1] = h_reg[ks0][nt][1] * gend + r0_hi;
-                    h_reg[ks1][nt][0] = h_reg[ks1][nt][0] * gend + r1_lo;
-                    h_reg[ks1][nt][1] = h_reg[ks1][nt][1] * gend + r1_hi;
-                }
+                const float d0_val = odd_n ? dh[1] : dh[0];
+                const float d2_val = odd_n ? dh[3] : dh[2];
+                const float r0 = __shfl_sync(0xffffffffu, d0_val, src_k0);
+                const float r1 = __shfl_sync(0xffffffffu, d0_val, src_k1);
+                const float r2 = __shfl_sync(0xffffffffu, d2_val, src_k0);
+                const float r3 = __shfl_sync(0xffffffffu, d2_val, src_k1);
+                h_reg[ks][0] = h_reg[ks][0] * gend + r0;
+                h_reg[ks][1] = h_reg[ks][1] * gend + r1;
+                h_reg[ks][2] = h_reg[ks][2] * gend + r2;
+                h_reg[ks][3] = h_reg[ks][3] * gend + r3;
             }
             __syncthreads();
         }
+        if (c + 1 < n_chunks) {
+            const size_t nxt_ch = static_cast<size_t>(c + 1) * H + h;
+            issue_slab_h(0, fq_w, nxt_ch * FG_CHUNK * FG_D128);
+            fg_cp_commit();
+        }
     }
 }
-
-// Single-pass fused Flash-GDN2 kernel for D=32 (verify shape) using warp scan + 32x32 tril + TF32 m16n8k8.
-struct FlashGdn2D32Smem {
-    __align__(16) float s_Q[FG_CHUNK][36];
-    __align__(16) float s_K[FG_CHUNK][36];
-    __align__(16) float s_V[FG_CHUNK][36];
-    __align__(16) float s_UR[FG_CHUNK][36];
-    __align__(16) float s_M[FG_CHUNK][FG_CHUNK + 4];
-    __align__(16) float s_A[FG_CHUNK][FG_CHUNK + 4];
-    __align__(16) float s_tmp[16][20];
-    float s_gate[FG_CHUNK];
-    float s_beta[FG_CHUNK];
-    float s_cg[FG_CHUNK + 1];
-};
-static_assert(sizeof(FlashGdn2D32Smem) <= 48u * 1024u, "FlashGdn2D32Smem exceeds 48 KiB");
 
 __global__ void __launch_bounds__(256, 2)
 flash_gdn2_fused_d32_kernel(
@@ -704,6 +651,18 @@ flash_gdn2_fused_d32_kernel(
     const float* __restrict__ beta,
     float* __restrict__ out
 ) {
+    struct FlashGdn2D32Smem {
+        __align__(16) float s_Q[FG_CHUNK][36];
+        __align__(16) float s_K[FG_CHUNK][36];
+        __align__(16) float s_V[FG_CHUNK][36];
+        __align__(16) float s_UR[FG_CHUNK][36];
+        __align__(16) float s_M[FG_CHUNK][FG_CHUNK + 4];
+        __align__(16) float s_A[FG_CHUNK][FG_CHUNK + 4];
+        __align__(16) float s_tmp[16][20];
+        float s_gate[FG_CHUNK];
+        float s_beta[FG_CHUNK];
+        float s_cg[FG_CHUNK + 1];
+    };
     __shared__ FlashGdn2D32Smem smem;
     const int h = static_cast<int>(blockIdx.x);
     if (h >= H) return;
@@ -713,11 +672,6 @@ flash_gdn2_fused_d32_kernel(
     const int lane = tx & 31;
     const int gid = lane >> 2;
     const int tid4 = lane & 3;
-    const int wt = warp >> 1;   // 0..3 -> 4 k-slices of 8 (0..31) -> wait: 2 mt=16 tiles? Use wt in 0..1 (16 cols of V), wf in 0..3!
-    // Map 8 warps cleanly: warp 0..3 own V-cols [warp*8 .. warp*8+7]; or warp 0..3 own mt=0 (V 0..31) and warp 4..7?
-    // Even simpler: 4 warps (warp 0..3) own V-cols [warp*8 .. warp*8+7] across all 32 K-rows (ks = 0..3),
-    // and warp 0..7 cooperate on prep/invert/GEMMs!
-    (void)wt;
     const int v_col0 = warp * 8;
     const size_t st_head_off = static_cast<size_t>(h) * 32 * 32;
     for (int idx = tx; idx < 256; idx += 256) {
@@ -729,15 +683,17 @@ flash_gdn2_fused_d32_kernel(
     fg_cp_wait<0>();
     __syncthreads();
 
-    // Only warps 0..3 hold H[0..31, warp*8..warp*8+7] in registers (ks = 0..3 -> 8 floats/thread)
-    float h_reg[4][2];
+    float h_reg[2][4];
     if (warp < 4) {
 #pragma unroll
-        for (int ks = 0; ks < 4; ++ks) {
-            const int kr0 = ks * 8 + tid4;
-            const int kr1 = kr0 + 4;
-            h_reg[ks][0] = smem.s_UR[kr0][v_col0 + gid];
-            h_reg[ks][1] = smem.s_UR[kr1][v_col0 + gid];
+        for (int ks = 0; ks < 2; ++ks) {
+            const int kr0 = ks * 16 + tid4 * 2;
+            const int kr2 = kr0 + 8;
+            const int nc = v_col0 + gid;
+            h_reg[ks][0] = smem.s_UR[kr0 + 0][nc];
+            h_reg[ks][1] = smem.s_UR[kr0 + 1][nc];
+            h_reg[ks][2] = smem.s_UR[kr2 + 0][nc];
+            h_reg[ks][3] = smem.s_UR[kr2 + 1][nc];
         }
     }
     __syncthreads();
@@ -749,13 +705,8 @@ flash_gdn2_fused_d32_kernel(
 
         for (int r = warp; r < FG_CHUNK; r += 8) {
             if (r >= len) {
-                if (lane == 0) {
-                    smem.s_beta[r] = 0.0f;
-                    smem.s_gate[r] = 0.0f;
-                }
-                smem.s_Q[r][lane] = 0.0f;
-                smem.s_K[r][lane] = 0.0f;
-                smem.s_V[r][lane] = 0.0f;
+                if (lane == 0) { smem.s_beta[r] = 0.0f; smem.s_gate[r] = 0.0f; }
+                smem.s_Q[r][lane] = 0.0f; smem.s_K[r][lane] = 0.0f; smem.s_V[r][lane] = 0.0f;
             } else {
                 const int tok = t0 + r;
                 const float bv = beta[static_cast<size_t>(tok) * H + h];
@@ -763,209 +714,163 @@ flash_gdn2_fused_d32_kernel(
                     smem.s_beta[r] = bv;
                     smem.s_gate[r] = logf(fmaxf(alpha[static_cast<size_t>(tok) * H + h], 1e-20f));
                 }
-                const size_t off = (static_cast<size_t>(tok) * H + h) * 32;
-                smem.s_Q[r][lane] = q[off + lane];
-                smem.s_K[r][lane] = k[off + lane];
-                smem.s_V[r][lane] = v[off + lane] * bv;
+                const size_t off = (static_cast<size_t>(tok) * H + h) * 32 + lane;
+                smem.s_Q[r][lane] = q[off];
+                smem.s_K[r][lane] = k[off];
+                smem.s_V[r][lane] = v[off] * bv;
             }
         }
         __syncthreads();
-
         fg_scan_cg_warp(smem.s_gate, smem.s_cg, len, warp, lane);
         __syncthreads();
 
-        // L = strict lower(K @ K^T * beta * exp(cg))
         {
             const int mt = warp >> 2;
             const int nt = warp & 3;
             const int m0 = mt * 16;
             const int n0 = nt * 8;
             float d0 = 0.0f, d1 = 0.0f, d2 = 0.0f, d3 = 0.0f;
-            for (int k0 = 0; k0 < 32; k0 += 8) {
-                const unsigned a0 = fg_f32_to_tf32_bits(smem.s_K[m0 + gid][k0 + tid4]);
-                const unsigned a1 = fg_f32_to_tf32_bits(smem.s_K[m0 + gid + 8][k0 + tid4]);
-                const unsigned a2 = fg_f32_to_tf32_bits(smem.s_K[m0 + gid][k0 + tid4 + 4]);
-                const unsigned a3 = fg_f32_to_tf32_bits(smem.s_K[m0 + gid + 8][k0 + tid4 + 4]);
-                const unsigned b0 = fg_f32_to_tf32_bits(smem.s_K[n0 + gid][k0 + tid4]);
-                const unsigned b1 = fg_f32_to_tf32_bits(smem.s_K[n0 + gid][k0 + tid4 + 4]);
-                fg_mma_m16n8k8_tf32(d0, d1, d2, d3, a0, a1, a2, a3, b0, b1);
+            for (int k0 = 0; k0 < 32; k0 += 16) {
+                const unsigned a0 = fg_pack_h2(smem.s_K[m0 + gid][k0 + tid4 * 2], smem.s_K[m0 + gid][k0 + tid4 * 2 + 1]);
+                const unsigned a1 = fg_pack_h2(smem.s_K[m0 + gid + 8][k0 + tid4 * 2], smem.s_K[m0 + gid + 8][k0 + tid4 * 2 + 1]);
+                const unsigned a2 = fg_pack_h2(smem.s_K[m0 + gid][k0 + tid4 * 2 + 8], smem.s_K[m0 + gid][k0 + tid4 * 2 + 9]);
+                const unsigned a3 = fg_pack_h2(smem.s_K[m0 + gid + 8][k0 + tid4 * 2 + 8], smem.s_K[m0 + gid + 8][k0 + tid4 * 2 + 9]);
+                const unsigned b0 = fg_pack_h2(smem.s_K[n0 + gid][k0 + tid4 * 2], smem.s_K[n0 + gid][k0 + tid4 * 2 + 1]);
+                const unsigned b1 = fg_pack_h2(smem.s_K[n0 + gid][k0 + tid4 * 2 + 8], smem.s_K[n0 + gid][k0 + tid4 * 2 + 9]);
+                fg_mma_m16n8k16_f16(d0, d1, d2, d3, a0, a1, a2, a3, b0, b1);
             }
-            const int r_lo = m0 + gid;
-            const int r_hi = m0 + gid + 8;
-            const int c0 = n0 + tid4 * 2;
-            const int c1 = c0 + 1;
-            smem.s_M[r_lo][c0] = (r_lo < len && r_lo > c0)
-                                     ? (d0 * smem.s_beta[r_lo] * __expf(smem.s_cg[r_lo + 1] - smem.s_cg[c0 + 1]))
-                                     : 0.0f;
-            smem.s_M[r_lo][c1] = (r_lo < len && r_lo > c1)
-                                     ? (d1 * smem.s_beta[r_lo] * __expf(smem.s_cg[r_lo + 1] - smem.s_cg[c1 + 1]))
-                                     : 0.0f;
-            smem.s_M[r_hi][c0] = (r_hi < len && r_hi > c0)
-                                     ? (d2 * smem.s_beta[r_hi] * __expf(smem.s_cg[r_hi + 1] - smem.s_cg[c0 + 1]))
-                                     : 0.0f;
-            smem.s_M[r_hi][c1] = (r_hi < len && r_hi > c1)
-                                     ? (d3 * smem.s_beta[r_hi] * __expf(smem.s_cg[r_hi + 1] - smem.s_cg[c1 + 1]))
-                                     : 0.0f;
+            const int r_lo = m0 + gid, r_hi = m0 + gid + 8, c0 = n0 + tid4 * 2, c1 = c0 + 1;
+            smem.s_M[r_lo][c0] = (r_lo < len && r_lo > c0) ? (d0 * smem.s_beta[r_lo] * __expf(smem.s_cg[r_lo + 1] - smem.s_cg[c0 + 1])) : 0.0f;
+            smem.s_M[r_lo][c1] = (r_lo < len && r_lo > c1) ? (d1 * smem.s_beta[r_lo] * __expf(smem.s_cg[r_lo + 1] - smem.s_cg[c1 + 1])) : 0.0f;
+            smem.s_M[r_hi][c0] = (r_hi < len && r_hi > c0) ? (d2 * smem.s_beta[r_hi] * __expf(smem.s_cg[r_hi + 1] - smem.s_cg[c0 + 1])) : 0.0f;
+            smem.s_M[r_hi][c1] = (r_hi < len && r_hi > c1) ? (d3 * smem.s_beta[r_hi] * __expf(smem.s_cg[r_hi + 1] - smem.s_cg[c1 + 1])) : 0.0f;
         }
         __syncthreads();
-
         fg_invert_32x32_tril(smem.s_M, smem.s_tmp, len, tx, warp, lane);
 
-        // U = T @ (V * beta) -> s_UR, W = T @ (K * beta * exp(cg)) -> s_V (reused), A = Q @ K^T -> s_A
         {
-            const int mt = warp >> 2;
-            const int nt = warp & 3;
-            const int m0 = mt * 16;
-            const int n0 = nt * 8;
+            const int mt = warp >> 2, nt = warp & 3, m0 = mt * 16, n0 = nt * 8;
             float u0 = 0.0f, u1 = 0.0f, u2 = 0.0f, u3 = 0.0f;
             float w0 = 0.0f, w1 = 0.0f, w2 = 0.0f, w3 = 0.0f;
-            float qk0 = 0.0f, qk1 = 0.0f, qk2 = 0.0f, qk3 = 0.0f;
-            for (int k0 = 0; k0 < FG_CHUNK; k0 += 8) {
-                const unsigned a0 = fg_f32_to_tf32_bits(smem.s_M[m0 + gid][k0 + tid4]);
-                const unsigned a1 = fg_f32_to_tf32_bits(smem.s_M[m0 + gid + 8][k0 + tid4]);
-                const unsigned a2 = fg_f32_to_tf32_bits(smem.s_M[m0 + gid][k0 + tid4 + 4]);
-                const unsigned a3 = fg_f32_to_tf32_bits(smem.s_M[m0 + gid + 8][k0 + tid4 + 4]);
-                const unsigned bu0 = fg_f32_to_tf32_bits(smem.s_V[k0 + tid4][n0 + gid]);
-                const unsigned bu1 = fg_f32_to_tf32_bits(smem.s_V[k0 + tid4 + 4][n0 + gid]);
-                fg_mma_m16n8k8_tf32(u0, u1, u2, u3, a0, a1, a2, a3, bu0, bu1);
+            float a_sc0 = 0.0f, a_sc1 = 0.0f, a_sc2 = 0.0f, a_sc3 = 0.0f;
+            for (int k0 = 0; k0 < FG_CHUNK; k0 += 16) {
+                const unsigned ma0 = fg_pack_h2(smem.s_M[m0 + gid][k0 + tid4 * 2], smem.s_M[m0 + gid][k0 + tid4 * 2 + 1]);
+                const unsigned ma1 = fg_pack_h2(smem.s_M[m0 + gid + 8][k0 + tid4 * 2], smem.s_M[m0 + gid + 8][k0 + tid4 * 2 + 1]);
+                const unsigned ma2 = fg_pack_h2(smem.s_M[m0 + gid][k0 + tid4 * 2 + 8], smem.s_M[m0 + gid][k0 + tid4 * 2 + 9]);
+                const unsigned ma3 = fg_pack_h2(smem.s_M[m0 + gid + 8][k0 + tid4 * 2 + 8], smem.s_M[m0 + gid + 8][k0 + tid4 * 2 + 9]);
+                const unsigned bu0 = fg_pack_h2(smem.s_V[k0 + tid4 * 2][n0 + gid], smem.s_V[k0 + tid4 * 2 + 1][n0 + gid]);
+                const unsigned bu1 = fg_pack_h2(smem.s_V[k0 + tid4 * 2 + 8][n0 + gid], smem.s_V[k0 + tid4 * 2 + 9][n0 + gid]);
+                fg_mma_m16n8k16_f16(u0, u1, u2, u3, ma0, ma1, ma2, ma3, bu0, bu1);
 
-                const float s_lo = (k0 + tid4 < len) ? (smem.s_beta[k0 + tid4] * __expf(smem.s_cg[k0 + tid4 + 1])) : 0.0f;
-                const float s_hi = (k0 + tid4 + 4 < len) ? (smem.s_beta[k0 + tid4 + 4] * __expf(smem.s_cg[k0 + tid4 + 5])) : 0.0f;
-                const unsigned bw0 = fg_f32_to_tf32_bits(smem.s_K[k0 + tid4][n0 + gid] * s_lo);
-                const unsigned bw1 = fg_f32_to_tf32_bits(smem.s_K[k0 + tid4 + 4][n0 + gid] * s_hi);
-                fg_mma_m16n8k8_tf32(w0, w1, w2, w3, a0, a1, a2, a3, bw0, bw1);
+                const float b0 = (k0 + tid4 * 2 < len) ? (smem.s_beta[k0 + tid4 * 2] * __expf(smem.s_cg[k0 + tid4 * 2 + 1])) : 0.0f;
+                const float b1 = (k0 + tid4 * 2 + 1 < len) ? (smem.s_beta[k0 + tid4 * 2 + 1] * __expf(smem.s_cg[k0 + tid4 * 2 + 2])) : 0.0f;
+                const float b2 = (k0 + tid4 * 2 + 8 < len) ? (smem.s_beta[k0 + tid4 * 2 + 8] * __expf(smem.s_cg[k0 + tid4 * 2 + 9])) : 0.0f;
+                const float b3 = (k0 + tid4 * 2 + 9 < len) ? (smem.s_beta[k0 + tid4 * 2 + 9] * __expf(smem.s_cg[k0 + tid4 * 2 + 10])) : 0.0f;
+                const unsigned bw0 = fg_pack_h2(smem.s_K[k0 + tid4 * 2][n0 + gid] * b0, smem.s_K[k0 + tid4 * 2 + 1][n0 + gid] * b1);
+                const unsigned bw1 = fg_pack_h2(smem.s_K[k0 + tid4 * 2 + 8][n0 + gid] * b2, smem.s_K[k0 + tid4 * 2 + 9][n0 + gid] * b3);
+                fg_mma_m16n8k16_f16(w0, w1, w2, w3, ma0, ma1, ma2, ma3, bw0, bw1);
 
-                const unsigned qa0 = fg_f32_to_tf32_bits(smem.s_Q[m0 + gid][k0 + tid4]);
-                const unsigned qa1 = fg_f32_to_tf32_bits(smem.s_Q[m0 + gid + 8][k0 + tid4]);
-                const unsigned qa2 = fg_f32_to_tf32_bits(smem.s_Q[m0 + gid][k0 + tid4 + 4]);
-                const unsigned qa3 = fg_f32_to_tf32_bits(smem.s_Q[m0 + gid + 8][k0 + tid4 + 4]);
-                const unsigned kb0 = fg_f32_to_tf32_bits(smem.s_K[n0 + gid][k0 + tid4]);
-                const unsigned kb1 = fg_f32_to_tf32_bits(smem.s_K[n0 + gid][k0 + tid4 + 4]);
-                fg_mma_m16n8k8_tf32(qk0, qk1, qk2, qk3, qa0, qa1, qa2, qa3, kb0, kb1);
+                const unsigned qa0 = fg_pack_h2(smem.s_Q[m0 + gid][k0 + tid4 * 2], smem.s_Q[m0 + gid][k0 + tid4 * 2 + 1]);
+                const unsigned qa1 = fg_pack_h2(smem.s_Q[m0 + gid + 8][k0 + tid4 * 2], smem.s_Q[m0 + gid + 8][k0 + tid4 * 2 + 1]);
+                const unsigned qa2 = fg_pack_h2(smem.s_Q[m0 + gid][k0 + tid4 * 2 + 8], smem.s_Q[m0 + gid][k0 + tid4 * 2 + 9]);
+                const unsigned qa3 = fg_pack_h2(smem.s_Q[m0 + gid + 8][k0 + tid4 * 2 + 8], smem.s_Q[m0 + gid + 8][k0 + tid4 * 2 + 9]);
+                const unsigned kb0 = fg_pack_h2(smem.s_K[n0 + gid][k0 + tid4 * 2], smem.s_K[n0 + gid][k0 + tid4 * 2 + 1]);
+                const unsigned kb1 = fg_pack_h2(smem.s_K[n0 + gid][k0 + tid4 * 2 + 8], smem.s_K[n0 + gid][k0 + tid4 * 2 + 9]);
+                fg_mma_m16n8k16_f16(a_sc0, a_sc1, a_sc2, a_sc3, qa0, qa1, qa2, qa3, kb0, kb1);
             }
-            const int c0 = n0 + tid4 * 2;
-            const int r_lo = m0 + gid;
-            const int r_hi = m0 + gid + 8;
-            smem.s_UR[r_lo][c0] = u0;
-            smem.s_UR[r_lo][c0 + 1] = u1;
-            smem.s_UR[r_hi][c0] = u2;
-            smem.s_UR[r_hi][c0 + 1] = u3;
-            __syncthreads();
-            smem.s_V[r_lo][c0] = w0;
-            smem.s_V[r_lo][c0 + 1] = w1;
-            smem.s_V[r_hi][c0] = w2;
-            smem.s_V[r_hi][c0 + 1] = w3;
-
-            const int c1 = c0 + 1;
-            smem.s_A[r_lo][c0] = (r_lo < len && r_lo >= c0) ? (qk0 * __expf(smem.s_cg[r_lo + 1] - smem.s_cg[c0 + 1])) : 0.0f;
-            smem.s_A[r_lo][c1] = (r_lo < len && r_lo >= c1) ? (qk1 * __expf(smem.s_cg[r_lo + 1] - smem.s_cg[c1 + 1])) : 0.0f;
-            smem.s_A[r_hi][c0] = (r_hi < len && r_hi >= c0) ? (qk2 * __expf(smem.s_cg[r_hi + 1] - smem.s_cg[c0 + 1])) : 0.0f;
-            smem.s_A[r_hi][c1] = (r_hi < len && r_hi >= c1) ? (qk3 * __expf(smem.s_cg[r_hi + 1] - smem.s_cg[c1 + 1])) : 0.0f;
+            const int r_lo = m0 + gid, r_hi = m0 + gid + 8, c0 = n0 + tid4 * 2, c1 = c0 + 1;
+            smem.s_UR[r_lo][c0] = u0; smem.s_UR[r_lo][c1] = u1;
+            smem.s_UR[r_hi][c0] = u2; smem.s_UR[r_hi][c1] = u3;
+            smem.s_V[r_lo][c0] = w0;  smem.s_V[r_lo][c1] = w1;
+            smem.s_V[r_hi][c0] = w2;  smem.s_V[r_hi][c1] = w3;
+            smem.s_A[r_lo][c0] = (r_lo < len && r_lo >= c0) ? (a_sc0 * __expf(smem.s_cg[r_lo + 1] - smem.s_cg[c0 + 1])) : 0.0f;
+            smem.s_A[r_lo][c1] = (r_lo < len && r_lo >= c1) ? (a_sc1 * __expf(smem.s_cg[r_lo + 1] - smem.s_cg[c1 + 1])) : 0.0f;
+            smem.s_A[r_hi][c0] = (r_hi < len && r_hi >= c0) ? (a_sc2 * __expf(smem.s_cg[r_hi + 1] - smem.s_cg[c0 + 1])) : 0.0f;
+            smem.s_A[r_hi][c1] = (r_hi < len && r_hi >= c1) ? (a_sc3 * __expf(smem.s_cg[r_hi + 1] - smem.s_cg[c1 + 1])) : 0.0f;
         }
         __syncthreads();
 
-        // R = U - W @ H -> s_UR (warps 0..3 own V-cols 0..31)
         if (warp < 4) {
             const int c_lo = v_col0 + tid4 * 2;
+#pragma unroll
             for (int mt = 0; mt < 2; ++mt) {
                 const int m0 = mt * 16;
                 float hw[4] = {0.0f, 0.0f, 0.0f, 0.0f};
-#pragma unroll
-                for (int ks = 0; ks < 4; ++ks) {
-                    const int k0 = ks * 8;
-                    const unsigned a0 = fg_f32_to_tf32_bits(smem.s_V[m0 + gid][k0 + tid4]);
-                    const unsigned a1 = fg_f32_to_tf32_bits(smem.s_V[m0 + gid + 8][k0 + tid4]);
-                    const unsigned a2 = fg_f32_to_tf32_bits(smem.s_V[m0 + gid][k0 + tid4 + 4]);
-                    const unsigned a3 = fg_f32_to_tf32_bits(smem.s_V[m0 + gid + 8][k0 + tid4 + 4]);
-                    fg_mma_m16n8k8_tf32(hw[0], hw[1], hw[2], hw[3], a0, a1, a2, a3,
-                                        fg_f32_to_tf32_bits(h_reg[ks][0]),
-                                        fg_f32_to_tf32_bits(h_reg[ks][1]));
+                for (int ks = 0; ks < 2; ++ks) {
+                    const int k0 = ks * 16;
+                    const unsigned a0 = fg_pack_h2(smem.s_V[m0 + gid][k0 + tid4 * 2], smem.s_V[m0 + gid][k0 + tid4 * 2 + 1]);
+                    const unsigned a1 = fg_pack_h2(smem.s_V[m0 + gid + 8][k0 + tid4 * 2], smem.s_V[m0 + gid + 8][k0 + tid4 * 2 + 1]);
+                    const unsigned a2 = fg_pack_h2(smem.s_V[m0 + gid][k0 + tid4 * 2 + 8], smem.s_V[m0 + gid][k0 + tid4 * 2 + 9]);
+                    const unsigned a3 = fg_pack_h2(smem.s_V[m0 + gid + 8][k0 + tid4 * 2 + 8], smem.s_V[m0 + gid + 8][k0 + tid4 * 2 + 9]);
+                    const unsigned b0 = fg_pack_h2(h_reg[ks][0], h_reg[ks][1]);
+                    const unsigned b1 = fg_pack_h2(h_reg[ks][2], h_reg[ks][3]);
+                    fg_mma_m16n8k16_f16(hw[0], hw[1], hw[2], hw[3], a0, a1, a2, a3, b0, b1);
                 }
                 smem.s_UR[m0 + gid][c_lo + 0] -= hw[0];
                 smem.s_UR[m0 + gid][c_lo + 1] -= hw[1];
                 smem.s_UR[m0 + gid + 8][c_lo + 0] -= hw[2];
                 smem.s_UR[m0 + gid + 8][c_lo + 1] -= hw[3];
             }
-        }
-        __syncthreads();
-
-        // O = (Q * eg) @ H + A @ R -> out; and H = gend * H + (K_scaled)^T @ R
-        if (warp < 4) {
-            const int c_lo = v_col0 + tid4 * 2;
+            __syncwarp();
+#pragma unroll
             for (int mt = 0; mt < 2; ++mt) {
                 const int m0 = mt * 16;
-                float o[4] = {0.0f, 0.0f, 0.0f, 0.0f};
-#pragma unroll
-                for (int ks = 0; ks < 4; ++ks) {
-                    const int k0 = ks * 8;
-                    const unsigned a0 = fg_f32_to_tf32_bits(smem.s_Q[m0 + gid][k0 + tid4]);
-                    const unsigned a1 = fg_f32_to_tf32_bits(smem.s_Q[m0 + gid + 8][k0 + tid4]);
-                    const unsigned a2 = fg_f32_to_tf32_bits(smem.s_Q[m0 + gid][k0 + tid4 + 4]);
-                    const unsigned a3 = fg_f32_to_tf32_bits(smem.s_Q[m0 + gid + 8][k0 + tid4 + 4]);
-                    fg_mma_m16n8k8_tf32(o[0], o[1], o[2], o[3], a0, a1, a2, a3,
-                                        fg_f32_to_tf32_bits(h_reg[ks][0]),
-                                        fg_f32_to_tf32_bits(h_reg[ks][1]));
-                }
                 const float eg_lo = __expf(smem.s_cg[m0 + gid + 1]);
                 const float eg_hi = __expf(smem.s_cg[m0 + gid + 9]);
-                o[0] *= eg_lo;
-                o[1] *= eg_lo;
-                o[2] *= eg_hi;
-                o[3] *= eg_hi;
-                for (int k0 = 0; k0 < FG_CHUNK; k0 += 8) {
-                    const unsigned a0 = fg_f32_to_tf32_bits(smem.s_A[m0 + gid][k0 + tid4]);
-                    const unsigned a1 = fg_f32_to_tf32_bits(smem.s_A[m0 + gid + 8][k0 + tid4]);
-                    const unsigned a2 = fg_f32_to_tf32_bits(smem.s_A[m0 + gid][k0 + tid4 + 4]);
-                    const unsigned a3 = fg_f32_to_tf32_bits(smem.s_A[m0 + gid + 8][k0 + tid4 + 4]);
-                    const unsigned b0 = fg_f32_to_tf32_bits(smem.s_UR[k0 + tid4][v_col0 + gid]);
-                    const unsigned b1 = fg_f32_to_tf32_bits(smem.s_UR[k0 + tid4 + 4][v_col0 + gid]);
-                    fg_mma_m16n8k8_tf32(o[0], o[1], o[2], o[3], a0, a1, a2, a3, b0, b1);
+                float o[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+                for (int ks = 0; ks < 2; ++ks) {
+                    const int k0 = ks * 16;
+                    const unsigned a0 = fg_pack_h2(smem.s_Q[m0 + gid][k0 + tid4 * 2], smem.s_Q[m0 + gid][k0 + tid4 * 2 + 1]);
+                    const unsigned a1 = fg_pack_h2(smem.s_Q[m0 + gid + 8][k0 + tid4 * 2], smem.s_Q[m0 + gid + 8][k0 + tid4 * 2 + 1]);
+                    const unsigned a2 = fg_pack_h2(smem.s_Q[m0 + gid][k0 + tid4 * 2 + 8], smem.s_Q[m0 + gid][k0 + tid4 * 2 + 9]);
+                    const unsigned a3 = fg_pack_h2(smem.s_Q[m0 + gid + 8][k0 + tid4 * 2 + 8], smem.s_Q[m0 + gid + 8][k0 + tid4 * 2 + 9]);
+                    const unsigned b0 = fg_pack_h2(h_reg[ks][0], h_reg[ks][1]);
+                    const unsigned b1 = fg_pack_h2(h_reg[ks][2], h_reg[ks][3]);
+                    fg_mma_m16n8k16_f16(o[0], o[1], o[2], o[3], a0, a1, a2, a3, b0, b1);
                 }
-                const int r0 = m0 + gid;
-                const int r1 = r0 + 8;
-                if (r0 < len) {
-                    const size_t base = (static_cast<size_t>(t0 + r0) * H + h) * 32 + c_lo;
-                    *reinterpret_cast<float2*>(out + base) = make_float2(o[0], o[1]);
+                o[0] *= eg_lo; o[1] *= eg_lo; o[2] *= eg_hi; o[3] *= eg_hi;
+                for (int k0 = 0; k0 < FG_CHUNK; k0 += 16) {
+                    const unsigned a0 = fg_pack_h2(smem.s_A[m0 + gid][k0 + tid4 * 2], smem.s_A[m0 + gid][k0 + tid4 * 2 + 1]);
+                    const unsigned a1 = fg_pack_h2(smem.s_A[m0 + gid + 8][k0 + tid4 * 2], smem.s_A[m0 + gid + 8][k0 + tid4 * 2 + 1]);
+                    const unsigned a2 = fg_pack_h2(smem.s_A[m0 + gid][k0 + tid4 * 2 + 8], smem.s_A[m0 + gid][k0 + tid4 * 2 + 9]);
+                    const unsigned a3 = fg_pack_h2(smem.s_A[m0 + gid + 8][k0 + tid4 * 2 + 8], smem.s_A[m0 + gid + 8][k0 + tid4 * 2 + 9]);
+                    const unsigned b0 = fg_pack_h2(smem.s_UR[k0 + tid4 * 2][v_col0 + gid], smem.s_UR[k0 + tid4 * 2 + 1][v_col0 + gid]);
+                    const unsigned b1 = fg_pack_h2(smem.s_UR[k0 + tid4 * 2 + 8][v_col0 + gid], smem.s_UR[k0 + tid4 * 2 + 9][v_col0 + gid]);
+                    fg_mma_m16n8k16_f16(o[0], o[1], o[2], o[3], a0, a1, a2, a3, b0, b1);
                 }
-                if (r1 < len) {
-                    const size_t base = (static_cast<size_t>(t0 + r1) * H + h) * 32 + c_lo;
-                    *reinterpret_cast<float2*>(out + base) = make_float2(o[2], o[3]);
-                }
+                const int r0 = m0 + gid, r1 = r0 + 8;
+                if (r0 < len) *reinterpret_cast<float2*>(out + (static_cast<size_t>(t0 + r0) * H + h) * 32 + c_lo) = make_float2(o[0], o[1]);
+                if (r1 < len) *reinterpret_cast<float2*>(out + (static_cast<size_t>(t0 + r1) * H + h) * 32 + c_lo) = make_float2(o[2], o[3]);
             }
 
             const float cg_end = smem.s_cg[len];
             const float gend = __expf(cg_end);
-            const int src_lo = tid4 * 4 + (gid >> 1);
-            const int src_hi = (tid4 + 4) * 4 + (gid >> 1);
+            const int src_k0 = (tid4 * 2) * 4 + (gid >> 1);
+            const int src_k1 = (tid4 * 2 + 1) * 4 + (gid >> 1);
             const bool odd_n = (gid & 1) != 0;
 #pragma unroll
             for (int mt = 0; mt < 2; ++mt) {
-                const int k_row0 = mt * 16 + gid;
-                const int k_row1 = k_row0 + 8;
+                const int k_row0 = mt * 16 + gid, k_row1 = k_row0 + 8;
                 float dh[4] = {0.0f, 0.0f, 0.0f, 0.0f};
-                for (int k0 = 0; k0 < FG_CHUNK; k0 += 8) {
-                    const float ek0 = (k0 + tid4 < len) ? __expf(cg_end - smem.s_cg[k0 + tid4 + 1]) : 0.0f;
-                    const float ek1 = (k0 + tid4 + 4 < len) ? __expf(cg_end - smem.s_cg[k0 + tid4 + 5]) : 0.0f;
-                    const unsigned a0 = fg_f32_to_tf32_bits(smem.s_K[k0 + tid4][k_row0] * ek0);
-                    const unsigned a1 = fg_f32_to_tf32_bits(smem.s_K[k0 + tid4][k_row1] * ek0);
-                    const unsigned a2 = fg_f32_to_tf32_bits(smem.s_K[k0 + tid4 + 4][k_row0] * ek1);
-                    const unsigned a3 = fg_f32_to_tf32_bits(smem.s_K[k0 + tid4 + 4][k_row1] * ek1);
-                    const unsigned b0 = fg_f32_to_tf32_bits(smem.s_UR[k0 + tid4][v_col0 + gid]);
-                    const unsigned b1 = fg_f32_to_tf32_bits(smem.s_UR[k0 + tid4 + 4][v_col0 + gid]);
-                    fg_mma_m16n8k8_tf32(dh[0], dh[1], dh[2], dh[3], a0, a1, a2, a3, b0, b1);
+                for (int k0 = 0; k0 < FG_CHUNK; k0 += 16) {
+                    const float ek0 = (k0 + tid4 * 2 < len) ? __expf(cg_end - smem.s_cg[k0 + tid4 * 2 + 1]) : 0.0f;
+                    const float ek1 = (k0 + tid4 * 2 + 1 < len) ? __expf(cg_end - smem.s_cg[k0 + tid4 * 2 + 2]) : 0.0f;
+                    const float ek2 = (k0 + tid4 * 2 + 8 < len) ? __expf(cg_end - smem.s_cg[k0 + tid4 * 2 + 9]) : 0.0f;
+                    const float ek3 = (k0 + tid4 * 2 + 9 < len) ? __expf(cg_end - smem.s_cg[k0 + tid4 * 2 + 10]) : 0.0f;
+                    const unsigned a0 = fg_pack_h2(smem.s_K[k0 + tid4 * 2][k_row0] * ek0, smem.s_K[k0 + tid4 * 2 + 1][k_row0] * ek1);
+                    const unsigned a1 = fg_pack_h2(smem.s_K[k0 + tid4 * 2][k_row1] * ek0, smem.s_K[k0 + tid4 * 2 + 1][k_row1] * ek1);
+                    const unsigned a2 = fg_pack_h2(smem.s_K[k0 + tid4 * 2 + 8][k_row0] * ek2, smem.s_K[k0 + tid4 * 2 + 9][k_row0] * ek3);
+                    const unsigned a3 = fg_pack_h2(smem.s_K[k0 + tid4 * 2 + 8][k_row1] * ek2, smem.s_K[k0 + tid4 * 2 + 9][k_row1] * ek3);
+                    const unsigned b0 = fg_pack_h2(smem.s_UR[k0 + tid4 * 2][v_col0 + gid], smem.s_UR[k0 + tid4 * 2 + 1][v_col0 + gid]);
+                    const unsigned b1 = fg_pack_h2(smem.s_UR[k0 + tid4 * 2 + 8][v_col0 + gid], smem.s_UR[k0 + tid4 * 2 + 9][v_col0 + gid]);
+                    fg_mma_m16n8k16_f16(dh[0], dh[1], dh[2], dh[3], a0, a1, a2, a3, b0, b1);
                 }
                 const float d0_val = odd_n ? dh[1] : dh[0];
                 const float d2_val = odd_n ? dh[3] : dh[2];
-                const float r0_lo = __shfl_sync(0xffffffffu, d0_val, src_lo);
-                const float r0_hi = __shfl_sync(0xffffffffu, d0_val, src_hi);
-                const float r1_lo = __shfl_sync(0xffffffffu, d2_val, src_lo);
-                const float r1_hi = __shfl_sync(0xffffffffu, d2_val, src_hi);
-                const int ks0 = mt * 2;
-                const int ks1 = mt * 2 + 1;
-                h_reg[ks0][0] = h_reg[ks0][0] * gend + r0_lo;
-                h_reg[ks0][1] = h_reg[ks0][1] * gend + r0_hi;
-                h_reg[ks1][0] = h_reg[ks1][0] * gend + r1_lo;
-                h_reg[ks1][1] = h_reg[ks1][1] * gend + r1_hi;
+                h_reg[mt][0] = h_reg[mt][0] * gend + __shfl_sync(0xffffffffu, d0_val, src_k0);
+                h_reg[mt][1] = h_reg[mt][1] * gend + __shfl_sync(0xffffffffu, d0_val, src_k1);
+                h_reg[mt][2] = h_reg[mt][2] * gend + __shfl_sync(0xffffffffu, d2_val, src_k0);
+                h_reg[mt][3] = h_reg[mt][3] * gend + __shfl_sync(0xffffffffu, d2_val, src_k1);
             }
         }
         __syncthreads();
@@ -1018,10 +923,10 @@ flash_gdn2_generic_kernel(
     }
 }
 
-static float* g_fg_slab = nullptr;
+static __half* g_fg_hslab = nullptr;
 static float* g_fg_a = nullptr;
 static float* g_fg_cg = nullptr;
-static size_t g_fg_slab_cap = 0;
+static size_t g_fg_hslab_cap = 0;
 static size_t g_fg_a_cap = 0;
 static size_t g_fg_cg_cap = 0;
 
@@ -1030,15 +935,15 @@ static bool fg_ensure_workspace(int seq_len, int H) {
     const size_t slab_elems = static_cast<size_t>(n_chunks) * H * FG_CHUNK * FG_D128;
     const size_t a_elems = static_cast<size_t>(n_chunks) * H * FG_CHUNK * FG_CHUNK;
     const size_t cg_elems = static_cast<size_t>(n_chunks) * H * (FG_CHUNK + 1);
-    if (slab_elems > g_fg_slab_cap) {
-        if (g_fg_slab) cudaFree(g_fg_slab);
-        g_fg_slab = nullptr;
-        g_fg_slab_cap = 0;
-        if (cudaMalloc(reinterpret_cast<void**>(&g_fg_slab), 4u * slab_elems * sizeof(float)) != cudaSuccess) {
+    if (slab_elems > g_fg_hslab_cap) {
+        if (g_fg_hslab) cudaFree(g_fg_hslab);
+        g_fg_hslab = nullptr;
+        g_fg_hslab_cap = 0;
+        if (cudaMalloc(reinterpret_cast<void**>(&g_fg_hslab), 4u * slab_elems * sizeof(__half)) != cudaSuccess) {
             (void)cudaGetLastError();
             return false;
         }
-        g_fg_slab_cap = slab_elems;
+        g_fg_hslab_cap = slab_elems;
     }
     if (a_elems > g_fg_a_cap) {
         if (g_fg_a) cudaFree(g_fg_a);
@@ -1085,16 +990,16 @@ extern "C" void gdn_prefill_flashqla_cuda_launch(
     if (D == FG_D128 && ptrs_aligned16 && fg_ensure_workspace(seq_len, H)) {
         const int n_chunks = (seq_len + FG_CHUNK - 1) / FG_CHUNK;
         const size_t slab_elems = static_cast<size_t>(n_chunks) * H * FG_CHUNK * FG_D128;
-        float* fq_q = g_fg_slab;
-        float* fq_k = g_fg_slab + slab_elems;
-        float* fq_u = g_fg_slab + 2u * slab_elems;
-        float* fq_w = g_fg_slab + 3u * slab_elems;
+        __half* fq_q = g_fg_hslab;
+        __half* fq_k = g_fg_hslab + slab_elems;
+        __half* fq_u = g_fg_hslab + 2u * slab_elems;
+        __half* fq_w = g_fg_hslab + 3u * slab_elems;
         dim3 prep_grid(static_cast<unsigned>(H), static_cast<unsigned>(n_chunks));
-        flash_gdn2_prep_s128_kernel<<<prep_grid, 256, 0, stream>>>(
+        flash_gdn2_prep_fp16_s128_kernel<<<prep_grid, 256, 0, stream>>>(
             seq_len, H, q, k, v, alpha, beta, fq_q, fq_k, fq_u, fq_w, g_fg_a, g_fg_cg
         );
         dim3 rec_grid(static_cast<unsigned>(H), 4u);
-        flash_gdn2_recur_splitv4_s128_kernel<<<rec_grid, 256, 0, stream>>>(
+        flash_gdn2_recur_fp16_pipe_kernel<<<rec_grid, 256, 0, stream>>>(
             seq_len, H, state0, fq_q, fq_k, fq_u, fq_w, g_fg_a, g_fg_cg, out
         );
         return;

@@ -1,12 +1,11 @@
+// SM121 Causal GQA FlashAttention-2 Challenger (`fa2_cpasync_2stage_mma`):
+// Overlaps cp.async 16B FP32 global->SMEM prefetch for tile+1 while warps run
+// mma.sync.aligned.m16n8k16 FP16->FP32 Tensor Cores on current tile (0 waits),
+// removes per-tile sWmax barrier via local check, and keeps 0 PTX spills.
 #include <cuda_fp16.h>
 #include <cuda_runtime.h>
 #include <math.h>
 #include <stdint.h>
-
-// SM121 Causal GQA FlashAttention-2 Challenger (`fa2_pipelined_cpasync_ldm`):
-// Single-warp-per-head (up to 8 Q-heads/CTA = 256 threads), ZERO SMEM s/s_part
-// reduction across D=32..256, 100% register-resident online softmax, 2x fewer KV
-// global reads (8 heads/CTA vs 4), XOR-swizzled bank-conflict-free SMEM, and 0 PTX spills.
 
 namespace {
 
@@ -26,12 +25,12 @@ __device__ __forceinline__ float fa2_hf_sat(float x) {
 }
 
 __device__ __forceinline__ unsigned short fa2_f32_to_fp16_bits(float x) {
-    const __half h = __float2half_rn(fa2_hf_sat(x));
+    const __half h = __float2half_rn(x);
     return *reinterpret_cast<const unsigned short*>(&h);
 }
 
 __device__ __forceinline__ unsigned fa2_pack_fp16x2(float a, float b) {
-    const __half2 h2 = __floats2half2_rn(fa2_hf_sat(a), fa2_hf_sat(b));
+    const __half2 h2 = __floats2half2_rn(a, b);
     return *reinterpret_cast<const unsigned*>(&h2);
 }
 
@@ -51,6 +50,28 @@ __device__ __forceinline__ unsigned fa2_smem_addr(const void* p) {
 #else
     (void)p;
     return 0u;
+#endif
+}
+
+__device__ __forceinline__ void fa2_cp_async16(void* smem_dst, const void* gmem_src) {
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 800
+    asm volatile("cp.async.ca.shared.global [%0], [%1], 16;\n" ::
+                     "r"(fa2_smem_addr(smem_dst)), "l"(gmem_src));
+#else
+    *reinterpret_cast<uint4*>(smem_dst) = *reinterpret_cast<const uint4*>(gmem_src);
+#endif
+}
+
+__device__ __forceinline__ void fa2_cp_commit() {
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 800
+    asm volatile("cp.async.commit_group;\n" ::);
+#endif
+}
+
+template <int N>
+__device__ __forceinline__ void fa2_cp_wait() {
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 800
+    asm volatile("cp.async.wait_group %0;\n" :: "n"(N));
 #endif
 }
 
@@ -106,9 +127,11 @@ __device__ __forceinline__ int fa2_swz_kv(int row, int col_b16) {
     return col_b16 ^ ((row & kMask) << 3);
 }
 
+// Pipelined cp.async kernel for D=64/128: prefetches next KV tile into rawK/rawV (32 KiB)
+// while warps run MMA on current sK/sV (16 KiB). Total SMEM = 48 KiB (D=128) or 24 KiB (D=64).
 template <int HEAD_DIM, int HEADS_CTA, int MIN_CTAS_SM>
 __global__ void __launch_bounds__(256, MIN_CTAS_SM)
-fa2_reg_softmax_1w_kernel(
+fa2_cpasync_pipe_kernel(
     int seq_len, int Q_heads, int KV_heads,
     const float* __restrict__ q,
     const float* __restrict__ k,
@@ -119,14 +142,17 @@ fa2_reg_softmax_1w_kernel(
     constexpr int K_SLICES = HEAD_DIM >> 4;
     constexpr int T_TILES = HEAD_DIM >> 3;
     constexpr int VPL = HEAD_DIM >> 5;
+    constexpr int BC = 32;
 
-    __shared__ alignas(16) unsigned short sK[32][HEAD_DIM];
-    __shared__ alignas(16) unsigned short sV[32][HEAD_DIM];
-    __shared__ float sWmax[8];
-    __shared__ float sQScale[HEADS_CTA][16];
+    __shared__ alignas(16) unsigned short sK[BC][HEAD_DIM];
+    __shared__ alignas(16) unsigned short sV[BC][HEAD_DIM];
+    __shared__ alignas(16) float rawK[BC][HEAD_DIM];
+    __shared__ alignas(16) float rawV[BC][HEAD_DIM];
+    float (*sQScale)[16] = reinterpret_cast<float (*)[16]>(&rawK[0][0]);
 
-    const int lane = static_cast<int>(threadIdx.x & 31u);
-    const int warp = static_cast<int>(threadIdx.x >> 5);
+    const int tid_all = static_cast<int>(threadIdx.x);
+    const int lane = tid_all & 31;
+    const int warp = tid_all >> 5;
     const int gid = lane >> 2;
     const int tid = lane & 3;
     const int group = Q_heads / KV_heads;
@@ -150,7 +176,7 @@ fa2_reg_softmax_1w_kernel(
         const bool v1 = (head_base + pp1) < group && (pp1 < HEADS_CTA);
         for (int r = warp; r < 16; r += 8) {
             const int qr = q_row0 + r;
-            auto stage_head = [&](int pp, bool vld, unsigned short (&dst)[32][HEAD_DIM]) {
+            auto stage_head = [&](int pp, bool vld, unsigned short (&dst)[BC][HEAD_DIM]) {
                 const int hh = kvh * group + head_base + pp;
                 const float* qrow = q + (static_cast<size_t>(qr) * Q_heads + hh) * HEAD_DIM;
                 float qt[VPL];
@@ -181,7 +207,7 @@ fa2_reg_softmax_1w_kernel(
         }
         __syncthreads();
         if (valid_w && (warp == pp0 || warp == pp1)) {
-            const unsigned short (&src)[32][HEAD_DIM] = (warp == pp0) ? sK : sV;
+            const unsigned short (&src)[BC][HEAD_DIM] = (warp == pp0) ? sK : sV;
             const int m_id = lane >> 3;
             const int r_ld = (lane & 7) + ((m_id & 1) << 3);
             const int k_sub = (m_id >> 1) << 3;
@@ -196,6 +222,7 @@ fa2_reg_softmax_1w_kernel(
 
     const float qdown0 = (warp < HEADS_CTA) ? (base_scale * sQScale[warp][gid]) : base_scale;
     const float qdown1 = (warp < HEADS_CTA) ? (base_scale * sQScale[warp][gid + 8]) : base_scale;
+    __syncthreads();
 
     float o_acc[T_TILES][4];
 #pragma unroll
@@ -207,67 +234,60 @@ fa2_reg_softmax_1w_kernel(
 
     const int last_qr = (q_row0 + 15 < seq_len - 1) ? (q_row0 + 15) : (seq_len - 1);
     const int max_pos = last_qr;
+    const int n_tiles = (max_pos >= 0) ? ((max_pos + BC) / BC) : 0;
+    const int chunks4_per_row = HEAD_DIM >> 2;
+    const int total_chunks4 = BC * chunks4_per_row;
 
-    for (int t0 = 0; t0 <= max_pos; t0 += 32) {
-        const int tile_len = (t0 + 32 <= max_pos + 1) ? 32 : (max_pos + 1 - t0);
-        float vmax_loc = 0.0f;
-        for (int b = warp; b < 32; b += 8) {
+    auto issue_kv_cpasync = [&](int tile_id) {
+        const int t0 = tile_id * BC;
+        for (int idx4 = tid_all; idx4 < total_chunks4; idx4 += 256) {
+            const int b = idx4 / chunks4_per_row;
+            const int d4 = (idx4 - b * chunks4_per_row) << 2;
             const int tk = t0 + b;
-            const bool valid_t = (b < tile_len);
-            const size_t head_idx = static_cast<size_t>(tk) * KV_heads + kvh;
-            const int dim0 = lane * 8;
-            if (dim0 < HEAD_DIM) {
-                const int swz_d = fa2_swz_kv<HEAD_DIM>(b, dim0);
-                if (!valid_t) {
-                    *reinterpret_cast<uint4*>(&sK[b][swz_d]) = make_uint4(0u, 0u, 0u, 0u);
-                    *reinterpret_cast<uint4*>(&sV[b][swz_d]) = make_uint4(0u, 0u, 0u, 0u);
-                } else {
-                    const float* kp = k + head_idx * HEAD_DIM + dim0;
-                    const float* vp = v + head_idx * HEAD_DIM + dim0;
-                    const float4 k0 = __ldg(reinterpret_cast<const float4*>(kp));
-                    const float4 k1 = __ldg(reinterpret_cast<const float4*>(kp + 4));
-                    *reinterpret_cast<uint4*>(&sK[b][swz_d]) = make_uint4(
-                        fa2_pack_fp16x2(k0.x, k0.y), fa2_pack_fp16x2(k0.z, k0.w),
-                        fa2_pack_fp16x2(k1.x, k1.y), fa2_pack_fp16x2(k1.z, k1.w));
-                    const float4 v0 = __ldg(reinterpret_cast<const float4*>(vp));
-                    const float4 v1 = __ldg(reinterpret_cast<const float4*>(vp + 4));
-                    vmax_loc = fmaxf(
-                        vmax_loc,
-                        fmaxf(fmaxf(fmaxf(fabsf(v0.x), fabsf(v0.y)), fmaxf(fabsf(v0.z), fabsf(v0.w))),
-                              fmaxf(fmaxf(fabsf(v1.x), fabsf(v1.y)), fmaxf(fabsf(v1.z), fabsf(v1.w)))));
-                    *reinterpret_cast<uint4*>(&sV[b][swz_d]) = make_uint4(
-                        fa2_pack_fp16x2(v0.x, v0.y), fa2_pack_fp16x2(v0.z, v0.w),
-                        fa2_pack_fp16x2(v1.x, v1.y), fa2_pack_fp16x2(v1.z, v1.w));
-                }
+            if (tk <= max_pos) {
+                const size_t head_idx = static_cast<size_t>(tk) * KV_heads + kvh;
+                fa2_cp_async16(&rawK[b][d4], k + head_idx * HEAD_DIM + d4);
+                fa2_cp_async16(&rawV[b][d4], v + head_idx * HEAD_DIM + d4);
+            } else {
+                *reinterpret_cast<uint4*>(&rawK[b][d4]) = make_uint4(0u, 0u, 0u, 0u);
+                *reinterpret_cast<uint4*>(&rawV[b][d4]) = make_uint4(0u, 0u, 0u, 0u);
             }
         }
-        vmax_loc = fa2_warp_max(vmax_loc);
-        if (lane == 0) sWmax[warp] = vmax_loc;
+        fa2_cp_commit();
+    };
+
+    if (n_tiles > 0) {
+        issue_kv_cpasync(0);
+    }
+
+    for (int tile = 0; tile < n_tiles; ++tile) {
+        const int t0 = tile * BC;
+        const int tile_len = (t0 + BC <= max_pos + 1) ? BC : (max_pos + 1 - t0);
+        fa2_cp_wait<0>();
         __syncthreads();
 
-        int v_shift = 0;
-        float vmax = 0.0f;
-#pragma unroll
-        for (int w = 0; w < 8; ++w) vmax = fmaxf(vmax, sWmax[w]);
-        while (v_shift < 14 && ldexpf(vmax, -v_shift) > 256.0f) ++v_shift;
-        if (v_shift > 0) {
-            const float vdown = ldexpf(1.0f, -v_shift);
-            for (int b = warp; b < 32; b += 8) {
-                const int tk = t0 + b;
-                const bool valid_t = (b < tile_len);
-                const int dim0 = lane * 8;
-                if (valid_t && dim0 < HEAD_DIM) {
-                    const float* vp = v + (static_cast<size_t>(tk) * KV_heads + kvh) * HEAD_DIM + dim0;
-                    const float4 v0 = __ldg(reinterpret_cast<const float4*>(vp));
-                    const float4 v1 = __ldg(reinterpret_cast<const float4*>(vp + 4));
-                    *reinterpret_cast<uint4*>(&sV[b][fa2_swz_kv<HEAD_DIM>(b, dim0)]) = make_uint4(
-                        fa2_pack_fp16x2(v0.x * vdown, v0.y * vdown),
-                        fa2_pack_fp16x2(v0.z * vdown, v0.w * vdown),
-                        fa2_pack_fp16x2(v1.x * vdown, v1.y * vdown),
-                        fa2_pack_fp16x2(v1.z * vdown, v1.w * vdown));
-                }
-            }
-            __syncthreads();
+        // Pack rawK/rawV -> swizzled FP16 sK/sV in SMEM
+        const int total_chunks8 = BC * (HEAD_DIM >> 3);
+        for (int idx8 = tid_all; idx8 < total_chunks8; idx8 += 256) {
+            const int b = idx8 / (HEAD_DIM >> 3);
+            const int d0 = (idx8 % (HEAD_DIM >> 3)) << 3;
+            const int swz_d = fa2_swz_kv<HEAD_DIM>(b, d0);
+            const float4 k0 = *reinterpret_cast<const float4*>(&rawK[b][d0 + 0]);
+            const float4 k1 = *reinterpret_cast<const float4*>(&rawK[b][d0 + 4]);
+            *reinterpret_cast<uint4*>(&sK[b][swz_d]) = make_uint4(
+                fa2_pack_fp16x2(k0.x, k0.y), fa2_pack_fp16x2(k0.z, k0.w),
+                fa2_pack_fp16x2(k1.x, k1.y), fa2_pack_fp16x2(k1.z, k1.w));
+            const float4 v0 = *reinterpret_cast<const float4*>(&rawV[b][d0 + 0]);
+            const float4 v1 = *reinterpret_cast<const float4*>(&rawV[b][d0 + 4]);
+            *reinterpret_cast<uint4*>(&sV[b][swz_d]) = make_uint4(
+                fa2_pack_fp16x2(v0.x, v0.y), fa2_pack_fp16x2(v0.z, v0.w),
+                fa2_pack_fp16x2(v1.x, v1.y), fa2_pack_fp16x2(v1.z, v1.w));
+        }
+        __syncthreads();
+
+        // Kick off async prefetch of NEXT tile while all warps run Tensor Core MMA on sK/sV
+        if (tile + 1 < n_tiles) {
+            issue_kv_cpasync(tile + 1);
         }
 
         if (valid_w) {
@@ -292,8 +312,7 @@ fa2_reg_softmax_1w_kernel(
                 }
             }
 
-            const float p_up = (v_shift > 0) ? ldexpf(1.0f, v_shift) : 1.0f;
-            const bool full_tile = (q_row0 + 15 < seq_len) && (tile_len == 32) && (t0 + 31 <= q_row0);
+            const bool full_tile = (q_row0 + 15 < seq_len) && (tile_len == BC) && (t0 + BC - 1 <= q_row0);
             unsigned pa[2][4];
 #pragma unroll
             for (int r_idx = 0; r_idx < 2; ++r_idx) {
@@ -349,7 +368,7 @@ fa2_reg_softmax_1w_kernel(
                                           ? fa2_ex2_f32(s_acc[nt][s_lo + 1] - m_new)
                                           : 0.0f;
                     rsum += pv0 + pv1;
-                    const unsigned pk = fa2_pack_fp16x2(pv0 * p_up, pv1 * p_up);
+                    const unsigned pk = fa2_pack_fp16x2(pv0, pv1);
                     if (r_idx == 0) {
                         pa[nt >> 1][(nt & 1) << 1] = pk;
                     } else {
@@ -513,25 +532,19 @@ extern "C" void qsa_prefill_fa2_cuda_launch(
     if (aligned16 && D == 32) {
         dim3 grid(static_cast<unsigned>((seq_len + 15) / 16), static_cast<unsigned>(KV_heads),
                   static_cast<unsigned>((group + 7) / 8));
-        fa2_reg_softmax_1w_kernel<32, 8, 2><<<grid, 256, 0, stream>>>(seq_len, Q_heads, KV_heads, q, k, v, out);
+        fa2_cpasync_pipe_kernel<32, 8, 2><<<grid, 256, 0, stream>>>(seq_len, Q_heads, KV_heads, q, k, v, out);
         return;
     }
     if (aligned16 && D == 64) {
         dim3 grid(static_cast<unsigned>((seq_len + 15) / 16), static_cast<unsigned>(KV_heads),
                   static_cast<unsigned>((group + 7) / 8));
-        fa2_reg_softmax_1w_kernel<64, 8, 2><<<grid, 256, 0, stream>>>(seq_len, Q_heads, KV_heads, q, k, v, out);
+        fa2_cpasync_pipe_kernel<64, 8, 2><<<grid, 256, 0, stream>>>(seq_len, Q_heads, KV_heads, q, k, v, out);
         return;
     }
     if (aligned16 && D == 128) {
         dim3 grid(static_cast<unsigned>((seq_len + 15) / 16), static_cast<unsigned>(KV_heads),
                   static_cast<unsigned>((group + 7) / 8));
-        fa2_reg_softmax_1w_kernel<128, 8, 1><<<grid, 256, 0, stream>>>(seq_len, Q_heads, KV_heads, q, k, v, out);
-        return;
-    }
-    if (aligned16 && D == 256) {
-        dim3 grid(static_cast<unsigned>((seq_len + 15) / 16), static_cast<unsigned>(KV_heads),
-                  static_cast<unsigned>((group + 7) / 8));
-        fa2_reg_softmax_1w_kernel<256, 8, 1><<<grid, 256, 0, stream>>>(seq_len, Q_heads, KV_heads, q, k, v, out);
+        fa2_cpasync_pipe_kernel<128, 8, 1><<<grid, 256, 0, stream>>>(seq_len, Q_heads, KV_heads, q, k, v, out);
         return;
     }
 

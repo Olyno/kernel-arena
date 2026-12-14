@@ -964,5 +964,33 @@
     "contributor": "Olyno",
     "pr_number": 0,
     "origin": "internal"
+  },
+  {
+    "date": "2026-12-14",
+    "label": "SM121 (DGX Spark GB10) attention/qsa_prefill_fa2 2-Stage cp.async + SMEM Alias <=48 KiB",
+    "backend": "cuda_sm121",
+    "category": "attention",
+    "priority": "sm121_priority",
+    "algo": "attention/qsa_prefill_fa2",
+    "challenge": "qsa_prefill_fa2",
+    "speedup_x": 2.05,
+    "gain_label": "+104.7% faster",
+    "contributor": "Olyno",
+    "pr_number": 0,
+    "origin": "internal"
+  },
+  {
+    "date": "2026-12-14",
+    "label": "SM121 (DGX Spark GB10) recurrence/gdn_prefill_flashqla FP16 MMA + Double-Buffered cp.async",
+    "backend": "cuda_sm121",
+    "category": "recurrence",
+    "priority": "sm121_priority",
+    "algo": "recurrence/gdn_prefill_flashqla",
+    "challenge": "gdn_prefill_flashqla",
+    "speedup_x": 1.53,
+    "gain_label": "+53.2% faster",
+    "contributor": "Olyno",
+    "pr_number": 0,
+    "origin": "internal"
   }
 ]
