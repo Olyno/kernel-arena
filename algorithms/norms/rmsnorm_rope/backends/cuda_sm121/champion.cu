@@ -1,26 +1,23 @@
-// SM121 Challenger (`rmsnorm_rope_vec4`) for norms/rmsnorm_rope:
-// 1. Vectorized float4 __ldg loads for x & weight + float4 stores for out (4x fewer memory ops).
-// 2. Contiguous 4-element register RoPE pairs eliminate the __shfl_xor_sync(1) cross-lane exchange.
-// 3. Multi-warp CTAs (64 threads = 2 heads/CTA -> 64 balanced CTAs across 48 SMs). Zero spills.
+// SM121 Challenger (`rmsnorm_rope_3warp_43cta`) for norms/rmsnorm_rope:
+// 3 warps/CTA (96 threads -> 43 CTAs on B*H=128 = 1 wave across 43 SMs vs 32 SMs). Zero spills.
 #include <cuda_runtime.h>
 #include <math.h>
 #include <stdint.h>
 
 namespace {
 
-__global__ void __launch_bounds__(64, 4) rmsnorm_rope_vec4_d128_kernel(
-    int B, int H, int D, int rope_dim, float eps,
+__global__ void __launch_bounds__(96, 6) rmsnorm_rope_3warp_d128_kernel(
+    int total_bh, int H, int rope_dim, float eps,
     const float* __restrict__ x,
     const float* __restrict__ weight,
     const float* __restrict__ cos_tab,
     const float* __restrict__ sin_tab,
     float* __restrict__ out
 ) {
-    // Specialized fast path: D == 128 (4 floats/lane coalesced via float4), 2 warps/CTA
     const int warp_in_blk = static_cast<int>(threadIdx.x) >> 5;
     const int lane = static_cast<int>(threadIdx.x) & 31;
-    const int bh = static_cast<int>(blockIdx.x) * 2 + warp_in_blk;
-    if (bh >= B * H) return;
+    const int bh = static_cast<int>(blockIdx.x) * 3 + warp_in_blk;
+    if (bh >= total_bh) return;
 
     const int b = bh / H;
     const float4* __restrict__ x4 = reinterpret_cast<const float4*>(x + static_cast<size_t>(bh) * 128u);
@@ -60,12 +57,12 @@ __global__ void __launch_bounds__(64, 4) rmsnorm_rope_vec4_d128_kernel(
         const float* s_ptr = sin_tab + static_cast<size_t>(b) * half_rope;
         float r0 = xn0, r1 = xn1, r2 = xn2, r3 = xn3;
         if (d0 + 1 < rope_dim) {
-            const float cv = c_ptr[d0 >> 1], sv = s_ptr[d0 >> 1];
+            const float cv = __ldg(&c_ptr[d0 >> 1]), sv = __ldg(&s_ptr[d0 >> 1]);
             r0 = xn0 * cv - xn1 * sv;
             r1 = xn0 * sv + xn1 * cv;
         }
         if (d0 + 3 < rope_dim) {
-            const float cv = c_ptr[(d0 + 2) >> 1], sv = s_ptr[(d0 + 2) >> 1];
+            const float cv = __ldg(&c_ptr[(d0 + 2) >> 1]), sv = __ldg(&s_ptr[(d0 + 2) >> 1]);
             r2 = xn2 * cv - xn3 * sv;
             r3 = xn2 * sv + xn3 * cv;
         }
@@ -98,11 +95,10 @@ __global__ void __launch_bounds__(128) rmsnorm_rope_fb_kernel(
         const int d = lane + i * 32;
         if (d >= D) continue;
         const float xn = xv[i] * inv_rms * weight[d];
-        const float partner = __shfl_xor_sync(0xffffffffu, xn, 1);
         if (d < rope_dim) {
-            const int pair = d >> 1;
-            const float cv = c_ptr[pair], sv = s_ptr[pair];
-            out[base + d] = ((d & 1) == 0) ? (xn * cv - partner * sv) : (partner * sv + xn * cv);
+            const float partner = __shfl_xor_sync(0xffffffffu, xn, 1);
+            const float c = c_ptr[d >> 1], s = s_ptr[d >> 1];
+            out[base + d] = ((d & 1) == 0) ? (xn * c - partner * s) : (partner * s + xn * c);
         } else {
             out[base + d] = xn;
         }
@@ -116,12 +112,12 @@ extern "C" void rmsnorm_rope_cuda_launch(
     const float* x, const float* weight, const float* cos_tab, const float* sin_tab,
     float* out, cudaStream_t stream
 ) {
-    if (D == 128 && (rope_dim & 3) == 0 &&
-        ((((uintptr_t)x | (uintptr_t)weight | (uintptr_t)cos_tab | (uintptr_t)sin_tab | (uintptr_t)out) & 15u) == 0u)) {
-        rmsnorm_rope_vec4_d128_kernel<<<(B * H + 1) / 2, 64, 0, stream>>>(
-            B, H, D, rope_dim, eps, x, weight, cos_tab, sin_tab, out);
+    const int total_bh = B * H;
+    if (D == 128 && (rope_dim & 1) == 0 && ((((uintptr_t)x | (uintptr_t)weight | (uintptr_t)out) & 15u) == 0u)) {
+        rmsnorm_rope_3warp_d128_kernel<<<(total_bh + 2) / 3, 96, 0, stream>>>(
+            total_bh, H, rope_dim, eps, x, weight, cos_tab, sin_tab, out);
     } else {
-        rmsnorm_rope_fb_kernel<<<B * H, 32, 0, stream>>>(
+        rmsnorm_rope_fb_kernel<<<total_bh, 32, 0, stream>>>(
             B, H, D, rope_dim, eps, x, weight, cos_tab, sin_tab, out);
     }
 }

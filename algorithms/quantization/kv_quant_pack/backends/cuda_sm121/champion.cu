@@ -1,6 +1,5 @@
-// SM121 Challenger (`kv_quant_8grp`) for quantization/kv_quant_pack:
-// 8 groups/CTA (128 threads -> 64 balanced CTAs covering all 48 SMs), direct int8 rounding,
-// coalesced float4 __ldg / stores. Zero spills.
+// SM121 Challenger (`kv_quant_12grp_43cta`) for quantization/kv_quant_pack:
+// 12 groups/CTA (192 threads -> 43 CTAs on 512 groups = 1 wave across 43 SMs vs 32 or 64) + float4. Zero spills.
 #include <cuda_runtime.h>
 #include <math.h>
 #include <stdint.h>
@@ -9,14 +8,14 @@ namespace {
 
 constexpr float kInv127 = 1.0f / 127.0f;
 
-__global__ void __launch_bounds__(128, 4) kv_quant_g64_8grp_kernel(
+__global__ void __launch_bounds__(192, 4) kv_quant_g64_12grp_kernel(
     int total_groups,
     const float* __restrict__ k_src,
     float* __restrict__ out
 ) {
     const int hw_id = static_cast<int>(threadIdx.x >> 4);
     const int sub_lane = static_cast<int>(threadIdx.x & 15u);
-    const int g_idx = static_cast<int>(blockIdx.x) * 8 + hw_id;
+    const int g_idx = static_cast<int>(blockIdx.x) * 12 + hw_id;
     const bool active = (g_idx < total_groups);
 
     const size_t goff = static_cast<size_t>(g_idx) * 64u + static_cast<size_t>(sub_lane) * 4u;
@@ -68,7 +67,7 @@ extern "C" void kv_quant_pack_cuda_launch(
     const int total = rows * n_kv_heads * head_dim;
     const int total_groups = total / group_size;
     if (group_size == 64 && ((((uintptr_t)k_src | (uintptr_t)out) & 15u) == 0u)) {
-        kv_quant_g64_8grp_kernel<<<(total_groups + 7) / 8, 128, 0, stream>>>(total_groups, k_src, out);
+        kv_quant_g64_12grp_kernel<<<(total_groups + 11) / 12, 192, 0, stream>>>(total_groups, k_src, out);
     } else {
         kv_quant_fb2_kernel<<<total_groups, 32, 0, stream>>>(total_groups, group_size, k_src, out);
     }
