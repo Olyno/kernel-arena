@@ -3018,9 +3018,8 @@
     "gain_label": "+16.7% faster",
     "max_abs_err": 0.00013872,
     "rel_l2": 0.00039288,
-    "is_champion": true,
+    "is_champion": false,
     "badges": [
-      "CHAMPION",
       "SM121-PRIORITY",
       "ZERO-SPILL"
     ],
@@ -3659,6 +3658,34 @@
     ],
     "date": "2026-12-14",
     "notes": "Split-stage sK/sV cp.async overlap inside 48.0 KiB SMEM + 16B uint4 KV pre-cast stores (651.84->643.36 us Run 1, 644.13->637.02 us Run 2, 0 spills)",
+    "origin": "internal"
+  },
+  {
+    "id": "sub-137",
+    "algo": "recurrence/gdn_prefill_flashqla",
+    "challenge": "gdn_prefill_flashqla",
+    "category": "recurrence",
+    "priority": "sm121_priority",
+    "backend": "cuda_sm121",
+    "hardware": "SM121 (DGX Spark GB10)",
+    "kernel_file": "algorithms/recurrence/gdn_prefill_flashqla/backends/cuda_sm121/champion.cu",
+    "contributor": "Olyno",
+    "pr_number": 0,
+    "pr_url": "https://github.com/Olyno/kernel-arena/blob/main/algorithms/recurrence/gdn_prefill_flashqla/backends/cuda_sm121/champion.cu",
+    "latency_us": 263.744,
+    "throughput": "254.4 GB/s",
+    "speedup_x": 1.01,
+    "gain_label": "+1.0% faster",
+    "max_abs_err": 0.00013872,
+    "rel_l2": 0.00039288,
+    "is_champion": true,
+    "badges": [
+      "CHAMPION",
+      "SM121-PRIORITY",
+      "ZERO-SPILL"
+    ],
+    "date": "2026-12-14",
+    "notes": "Packed uint32 fq_a stores + in-place __hmul2 s_K pre-scale during s_MH barrier + parallel s_UR/s_A Recur staging + __ldg reads (281.47->276.74 us Run 1, 266.50->263.74 us Run 2, 0 spills)",
     "origin": "internal"
   }
 ]

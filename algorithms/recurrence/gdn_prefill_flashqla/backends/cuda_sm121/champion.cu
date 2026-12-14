@@ -274,16 +274,16 @@ flash_gdn2_prep_fp16_s128_kernel(
             continue;
         }
         const int tok = t0 + r;
-        const float bv = beta[static_cast<size_t>(tok) * H + h];
+        const float bv = __ldg(beta + static_cast<size_t>(tok) * H + h);
         if (lane == 0) {
-            const float av = alpha[static_cast<size_t>(tok) * H + h];
+            const float av = __ldg(alpha + static_cast<size_t>(tok) * H + h);
             smem.s_beta[r] = bv;
             smem.s_gate[r] = log2f(fmaxf(av, 1e-20f));
         }
         const size_t off = (static_cast<size_t>(tok) * H + h) * FG_D128 + d0;
-        const float4 k4 = *reinterpret_cast<const float4*>(k + off);
-        const float4 v4 = *reinterpret_cast<const float4*>(v + off);
-        const float4 q4 = *reinterpret_cast<const float4*>(q + off);
+        const float4 k4 = __ldg(reinterpret_cast<const float4*>(k + off));
+        const float4 v4 = __ldg(reinterpret_cast<const float4*>(v + off));
+        const float4 q4 = __ldg(reinterpret_cast<const float4*>(q + off));
         const uint2 kh = make_uint2(fg_pack_h2(k4.x, k4.y), fg_pack_h2(k4.z, k4.w));
         const uint2 qh = make_uint2(fg_pack_h2(q4.x, q4.y), fg_pack_h2(q4.z, q4.w));
         const uint2 vh = make_uint2(fg_pack_h2(v4.x * bv, v4.y * bv), fg_pack_h2(v4.z * bv, v4.w * bv));
@@ -328,10 +328,12 @@ flash_gdn2_prep_fp16_s128_kernel(
         const int c0 = n0 + tid4 * 2;
         const int c1 = c0 + 1;
         const size_t a_base = ch_idx * (FG_CHUNK * FG_CHUNK);
-        fq_a[a_base + static_cast<size_t>(r_lo) * FG_CHUNK + c0] = __float2half_rn((r_lo < len && r_lo >= c0) ? (a_sc0 * fg_ex2(smem.s_cg[r_lo + 1] - smem.s_cg[c0 + 1])) : 0.0f);
-        fq_a[a_base + static_cast<size_t>(r_lo) * FG_CHUNK + c1] = __float2half_rn((r_lo < len && r_lo >= c1) ? (a_sc1 * fg_ex2(smem.s_cg[r_lo + 1] - smem.s_cg[c1 + 1])) : 0.0f);
-        fq_a[a_base + static_cast<size_t>(r_hi) * FG_CHUNK + c0] = __float2half_rn((r_hi < len && r_hi >= c0) ? (a_sc2 * fg_ex2(smem.s_cg[r_hi + 1] - smem.s_cg[c0 + 1])) : 0.0f);
-        fq_a[a_base + static_cast<size_t>(r_hi) * FG_CHUNK + c1] = __float2half_rn((r_hi < len && r_hi >= c1) ? (a_sc3 * fg_ex2(smem.s_cg[r_hi + 1] - smem.s_cg[c1 + 1])) : 0.0f);
+        const float a00 = (r_lo < len && r_lo >= c0) ? (a_sc0 * fg_ex2(smem.s_cg[r_lo + 1] - smem.s_cg[c0 + 1])) : 0.0f;
+        const float a01 = (r_lo < len && r_lo >= c1) ? (a_sc1 * fg_ex2(smem.s_cg[r_lo + 1] - smem.s_cg[c1 + 1])) : 0.0f;
+        const float a10 = (r_hi < len && r_hi >= c0) ? (a_sc2 * fg_ex2(smem.s_cg[r_hi + 1] - smem.s_cg[c0 + 1])) : 0.0f;
+        const float a11 = (r_hi < len && r_hi >= c1) ? (a_sc3 * fg_ex2(smem.s_cg[r_hi + 1] - smem.s_cg[c1 + 1])) : 0.0f;
+        *reinterpret_cast<unsigned*>(fq_a + a_base + static_cast<size_t>(r_lo) * FG_CHUNK + c0) = fg_pack_h2(a00, a01);
+        *reinterpret_cast<unsigned*>(fq_a + a_base + static_cast<size_t>(r_hi) * FG_CHUNK + c0) = fg_pack_h2(a10, a11);
 
         smem.s_M[r_lo][c0] = (r_lo < len && r_lo > c0)
                                  ? (d0 * smem.s_beta[r_lo] * fg_ex2(smem.s_cg[r_lo + 1] - smem.s_cg[c0 + 1]))
@@ -350,10 +352,23 @@ flash_gdn2_prep_fp16_s128_kernel(
 
     fg_invert_32x32_tril(smem.s_M, smem.s_tmp, len, tx, warp, lane);
 
-    // Stage s_Q alias as FP16 T_M[32][32+8] so U & W MMAs use m16n8k16 seamlessly
+    // Stage s_Q alias as FP16 T_M[32][32+8] AND pre-scale s_K by s_beta_exp in-place within the same barrier.
     __half (*s_MH)[FG_CHUNK + 8] = reinterpret_cast<__half (*)[FG_CHUNK + 8]>(&smem.s_Q[0][0]);
     for (int r = warp; r < FG_CHUNK; r += 8) {
         s_MH[r][lane] = __float2half_rn(smem.s_M[r][lane]);
+    }
+    for (int idx = tx; idx < 512; idx += 256) {
+        const int r = idx >> 4;
+        const int d = (idx & 15) << 3;
+        const __half2 b2 = __half2half2(__float2half_rn(smem.s_beta_exp[r]));
+        const int sd = fg_swz128(r, d);
+        uint4 v4 = *reinterpret_cast<const uint4*>(&smem.s_K[r][sd]);
+        __half2* p2 = reinterpret_cast<__half2*>(&v4);
+        p2[0] = __hmul2(p2[0], b2);
+        p2[1] = __hmul2(p2[1], b2);
+        p2[2] = __hmul2(p2[2], b2);
+        p2[3] = __hmul2(p2[3], b2);
+        *reinterpret_cast<uint4*>(&smem.s_K[r][sd]) = v4;
     }
     __syncthreads();
 
@@ -376,14 +391,8 @@ flash_gdn2_prep_fp16_s128_kernel(
             const unsigned bu1 = fg_pack_hh(smem.s_Vbeta[kr1][fg_swz128(kr1, nc)], smem.s_Vbeta[kr1 + 1][fg_swz128(kr1 + 1, nc)]);
             fg_mma_m16n8k16_f16(u0, u1, u2, u3, a0, a1, a2, a3, bu0, bu1);
 
-            const float s0 = smem.s_beta_exp[kr0];
-            const float s1 = smem.s_beta_exp[kr0 + 1];
-            const float s2 = smem.s_beta_exp[kr1];
-            const float s3 = smem.s_beta_exp[kr1 + 1];
-            const unsigned bw0 = fg_pack_h2(__half2float(smem.s_K[kr0][fg_swz128(kr0, nc)]) * s0,
-                                            __half2float(smem.s_K[kr0 + 1][fg_swz128(kr0 + 1, nc)]) * s1);
-            const unsigned bw1 = fg_pack_h2(__half2float(smem.s_K[kr1][fg_swz128(kr1, nc)]) * s2,
-                                            __half2float(smem.s_K[kr1 + 1][fg_swz128(kr1 + 1, nc)]) * s3);
+            const unsigned bw0 = fg_pack_hh(smem.s_K[kr0][fg_swz128(kr0, nc)], smem.s_K[kr0 + 1][fg_swz128(kr0 + 1, nc)]);
+            const unsigned bw1 = fg_pack_hh(smem.s_K[kr1][fg_swz128(kr1, nc)], smem.s_K[kr1 + 1][fg_swz128(kr1 + 1, nc)]);
             fg_mma_m16n8k16_f16(w0, w1, w2, w3, a0, a1, a2, a3, bw0, bw1);
         }
         const int c0 = n0 + tid4 * 2;
@@ -486,9 +495,8 @@ flash_gdn2_recur_fp16_pipe_kernel(
         const size_t ch_idx = static_cast<size_t>(c) * H + h;
         const size_t slab_base = ch_idx * FG_CHUNK * FG_D128;
 
-        // Load U (FP16 -> FP32 s_UR), A (FP32 -> FP16 s_A), and cg
+        // Load U (tx<128) and cp.async A (tx>=128) in parallel across all 8 warps!
         if (tx < 128) {
-            // 32 rows * 32 cols = 1024 halfs = 128 chunks of 8 halfs -> load via __ldg half4
             const int r = tx >> 2;
             const int c8 = (tx & 3) << 3;
             const uint4 u4 = __ldg(reinterpret_cast<const uint4*>(
@@ -496,14 +504,14 @@ flash_gdn2_recur_fp16_pipe_kernel(
             const __half* hp = reinterpret_cast<const __half*>(&u4);
 #pragma unroll
             for (int e = 0; e < 8; ++e) smem.s_UR[r][c8 + e] = __half2float(hp[e]);
-        }
-        if (tx < 128) {
-            const int r = tx >> 2;
-            const int c8 = (tx & 3) << 3;
+        } else {
+            const int t2 = tx - 128;
+            const int r = t2 >> 2;
+            const int c8 = (t2 & 3) << 3;
             fg_cp16(&smem.s_A[r][c8], fq_a + ch_idx * (FG_CHUNK * FG_CHUNK) + static_cast<size_t>(r) * FG_CHUNK + c8);
         }
         if (tx < FG_CHUNK + 1) {
-            smem.s_cg[tx] = fq_cg[ch_idx * (FG_CHUNK + 1) + tx];
+            smem.s_cg[tx] = __ldg(fq_cg + ch_idx * (FG_CHUNK + 1) + tx);
         }
         fg_cp_wait<0>();
         __syncthreads();
