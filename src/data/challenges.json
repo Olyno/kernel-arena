@@ -1248,5 +1248,50 @@
         "champion_file": "champion.c"
       }
     }
+  },
+  {
+    "id": "flagship_microloop",
+    "algo": "spec/flagship_microloop",
+    "issue": "CH-22",
+    "title": "Flagship MicroLoop + Dreamer DA",
+    "subtitle": "Fused single-row MicroLoop SwiGLU + Dreamer OASIS softmax1 cross-loop Depth Attention step for stateless speculative drafting.",
+    "category": "spec",
+    "category_label": "Speculative",
+    "priority": "sm121_priority",
+    "metric_unit": "us",
+    "geometry": {
+      "H": 2048,
+      "I": 2048,
+      "P": 4,
+      "n_heads": 16
+    },
+    "tolerances": {
+      "max_abs_err": 0.002,
+      "rel_l2": 0.001
+    },
+    "roofline_target": "Fused MicroLoop + OASIS Depth Attention",
+    "accent": "vermilion",
+    "engine_sources": [
+      "engine/cuda/nie_flagship.cu",
+      "engine/mtp/flagship.v"
+    ],
+    "champion_files": {
+      "cuda_sm121": "champion.cu",
+      "cpu": "champion.c"
+    },
+    "baselines": {
+      "cuda_sm121": {
+        "hardware": "SM121 (DGX Spark GB10)",
+        "latency_us": 798.88,
+        "throughput": "147.1 GB/s",
+        "champion_file": "champion.cu"
+      },
+      "cpu": {
+        "hardware": "Ryzen 7 7840U AVX-512",
+        "latency_us": 17.62,
+        "throughput": "6668.6 GB/s",
+        "champion_file": "champion.c"
+      }
+    }
   }
 ]

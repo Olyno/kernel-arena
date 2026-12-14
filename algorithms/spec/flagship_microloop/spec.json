@@ -1,0 +1,56 @@
+{
+  "id": "flagship_microloop",
+  "category": "spec",
+  "title": "Flagship MicroLoop + Dreamer DA",
+  "priority": "sm121_priority",
+  "summary": "Fused single-row MicroLoop SwiGLU + Dreamer OASIS softmax1 cross-loop Depth Attention step for stateless speculative drafting.",
+  "engine_sources": [
+    "engine/cuda/nie_flagship.cu",
+    "engine/mtp/flagship.v"
+  ],
+  "shapes": {
+    "target": {
+      "H": 2048,
+      "I": 2048,
+      "P": 4,
+      "n_heads": 16
+    },
+    "verify": {
+      "H": 64,
+      "I": 64,
+      "P": 3,
+      "n_heads": 4
+    }
+  },
+  "seed": 4247,
+  "bytes_moved_target": 117500000,
+  "tolerances": {
+    "max_abs_err": 0.002,
+    "rel_l2": 0.001
+  },
+  "metric_unit": "us",
+  "c_abi": {
+    "symbol": "flagship_microloop_run",
+    "args": [
+      { "name": "H", "type": "int" },
+      { "name": "I", "type": "int" },
+      { "name": "P", "type": "int" },
+      { "name": "n_heads", "type": "int" },
+      { "name": "x", "type": "float*", "len_expr": "H", "init": { "kind": "uniform", "low": -1.0, "high": 1.0 } },
+      { "name": "rms_w", "type": "float*", "len_expr": "H", "init": { "kind": "uniform", "low": 0.5, "high": 1.5 } },
+      { "name": "w_gate", "type": "float*", "len_expr": "I*H", "init": { "kind": "uniform", "low": -0.08, "high": 0.08 } },
+      { "name": "w_up", "type": "float*", "len_expr": "I*H", "init": { "kind": "uniform", "low": -0.08, "high": 0.08 } },
+      { "name": "w_down", "type": "float*", "len_expr": "H*I", "init": { "kind": "uniform", "low": -0.08, "high": 0.08 } },
+      { "name": "hist", "type": "float*", "len_expr": "P*H", "init": { "kind": "uniform", "low": -1.0, "high": 1.0 } },
+      { "name": "w_q", "type": "float*", "len_expr": "H*H", "init": { "kind": "uniform", "low": -0.08, "high": 0.08 } },
+      { "name": "w_k", "type": "float*", "len_expr": "H*H", "init": { "kind": "uniform", "low": -0.08, "high": 0.08 } },
+      { "name": "w_v", "type": "float*", "len_expr": "H*H", "init": { "kind": "uniform", "low": -0.08, "high": 0.08 } },
+      { "name": "w_o", "type": "float*", "len_expr": "H*H", "init": { "kind": "uniform", "low": -0.08, "high": 0.08 } },
+      { "name": "out", "type": "float*", "role": "output", "len_expr": "H" }
+    ]
+  },
+  "target_backends": [
+    "cuda_sm121",
+    "cpu"
+  ]
+}

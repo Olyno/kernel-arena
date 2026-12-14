@@ -41,6 +41,7 @@ EXPECTED_ALGORITHMS = [
     ("quantization/kv_quant_pack", "sm121_priority"),
     ("quantization/wht_hadamard", "sm121_priority"),
     ("spec/dflash2_dspine", "sm121_priority"),
+    ("spec/flagship_microloop", "sm121_priority"),
     ("vision_media/vit_vision", "general"),
     ("vision_media/dit_video_attn", "sm121_priority"),
 ]
