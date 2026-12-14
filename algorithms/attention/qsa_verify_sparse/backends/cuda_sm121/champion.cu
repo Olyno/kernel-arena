@@ -54,6 +54,37 @@ __device__ __forceinline__ void vs_cp_wait() {
 #endif
 }
 
+
+template <int D>
+__device__ __forceinline__ int vs_swz(int row, int col8) {
+    constexpr int kMask = ((D >> 3) >= 8) ? 7 : ((D >> 3) - 1);
+    return (col8 ^ (row & kMask)) << 3;
+}
+
+__device__ __forceinline__ void vs_ldmatrix_x4(
+    const __half* smem_ptr, unsigned& r0, unsigned& r1, unsigned& r2, unsigned& r3
+) {
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 800
+    const unsigned sa = static_cast<unsigned>(__cvta_generic_to_shared(smem_ptr));
+    asm volatile("ldmatrix.sync.aligned.m8n8.x4.shared.b16 {%0, %1, %2, %3}, [%4];\n"
+                 : "=r"(r0), "=r"(r1), "=r"(r2), "=r"(r3) : "r"(sa));
+#else
+    (void)smem_ptr; r0 = r1 = r2 = r3 = 0u;
+#endif
+}
+
+__device__ __forceinline__ void vs_ldmatrix_x4_trans(
+    const __half* smem_ptr, unsigned& r0, unsigned& r1, unsigned& r2, unsigned& r3
+) {
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 800
+    const unsigned sa = static_cast<unsigned>(__cvta_generic_to_shared(smem_ptr));
+    asm volatile("ldmatrix.sync.aligned.m8n8.x4.trans.shared.b16 {%0, %1, %2, %3}, [%4];\n"
+                 : "=r"(r0), "=r"(r1), "=r"(r2), "=r"(r3) : "r"(sa));
+#else
+    (void)smem_ptr; r0 = r1 = r2 = r3 = 0u;
+#endif
+}
+
 __device__ __forceinline__ void vs_mma_m16n8k16_f16(
     float& d0, float& d1, float& d2, float& d3,
     unsigned a0, unsigned a1, unsigned a2, unsigned a3,
@@ -102,10 +133,10 @@ __global__ void __launch_bounds__(256) qsa_verify_mma_qt8_kernel(
     const int qh = kvh * gqa + warp;
     const bool valid_qt = (gid < q_tokens);
 
-    __shared__ __align__(16) float rawK[BC][D];
-    __shared__ __align__(16) float rawV[BC][D];
-    __shared__ __align__(16) __half sK[BC][D + 8];
-    __shared__ __align__(16) __half sV[BC][D + 8];
+    __shared__ __align__(16) float rawK[2][BC][D];
+    __shared__ __align__(16) float rawV[2][BC][D];
+    __shared__ __align__(16) __half sK[BC][D];
+    __shared__ __align__(16) __half sV[BC][D];
 
     unsigned q_reg[K_SLICES][2];
     if (act_w) {
@@ -138,7 +169,7 @@ __global__ void __launch_bounds__(256) qsa_verify_mma_qt8_kernel(
     const int tiles_per_page = (page_tokens + BC - 1) / BC;
     const int total_tiles = (p_end > p_start) ? ((p_end - p_start) * tiles_per_page) : 0;
 
-    auto issue_kv_tile = [&](int tile_idx) {
+    auto issue_kv_tile = [&](int tile_idx, int buf) {
         const int pi = p_start + tile_idx / tiles_per_page;
         const int pt0 = (tile_idx % tiles_per_page) * BC;
         const int pg = __ldg(sel_pages + kvh * n_sel_pages + pi);
@@ -149,54 +180,62 @@ __global__ void __launch_bounds__(256) qsa_verify_mma_qt8_kernel(
             const int pt = pt0 + dt;
             if (pt < page_tokens) {
                 const size_t off = pg_base + static_cast<size_t>(pt) * D + d4;
-                vs_cp16(&rawK[dt][d4], k_pages + off);
-                vs_cp16(&rawV[dt][d4], v_pages + off);
+                vs_cp16(&rawK[buf][dt][d4], k_pages + off);
+                vs_cp16(&rawV[buf][dt][d4], v_pages + off);
             } else {
-                *reinterpret_cast<uint4*>(&rawK[dt][d4]) = make_uint4(0u, 0u, 0u, 0u);
-                *reinterpret_cast<uint4*>(&rawV[dt][d4]) = make_uint4(0u, 0u, 0u, 0u);
+                *reinterpret_cast<uint4*>(&rawK[buf][dt][d4]) = make_uint4(0u, 0u, 0u, 0u);
+                *reinterpret_cast<uint4*>(&rawV[buf][dt][d4]) = make_uint4(0u, 0u, 0u, 0u);
             }
         }
         vs_cp_commit();
     };
 
-    if (total_tiles > 0) issue_kv_tile(0);
+    if (total_tiles > 0) issue_kv_tile(0, 0);
+    const int ldm_k_row = (lane & 7) + ((lane >> 4) << 3);
+    const int ldm_k_col8_off = (lane >> 3) & 1;
+    const int ldm_v_row = lane & 15;
+    const int ldm_v_col8_off = lane >> 4;
 
     for (int tile_idx = 0; tile_idx < total_tiles; ++tile_idx) {
+        const int cur = tile_idx & 1;
         const int pt0 = (tile_idx % tiles_per_page) * BC;
         const int valid = (page_tokens - pt0 < BC) ? (page_tokens - pt0) : BC;
-        vs_cp_wait<0>();
+        if (tile_idx + 1 < total_tiles) {
+            issue_kv_tile(tile_idx + 1, cur ^ 1);
+            vs_cp_wait<1>();
+        } else {
+            vs_cp_wait<0>();
+        }
         __syncthreads();
 
         for (int idx8 = tid_all; idx8 < BC * D8_PER_ROW; idx8 += 256) {
             const int dt = idx8 / D8_PER_ROW;
-            const int d8 = (idx8 - dt * D8_PER_ROW) << 3;
-            const float4 k0 = *reinterpret_cast<const float4*>(&rawK[dt][d8 + 0]);
-            const float4 k1 = *reinterpret_cast<const float4*>(&rawK[dt][d8 + 4]);
-            *reinterpret_cast<uint4*>(&sK[dt][d8]) = make_uint4(
+            const int col8 = idx8 - dt * D8_PER_ROW;
+            const int d8 = col8 << 3;
+            const int swz = vs_swz<D>(dt, col8);
+            const float4 k0 = *reinterpret_cast<const float4*>(&rawK[cur][dt][d8 + 0]);
+            const float4 k1 = *reinterpret_cast<const float4*>(&rawK[cur][dt][d8 + 4]);
+            *reinterpret_cast<uint4*>(&sK[dt][swz]) = make_uint4(
                 vs_pack_h2(k0.x, k0.y), vs_pack_h2(k0.z, k0.w),
                 vs_pack_h2(k1.x, k1.y), vs_pack_h2(k1.z, k1.w));
-            const float4 v0 = *reinterpret_cast<const float4*>(&rawV[dt][d8 + 0]);
-            const float4 v1 = *reinterpret_cast<const float4*>(&rawV[dt][d8 + 4]);
-            *reinterpret_cast<uint4*>(&sV[dt][d8]) = make_uint4(
+            const float4 v0 = *reinterpret_cast<const float4*>(&rawV[cur][dt][d8 + 0]);
+            const float4 v1 = *reinterpret_cast<const float4*>(&rawV[cur][dt][d8 + 4]);
+            *reinterpret_cast<uint4*>(&sV[dt][swz]) = make_uint4(
                 vs_pack_h2(v0.x, v0.y), vs_pack_h2(v0.z, v0.w),
                 vs_pack_h2(v1.x, v1.y), vs_pack_h2(v1.z, v1.w));
         }
         __syncthreads();
-
-        if (tile_idx + 1 < total_tiles) issue_kv_tile(tile_idx + 1);
 
         if (act_w) {
             float s0 = 0.0f, s1 = 0.0f, d2_u = 0.0f, d3_u = 0.0f;
             float s2 = 0.0f, s3 = 0.0f, d2b_u = 0.0f, d3b_u = 0.0f;
 #pragma unroll
             for (int ks = 0; ks < K_SLICES; ++ks) {
-                const int d0 = ks * 16 + tid4 * 2;
-                const unsigned kb0_a = *reinterpret_cast<const unsigned*>(&sK[gid][d0]);
-                const unsigned kb1_a = *reinterpret_cast<const unsigned*>(&sK[gid][d0 + 8]);
+                unsigned kb0_a, kb1_a, kb0_b, kb1_b;
+                vs_ldmatrix_x4(&sK[ldm_k_row][vs_swz<D>(ldm_k_row, ks * 2 + ldm_k_col8_off)],
+                               kb0_a, kb1_a, kb0_b, kb1_b);
                 vs_mma_m16n8k16_f16(s0, s1, d2_u, d3_u,
                                     q_reg[ks][0], 0u, q_reg[ks][1], 0u, kb0_a, kb1_a);
-                const unsigned kb0_b = *reinterpret_cast<const unsigned*>(&sK[8 + gid][d0]);
-                const unsigned kb1_b = *reinterpret_cast<const unsigned*>(&sK[8 + gid][d0 + 8]);
                 vs_mma_m16n8k16_f16(s2, s3, d2b_u, d3b_u,
                                     q_reg[ks][0], 0u, q_reg[ks][1], 0u, kb0_b, kb1_b);
             }
@@ -226,17 +265,18 @@ __global__ void __launch_bounds__(256) qsa_verify_mma_qt8_kernel(
             const unsigned pa2 = vs_pack_h2(p2, p3);
 
 #pragma unroll
-            for (int t = 0; t < T_TILES; ++t) {
-                o_acc[t][0] *= alpha;
-                o_acc[t][1] *= alpha;
-                const int d_col = t * 8 + gid;
-                const __half2 hvb0 = __halves2half2(sV[tid4 * 2][d_col], sV[tid4 * 2 + 1][d_col]);
-                const __half2 hvb1 = __halves2half2(sV[8 + tid4 * 2][d_col], sV[8 + tid4 * 2 + 1][d_col]);
-                const unsigned ub0 = *reinterpret_cast<const unsigned*>(&hvb0);
-                const unsigned ub1 = *reinterpret_cast<const unsigned*>(&hvb1);
+            for (int t = 0; t < T_TILES; t += 2) {
+                o_acc[t][0] *= alpha; o_acc[t][1] *= alpha;
+                o_acc[t + 1][0] *= alpha; o_acc[t + 1][1] *= alpha;
+                unsigned vb0, vb1, vb2, vb3;
+                vs_ldmatrix_x4_trans(&sV[ldm_v_row][vs_swz<D>(ldm_v_row, t + ldm_v_col8_off)],
+                                     vb0, vb1, vb2, vb3);
                 float tmp2 = 0.0f, tmp3 = 0.0f;
                 vs_mma_m16n8k16_f16(o_acc[t][0], o_acc[t][1], tmp2, tmp3,
-                                    pa0, 0u, pa2, 0u, ub0, ub1);
+                                    pa0, 0u, pa2, 0u, vb0, vb1);
+                float tmp2b = 0.0f, tmp3b = 0.0f;
+                vs_mma_m16n8k16_f16(o_acc[t + 1][0], o_acc[t + 1][1], tmp2b, tmp3b,
+                                    pa0, 0u, pa2, 0u, vb2, vb3);
             }
         }
         __syncthreads();

@@ -1230,5 +1230,33 @@
     "contributor": "Olyno",
     "pr_number": 0,
     "origin": "internal"
+  },
+  {
+    "date": "2026-12-14",
+    "label": "SM121 (DGX Spark GB10) vision_media/dit_video_attn BR=128 Direct + INT4/INT8 __byte_perm",
+    "backend": "cuda_sm121",
+    "category": "vision_media",
+    "priority": "sm121_priority",
+    "algo": "vision_media/dit_video_attn",
+    "challenge": "dit_video_attn",
+    "speedup_x": 1.28,
+    "gain_label": "+28.4% faster",
+    "contributor": "Olyno",
+    "pr_number": 0,
+    "origin": "internal"
+  },
+  {
+    "date": "2026-12-14",
+    "label": "SM121 (DGX Spark GB10) attention/qsa_verify_sparse 2-Stage cp.async + ldmatrix.x4/.x4.trans",
+    "backend": "cuda_sm121",
+    "category": "attention",
+    "priority": "sm121_priority",
+    "algo": "attention/qsa_verify_sparse",
+    "challenge": "qsa_verify_sparse",
+    "speedup_x": 1.07,
+    "gain_label": "+6.6% faster",
+    "contributor": "Olyno",
+    "pr_number": 0,
+    "origin": "internal"
   }
 ]

@@ -1,7 +1,8 @@
-// SM121 Challenger (`dit_br64_prmt`) for vision_media/dit_video_attn:
-// Upgrades br64_x4_ex2 with branch-free vectorized INT8->FP16x2 unpack via 0x6480 IEEE-FP16 magic
-// bias + __byte_perm + __hsub2 (3 hardware ops for 2 int8->fp16 conversions vs 12 FP32 cvts)
-// and uint4 16B loads from rawK/rawV. Zero spills.
+// SM121 Challenger (`dit_br128_direct`) for vision_media/dit_video_attn:
+// Doubles Q-tile BR=64 -> BR=128 (8 warps = 256 threads/CTA, 2 CTAs/SM -> 2x warp occupancy),
+// stages sQ[128][128] (32 KiB) + sK[32][128] (8 KiB) + sV[32][128] (8 KiB) = 48 KiB SMEM,
+// cuts global KV reads & i8/i4 unpacks by 2x, removes rawK/rawV SMEM staging + 1 barrier/tile,
+// uses branch-free __byte_perm 0x6480/0x6408 for both INT8 and INT4, and float2 output stores.
 #include <cuda_fp16.h>
 #include <cuda_runtime.h>
 #include <math.h>
@@ -48,30 +49,27 @@ __device__ __forceinline__ uint32_t pack_f2_h2(float x, float y) {
     return *reinterpret_cast<const uint32_t*>(&h2);
 }
 
-// Fast exact INT8x4 -> two packed __half2 via FP16 exponent=25 (0x6400 = 1024.0) bias trick:
-// (0x6400 | (int8 ^ 0x80)) - 1152.0 == float16(int8) exactly for all [-128, 127].
 __device__ __forceinline__ uint2 i8x4_to_h2x2(uint32_t u) {
     const uint32_t ub = u ^ 0x80808080u;
     const uint32_t raw0 = __byte_perm(ub, 0x0064u, 0x4140);
     const uint32_t raw1 = __byte_perm(ub, 0x0064u, 0x4342);
-    const __half2 magic = __half2half2(__ushort_as_half(0x6480u));  // 1152.0
+    const __half2 magic = __half2half2(__ushort_as_half(0x6480u));
     const __half2 h0 = __hsub2(*reinterpret_cast<const __half2*>(&raw0), magic);
     const __half2 h1 = __hsub2(*reinterpret_cast<const __half2*>(&raw1), magic);
     return make_uint2(*reinterpret_cast<const uint32_t*>(&h0), *reinterpret_cast<const uint32_t*>(&h1));
 }
 
-__device__ __forceinline__ void cp_async16(void* smem_ptr, const void* glob_ptr) {
-    asm volatile("cp.async.ca.shared.global [%0], [%1], 16;\n"
-                 :: "r"(smem_u32(smem_ptr)), "l"(glob_ptr) : "memory");
-}
-
-__device__ __forceinline__ void cp_async_commit() {
-    asm volatile("cp.async.commit_group;\n" ::: "memory");
-}
-
-template <int N_WAIT>
-__device__ __forceinline__ void cp_async_wait() {
-    asm volatile("cp.async.wait_group %0;\n" :: "n"(N_WAIT) : "memory");
+__device__ __forceinline__ uint2 i4x4_to_h2x2(uint32_t u) {
+    const uint32_t ub = u ^ 0x80808080u;
+    const uint32_t neg = (~ub) & 0x80808080u;
+    const uint32_t add = (neg >> 3) - (neg >> 7);
+    const uint32_t q = ((ub + add) >> 4) & 0x0F0F0F0Fu;
+    const uint32_t raw0 = __byte_perm(q, 0x0064u, 0x4140);
+    const uint32_t raw1 = __byte_perm(q, 0x0064u, 0x4342);
+    const __half2 magic = __half2half2(__ushort_as_half(0x6408u));
+    const __half2 h0 = __hsub2(*reinterpret_cast<const __half2*>(&raw0), magic);
+    const __half2 h1 = __hsub2(*reinterpret_cast<const __half2*>(&raw1), magic);
+    return make_uint2(*reinterpret_cast<const uint32_t*>(&h0), *reinterpret_cast<const uint32_t*>(&h1));
 }
 
 template <int D_CONST>
@@ -81,7 +79,7 @@ __device__ __forceinline__ int swz_d_h(int row, int col8) {
 }
 
 template <int D_CONST, int BC_CONST>
-__global__ void __launch_bounds__(128, 2) dit_br64_prmt_kernel(
+__global__ void __launch_bounds__(256, 2) dit_br128_direct_kernel(
     int seq_len, int heads, int tile_tokens,
     const float* __restrict__ q,
     const int8_t* __restrict__ k_q,
@@ -91,7 +89,7 @@ __global__ void __launch_bounds__(128, 2) dit_br64_prmt_kernel(
     const uint8_t* __restrict__ tile_prec,
     float* __restrict__ out
 ) {
-    static constexpr int BR = 64;
+    static constexpr int BR = 128;
     static constexpr int N_KTILES = D_CONST / 16;
     static constexpr int N_BTILES = BC_CONST / 8;
     static constexpr int N_OTILES = D_CONST / 8;
@@ -100,8 +98,6 @@ __global__ void __launch_bounds__(128, 2) dit_br64_prmt_kernel(
     __shared__ __align__(16) __half sQ[BR][D_CONST];
     __shared__ __align__(16) __half sK[BC_CONST][D_CONST];
     __shared__ __align__(16) __half sV[BC_CONST][D_CONST];
-    __shared__ __align__(16) int8_t rawK[2][BC_CONST * D_CONST];
-    __shared__ __align__(16) int8_t rawV[2][BC_CONST * D_CONST];
 
     const int tid = static_cast<int>(threadIdx.x);
     const int warp = tid >> 5;
@@ -118,7 +114,7 @@ __global__ void __launch_bounds__(128, 2) dit_br64_prmt_kernel(
 
     const float q_scale = rsqrtf(static_cast<float>(D_CONST)) * 1.4426950408889634f;
     const int q_quads = (BR * D_CONST) >> 2;
-    for (int i4 = tid; i4 < q_quads; i4 += 128) {
+    for (int i4 = tid; i4 < q_quads; i4 += 256) {
         const int r = i4 / (D_CONST >> 2);
         const int col4 = i4 % (D_CONST >> 2);
         const int qr = q_cta_base + r;
@@ -130,6 +126,7 @@ __global__ void __launch_bounds__(128, 2) dit_br64_prmt_kernel(
             pack_f2_h2(f4.x * q_scale, f4.y * q_scale),
             pack_f2_h2(f4.z * q_scale, f4.w * q_scale));
     }
+    __syncthreads();
 
     float o_acc[N_OTILES][4];
 #pragma unroll
@@ -140,25 +137,7 @@ __global__ void __launch_bounds__(128, 2) dit_br64_prmt_kernel(
     float m0 = -1e30f, l0 = 0.0f;
     float m1 = -1e30f, l1 = 0.0f;
     const int n_tiles = seq_len / tile_tokens;
-    const int kv_chunks16 = (BC_CONST * D_CONST) >> 4;
     const int kv_octs = (BC_CONST * D_CONST) >> 3;
-
-    auto issue_tile_async = [&](int tile_id, int buf_id) {
-        if (tile_id >= n_tiles) return;
-        for (int c16 = tid; c16 < kv_chunks16; c16 += 128) {
-            const int dt = c16 / (D_CONST >> 4);
-            const int d16 = (c16 % (D_CONST >> 4)) * 16;
-            const int tk = tile_id * tile_tokens + dt;
-            const size_t kv_off = (static_cast<size_t>(tk) * heads + h) * D_CONST + d16;
-            const int s_off = dt * D_CONST + d16;
-            cp_async16(&rawK[buf_id][s_off], k_q + kv_off);
-            cp_async16(&rawV[buf_id][s_off], v_q + kv_off);
-        }
-        cp_async_commit();
-    };
-
-    if (n_tiles > 0) issue_tile_async(0, 0);
-    __syncthreads();
 
     const int ldm_q_row = warp * 16 + (lane & 15);
     const int ldm_q_col_off = (lane >> 4) & 1;
@@ -168,16 +147,6 @@ __global__ void __launch_bounds__(128, 2) dit_br64_prmt_kernel(
     const int ldm_v_col_off = lane >> 4;
 
     for (int tile = 0; tile < n_tiles; ++tile) {
-        const int cur = tile & 1;
-        const int nxt = cur ^ 1;
-        if (tile + 1 < n_tiles) {
-            issue_tile_async(tile + 1, nxt);
-            cp_async_wait<1>();
-        } else {
-            cp_async_wait<0>();
-        }
-        __syncthreads();
-
         const size_t tile_idx = static_cast<size_t>(tile) * heads + h;
         const uint8_t is_int8 = __ldg(tile_prec + tile_idx);
         const float ks = __ldg(k_scale + tile_idx);
@@ -185,44 +154,20 @@ __global__ void __launch_bounds__(128, 2) dit_br64_prmt_kernel(
         const float ks_eff = (is_int8 != 0u) ? ks : (16.0f * ks);
         const float vs_eff = (is_int8 != 0u) ? vs : (16.0f * vs);
 
-        if (is_int8 != 0u) {
-            for (int idx8 = tid; idx8 < kv_octs; idx8 += 128) {
-                const int dt = idx8 / (D_CONST >> 3);
-                const int col8 = idx8 % (D_CONST >> 3);
-                const int swz = swz_d_h<D_CONST>(dt, col8);
-                const uint2 k2 = reinterpret_cast<const uint2*>(rawK[cur])[idx8];
-                const uint2 v2 = reinterpret_cast<const uint2*>(rawV[cur])[idx8];
-                const uint2 kh0 = i8x4_to_h2x2(k2.x), kh1 = i8x4_to_h2x2(k2.y);
-                const uint2 vh0 = i8x4_to_h2x2(v2.x), vh1 = i8x4_to_h2x2(v2.y);
-                *reinterpret_cast<uint4*>(&sK[dt][swz]) = make_uint4(kh0.x, kh0.y, kh1.x, kh1.y);
-                *reinterpret_cast<uint4*>(&sV[dt][swz]) = make_uint4(vh0.x, vh0.y, vh1.x, vh1.y);
-            }
-        } else {
-            for (int idx8 = tid; idx8 < kv_octs; idx8 += 128) {
-                const int dt = idx8 / (D_CONST >> 3);
-                const int col8 = idx8 % (D_CONST >> 3);
-                const int swz = swz_d_h<D_CONST>(dt, col8);
-                const uint2 k2 = reinterpret_cast<const uint2*>(rawK[cur])[idx8];
-                const uint2 v2 = reinterpret_cast<const uint2*>(rawV[cur])[idx8];
-                const int8_t kb0 = static_cast<int8_t>(k2.x & 0xFFu), kb1 = static_cast<int8_t>((k2.x >> 8) & 0xFFu);
-                const int8_t kb2 = static_cast<int8_t>((k2.x >> 16) & 0xFFu), kb3 = static_cast<int8_t>(k2.x >> 24);
-                const int8_t kb4 = static_cast<int8_t>(k2.y & 0xFFu), kb5 = static_cast<int8_t>((k2.y >> 8) & 0xFFu);
-                const int8_t kb6 = static_cast<int8_t>((k2.y >> 16) & 0xFFu), kb7 = static_cast<int8_t>(k2.y >> 24);
-                const int8_t vb0 = static_cast<int8_t>(v2.x & 0xFFu), vb1 = static_cast<int8_t>((v2.x >> 8) & 0xFFu);
-                const int8_t vb2 = static_cast<int8_t>((v2.x >> 16) & 0xFFu), vb3 = static_cast<int8_t>(v2.x >> 24);
-                const int8_t vb4 = static_cast<int8_t>(v2.y & 0xFFu), vb5 = static_cast<int8_t>((v2.y >> 8) & 0xFFu);
-                const int8_t vb6 = static_cast<int8_t>((v2.y >> 16) & 0xFFu), vb7 = static_cast<int8_t>(v2.y >> 24);
-                *reinterpret_cast<uint4*>(&sK[dt][swz]) = make_uint4(
-                    pack_f2_h2(static_cast<float>(div16_trunc(kb0)), static_cast<float>(div16_trunc(kb1))),
-                    pack_f2_h2(static_cast<float>(div16_trunc(kb2)), static_cast<float>(div16_trunc(kb3))),
-                    pack_f2_h2(static_cast<float>(div16_trunc(kb4)), static_cast<float>(div16_trunc(kb5))),
-                    pack_f2_h2(static_cast<float>(div16_trunc(kb6)), static_cast<float>(div16_trunc(kb7))));
-                *reinterpret_cast<uint4*>(&sV[dt][swz]) = make_uint4(
-                    pack_f2_h2(static_cast<float>(div16_trunc(vb0)), static_cast<float>(div16_trunc(vb1))),
-                    pack_f2_h2(static_cast<float>(div16_trunc(vb2)), static_cast<float>(div16_trunc(vb3))),
-                    pack_f2_h2(static_cast<float>(div16_trunc(vb4)), static_cast<float>(div16_trunc(vb5))),
-                    pack_f2_h2(static_cast<float>(div16_trunc(vb6)), static_cast<float>(div16_trunc(vb7))));
-            }
+        for (int idx8 = tid; idx8 < kv_octs; idx8 += 256) {
+            const int dt = idx8 / (D_CONST >> 3);
+            const int col8 = idx8 % (D_CONST >> 3);
+            const int tk = tile * tile_tokens + dt;
+            const size_t kv_off = (static_cast<size_t>(tk) * heads + h) * D_CONST + col8 * 8;
+            const uint2 k2 = __ldg(reinterpret_cast<const uint2*>(k_q + kv_off));
+            const uint2 v2 = __ldg(reinterpret_cast<const uint2*>(v_q + kv_off));
+            const uint2 kh0 = (is_int8 != 0u) ? i8x4_to_h2x2(k2.x) : i4x4_to_h2x2(k2.x);
+            const uint2 kh1 = (is_int8 != 0u) ? i8x4_to_h2x2(k2.y) : i4x4_to_h2x2(k2.y);
+            const uint2 vh0 = (is_int8 != 0u) ? i8x4_to_h2x2(v2.x) : i4x4_to_h2x2(v2.x);
+            const uint2 vh1 = (is_int8 != 0u) ? i8x4_to_h2x2(v2.y) : i4x4_to_h2x2(v2.y);
+            const int swz = swz_d_h<D_CONST>(dt, col8);
+            *reinterpret_cast<uint4*>(&sK[dt][swz]) = make_uint4(kh0.x, kh0.y, kh1.x, kh1.y);
+            *reinterpret_cast<uint4*>(&sV[dt][swz]) = make_uint4(vh0.x, vh0.y, vh1.x, vh1.y);
         }
         __syncthreads();
 
@@ -320,16 +265,14 @@ __global__ void __launch_bounds__(128, 2) dit_br64_prmt_kernel(
         const size_t out0 = (static_cast<size_t>(row0) * heads + h) * D_CONST;
         for (int on = 0; on < N_OTILES; ++on) {
             const int d = on * 8 + kpair;
-            out[out0 + d + 0] = o_acc[on][0] * inv0;
-            out[out0 + d + 1] = o_acc[on][1] * inv0;
+            *reinterpret_cast<float2*>(out + out0 + d) = make_float2(o_acc[on][0] * inv0, o_acc[on][1] * inv0);
         }
     }
     if (row1 < seq_len) {
         const size_t out1 = (static_cast<size_t>(row1) * heads + h) * D_CONST;
         for (int on = 0; on < N_OTILES; ++on) {
             const int d = on * 8 + kpair;
-            out[out1 + d + 0] = o_acc[on][2] * inv1;
-            out[out1 + d + 1] = o_acc[on][3] * inv1;
+            *reinterpret_cast<float2*>(out + out1 + d) = make_float2(o_acc[on][2] * inv1, o_acc[on][3] * inv1);
         }
     }
 }
@@ -390,13 +333,14 @@ extern "C" void dit_video_attn_cuda_launch(
     const float* k_scale, const float* v_scale, const uint8_t* tile_prec,
     float* out, cudaStream_t stream
 ) {
-    if (D == 128 && tile_tokens == 32 && (seq_len % tile_tokens == 0)) {
-        dim3 grid((seq_len + 63) / 64, heads);
-        dit_br64_prmt_kernel<128, 32><<<grid, 128, 0, stream>>>(
+    const bool aligned = ((((uintptr_t)q | (uintptr_t)k_q | (uintptr_t)v_q | (uintptr_t)out) & 15u) == 0u);
+    if (aligned && D == 128 && tile_tokens == 32 && (seq_len % tile_tokens == 0)) {
+        dim3 grid((seq_len + 127) / 128, heads);
+        dit_br128_direct_kernel<128, 32><<<grid, 256, 0, stream>>>(
             seq_len, heads, tile_tokens, q, k_q, v_q, k_scale, v_scale, tile_prec, out);
-    } else if (D == 32 && tile_tokens == 16 && (seq_len % tile_tokens == 0)) {
-        dim3 grid((seq_len + 63) / 64, heads);
-        dit_br64_prmt_kernel<32, 16><<<grid, 128, 0, stream>>>(
+    } else if (aligned && D == 32 && tile_tokens == 16 && (seq_len % tile_tokens == 0)) {
+        dim3 grid((seq_len + 127) / 128, heads);
+        dit_br128_direct_kernel<32, 16><<<grid, 256, 0, stream>>>(
             seq_len, heads, tile_tokens, q, k_q, v_q, k_scale, v_scale, tile_prec, out);
     } else {
         dim3 grid(seq_len, heads);
