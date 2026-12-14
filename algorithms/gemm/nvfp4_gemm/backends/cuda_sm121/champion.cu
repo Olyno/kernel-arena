@@ -1,7 +1,6 @@
-// SM121 Challenger (`nvfp4_bm64_bn64_splitk3`) for gemm/nvfp4_gemm:
-// Launches grid=(N/64, M/64, SplitK=3) -> 64*3 = 192 CTAs = exact 4 CTAs/SM on 48 SMs
-// (zero wave tail!), keeping 1x DRAM weight+scale reads, XOR-swizzled sA + ldmatrix.x4,
-// direct SMEM broadcast scale reads, and lightweight float4 partial reduction.
+// SM121 Challenger (`nvfp4_3stage_2cta`) for gemm/nvfp4_gemm:
+// 3-stage cp.async pipeline for sB+sSB + double-buffered XOR-swizzled sA + uint32_t coalesced sB loads
+// at __launch_bounds__(256, 2) -> 2 CTAs/SM = 96 CTAs/wave -> 192 CTAs (Split-K=3) in 2 exact full waves.
 #include <cuda_fp16.h>
 #include <cuda_runtime.h>
 #include <stdint.h>
@@ -10,13 +9,13 @@ namespace {
 
 constexpr int NV4_SPLIT_K = 3;
 
-struct Nvfp4SplitKSmem {
-    __align__(16) __half sA[2][64][64];     // 16,384 B (XOR-swizzled)
-    __align__(16) uint8_t sB[2][64][48];    //  6,144 B
-    __align__(16) float sSB[2][64][4];      //  2,048 B
+struct Nvfp4Smem3Stage {
+    __align__(16) __half sA[3][64][64];     // 24,576 B (XOR-swizzled)
+    __align__(16) uint8_t sB[3][64][48];    //  9,216 B
+    __align__(16) float sSB[3][64][4];      //  3,072 B
 };
-static_assert(sizeof(Nvfp4SplitKSmem) <= 28u * 1024u,
-              "Nvfp4SplitKSmem exceeds 28 KiB SMEM limit");
+static_assert(sizeof(Nvfp4Smem3Stage) <= 40u * 1024u,
+              "Nvfp4Smem3Stage exceeds 40 KiB SMEM limit");
 
 __device__ __forceinline__ int nv4_swz64h(int row, int col) {
     return col ^ ((row & 7) << 3);
@@ -99,8 +98,8 @@ __device__ __forceinline__ void nv4_mma_m16n8k16_f16(
 }
 
 template <int SPLIT_K>
-__global__ void __launch_bounds__(256, 3)
-nvfp4_bm64_bn64_splitk_kernel(
+__global__ void __launch_bounds__(256, 2)
+nvfp4_bm64_bn64_3stage_kernel(
     int M, int N, int K,
     const float* __restrict__ a,
     const uint8_t* __restrict__ b_packed,
@@ -112,8 +111,8 @@ nvfp4_bm64_bn64_splitk_kernel(
     const int warp = tx >> 5;
     const int tid = lane & 3;
     const int gid = lane >> 2;
-    const int wt = warp >> 2;   // 0..1 -> 32 M rows/warp (mt=0..1)
-    const int wf = warp & 3;    // 0..3 -> 16 N cols/warp (ni=0..1)
+    const int wt = warp >> 2;
+    const int wf = warp & 3;
     const int n_base = static_cast<int>(blockIdx.x) * 64;
     const int m_base = static_cast<int>(blockIdx.y) * 64;
     const int kz = (SPLIT_K > 1) ? static_cast<int>(blockIdx.z) : 0;
@@ -126,10 +125,10 @@ nvfp4_bm64_bn64_splitk_kernel(
     const size_t half_k = static_cast<size_t>(K >> 1);
     const int groups = K >> 4;
 
-    __shared__ Nvfp4SplitKSmem smem;
+    __shared__ Nvfp4Smem3Stage smem;
 
     auto load_stage = [&](int local_st, int global_st) {
-        const int buf = local_st & 1;
+        const int buf = local_st % 3;
         const size_t kbyte = static_cast<size_t>(global_st) * 32u;
         const int g0 = global_st * 4;
 
@@ -173,10 +172,11 @@ nvfp4_bm64_bn64_splitk_kernel(
             }
             *reinterpret_cast<uint2*>(&smem.sA[buf][ar][nv4_swz64h(ar, aq)]) = h2_pair;
         }
+        nv4_cp_commit();
     };
 
-    load_stage(0, st_beg);
-    nv4_cp_commit();
+    const int preload = (nst < 2) ? nst : 2;
+    for (int i = 0; i < preload; ++i) load_stage(i, st_beg + i);
 
     float acc[2][2][4] = {};
     const int m0 = wt * 32;
@@ -184,17 +184,20 @@ nvfp4_bm64_bn64_splitk_kernel(
     const int r_ld_off = (lane & 7) + ((m_id & 1) << 3);
     const int c_sub = (m_id >> 1) << 3;
 
+    int cur_buf = 0;
     for (int lst = 0; lst < nst; ++lst) {
-        if (lst + 1 < nst) {
-            load_stage(lst + 1, st_beg + lst + 1);
-            nv4_cp_commit();
-            nv4_cp_wait<1>();
+        if (lst + 2 < nst) {
+            load_stage(lst + 2, st_beg + lst + 2);
+            nv4_cp_wait<2>();
         } else {
-            nv4_cp_wait<0>();
+            const int rem = nst - 1 - lst;
+            if (rem == 1) nv4_cp_wait<1>();
+            else nv4_cp_wait<0>();
         }
         __syncthreads();
 
-        const int cur = lst & 1;
+        const int cur = cur_buf;
+        cur_buf = (cur_buf == 2) ? 0 : (cur_buf + 1);
 #pragma unroll
         for (int sub = 0; sub < 4; ++sub) {
             const int k_off = sub * 16;
@@ -209,8 +212,10 @@ nvfp4_bm64_bn64_splitk_kernel(
             for (int ni = 0; ni < 2; ++ni) {
                 const int n_base_loc = wf * 16 + ni * 8;
                 const int n_loc = n_base_loc + gid;
-                const unsigned b0 = nv4_e2m1x2_to_f16x2_bits(smem.sB[cur][n_loc][sub * 8 + tid]);
-                const unsigned b1 = nv4_e2m1x2_to_f16x2_bits(smem.sB[cur][n_loc][sub * 8 + 4 + tid]);
+                const uint32_t bpack0 = *reinterpret_cast<const uint32_t*>(&smem.sB[cur][n_loc][sub * 8]);
+                const uint32_t bpack1 = *reinterpret_cast<const uint32_t*>(&smem.sB[cur][n_loc][sub * 8 + 4]);
+                const unsigned b0 = nv4_e2m1x2_to_f16x2_bits((bpack0 >> (tid * 8)) & 0xFFu);
+                const unsigned b1 = nv4_e2m1x2_to_f16x2_bits((bpack1 >> (tid * 8)) & 0xFFu);
                 const float sc0 = smem.sSB[cur][n_base_loc + tid * 2][sub];
                 const float sc1 = smem.sSB[cur][n_base_loc + tid * 2 + 1][sub];
 #pragma unroll
@@ -339,7 +344,7 @@ extern "C" void nvfp4_gemm_cuda_launch(
             }
             if (g_nv4_split_cap >= need) {
                 dim3 grid(static_cast<unsigned>((N + 63) / 64), static_cast<unsigned>((M + 63) / 64), NV4_SPLIT_K);
-                nvfp4_bm64_bn64_splitk_kernel<NV4_SPLIT_K><<<grid, 256, 0, stream>>>(
+                nvfp4_bm64_bn64_3stage_kernel<NV4_SPLIT_K><<<grid, 256, 0, stream>>>(
                     M, N, K, a, b_packed, b_scales, g_nv4_split_ws
                 );
                 const int MN = M * N;
@@ -349,7 +354,7 @@ extern "C" void nvfp4_gemm_cuda_launch(
             }
         }
         dim3 grid(static_cast<unsigned>((N + 63) / 64), static_cast<unsigned>((M + 63) / 64));
-        nvfp4_bm64_bn64_splitk_kernel<1><<<grid, 256, 0, stream>>>(
+        nvfp4_bm64_bn64_3stage_kernel<1><<<grid, 256, 0, stream>>>(
             M, N, K, a, b_packed, b_scales, out
         );
         return;

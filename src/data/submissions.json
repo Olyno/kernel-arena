@@ -3051,9 +3051,8 @@
     "gain_label": "+43.9% faster",
     "max_abs_err": 0.00349104,
     "rel_l2": 0.00018089,
-    "is_champion": true,
+    "is_champion": false,
     "badges": [
-      "CHAMPION",
       "SM121-PRIORITY",
       "ZERO-SPILL"
     ],
@@ -3337,6 +3336,34 @@
     ],
     "date": "2026-12-14",
     "notes": "32-CTA single wave (grid=(D/64, B*H)) with 128-bit float4 coalesced loads of S, warp-paired vertical shuffle reduction, and float4 output stores (4.54 -> 4.48 us, 0 spills)",
+    "origin": "internal"
+  },
+  {
+    "id": "sub-125",
+    "algo": "gemm/nvfp4_gemm",
+    "challenge": "nvfp4_gemm",
+    "category": "gemm",
+    "priority": "sm121_priority",
+    "backend": "cuda_sm121",
+    "hardware": "SM121 (DGX Spark GB10)",
+    "kernel_file": "algorithms/gemm/nvfp4_gemm/backends/cuda_sm121/champion.cu",
+    "contributor": "Olyno",
+    "pr_number": 0,
+    "pr_url": "https://github.com/Olyno/kernel-arena/blob/main/algorithms/gemm/nvfp4_gemm/backends/cuda_sm121/champion.cu",
+    "latency_us": 65.024,
+    "throughput": "18577.1 GB/s",
+    "speedup_x": 1.09,
+    "gain_label": "+8.9% faster",
+    "max_abs_err": 0.00349104,
+    "rel_l2": 0.00018089,
+    "is_champion": true,
+    "badges": [
+      "CHAMPION",
+      "SM121-PRIORITY",
+      "ZERO-SPILL"
+    ],
+    "date": "2026-12-14",
+    "notes": "3-stage cp.async pipeline + uint32_t coalesced sB loads + __launch_bounds__(256, 2) eliminating the 48-CTA Split-K=3 wave tail (70.78 -> 65.02 us, 0 spills)",
     "origin": "internal"
   }
 ]
