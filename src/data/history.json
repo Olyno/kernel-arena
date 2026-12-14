@@ -1664,5 +1664,19 @@
     "contributor": "Olyno",
     "pr_number": 0,
     "origin": "internal"
+  },
+  {
+    "date": "2026-12-14",
+    "label": "SM121 (DGX Spark GB10) norms/hyper_mixer Single-Launch Atomic L2 Split-K Fusion",
+    "backend": "cuda_sm121",
+    "category": "norms",
+    "priority": "sm121_priority",
+    "algo": "norms/hyper_mixer",
+    "challenge": "hyper_mixer",
+    "speedup_x": 1.11,
+    "gain_label": "+11.2% faster",
+    "contributor": "Olyno",
+    "pr_number": 0,
+    "origin": "internal"
   }
 ]

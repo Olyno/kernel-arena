@@ -3724,9 +3724,8 @@
     "gain_label": "+43.4% faster",
     "max_abs_err": 2.4e-07,
     "rel_l2": 3.3e-07,
-    "is_champion": true,
+    "is_champion": false,
     "badges": [
-      "CHAMPION",
       "SM121-PRIORITY",
       "ZERO-SPILL"
     ],
@@ -3927,6 +3926,34 @@
     ],
     "date": "2026-12-14",
     "notes": "16-thread half-warp coalesced float4 WHT-64 with in-register 4-point butterfly + 4 shuffle stages (4.608->4.544 us Run 1 +1.4%, 4.544->4.416 us Run 2 +2.9%, 0 spills)",
+    "origin": "internal"
+  },
+  {
+    "id": "sub-147",
+    "algo": "norms/hyper_mixer",
+    "challenge": "hyper_mixer",
+    "category": "norms",
+    "priority": "sm121_priority",
+    "backend": "cuda_sm121",
+    "hardware": "SM121 (DGX Spark GB10)",
+    "kernel_file": "algorithms/norms/hyper_mixer/backends/cuda_sm121/champion.cu",
+    "contributor": "Olyno",
+    "pr_number": 0,
+    "pr_url": "https://github.com/Olyno/kernel-arena/blob/main/algorithms/norms/hyper_mixer/backends/cuda_sm121/champion.cu",
+    "latency_us": 10.56,
+    "throughput": "198.6 GB/s",
+    "speedup_x": 1.11,
+    "gain_label": "+11.2% faster",
+    "max_abs_err": 2.7e-07,
+    "rel_l2": 3.1e-07,
+    "is_champion": true,
+    "badges": [
+      "CHAMPION",
+      "SM121-PRIORITY",
+      "ZERO-SPILL"
+    ],
+    "date": "2026-12-14",
+    "notes": "Single-launch fused split-K atomicAdd L2 accumulation (sk_per_s=24 -> 96 CTAs) + last-CTA RMSNorm/SiLU epilogue eliminating 384 KiB GMEM roundtrip and second kernel launch (11.712->10.720 us Run 1 +9.3%, 11.744->10.560 us Run 2 +11.2%, 0 spills)",
     "origin": "internal"
   }
 ]

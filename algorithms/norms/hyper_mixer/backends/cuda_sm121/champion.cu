@@ -1,40 +1,15 @@
-// SM121 Hyper-Mixer Challenger (`hyper_fp32_2k_db`):
-// Double-buffered SMEM + sk_per_s=32 (128 CTAs = all fit in 1 single wave @ 4 CTAs/SM max capacity,
-// exact power-of-two 4 tiles/CTA with zero integer divisions) overlapping next __ldg load
-// with pure-FP32 2x2 micro-tile compute (1 barrier/tile) + parallel 32-CTA coalesced reduction.
 #include <cuda_runtime.h>
 #include <math.h>
 #include <stdint.h>
 
 namespace {
 
-float* g_hm_part = nullptr;
-size_t g_hm_part_cap = 0;
-float* g_hm_ss = nullptr;
-size_t g_hm_ss_cap = 0;
+__device__ float g_hm_acc[8][32][32];
+__device__ float g_hm_ss[8][32];
+__device__ int g_hm_done = 0;
 
 float* g_hm_normed_fb = nullptr;
 size_t g_hm_normed_fb_cap = 0;
-
-bool ensure_fp32_buffers(int total_ctas) {
-    const size_t part_elems = static_cast<size_t>(total_ctas) * 1024u;
-    if (part_elems > g_hm_part_cap || g_hm_part == nullptr) {
-        if (g_hm_part) cudaFree(g_hm_part);
-        g_hm_part = nullptr;
-        g_hm_part_cap = 0;
-        if (cudaMalloc(reinterpret_cast<void**>(&g_hm_part), part_elems * sizeof(float)) != cudaSuccess) return false;
-        g_hm_part_cap = part_elems;
-    }
-    const size_t ss_elems = static_cast<size_t>(total_ctas) * 32u;
-    if (ss_elems > g_hm_ss_cap || g_hm_ss == nullptr) {
-        if (g_hm_ss) cudaFree(g_hm_ss);
-        g_hm_ss = nullptr;
-        g_hm_ss_cap = 0;
-        if (cudaMalloc(reinterpret_cast<void**>(&g_hm_ss), ss_elems * sizeof(float)) != cudaSuccess) return false;
-        g_hm_ss_cap = ss_elems;
-    }
-    return true;
-}
 
 bool ensure_normed_fb(size_t elems) {
     if (elems <= g_hm_normed_fb_cap && g_hm_normed_fb != nullptr) return true;
@@ -46,40 +21,43 @@ bool ensure_normed_fb(size_t elems) {
     return true;
 }
 
-__global__ void __launch_bounds__(256, 3) hyper_mixer_fp32_split_db_kernel(
+template <int SK_MAX>
+__global__ void __launch_bounds__(256, 3) hyper_mixer_fp32_fused_atomic_kernel(
     int rows, int hc, int hidden_size, int low_rank, int sk_per_s,
+    float eps, float silu_scale,
     const float* __restrict__ hidden,
     const float* __restrict__ norm_w,
     const float* __restrict__ down_w,
-    float* __restrict__ part_buf,
-    float* __restrict__ ss_buf
+    float* __restrict__ out
 ) {
     const int cta = static_cast<int>(blockIdx.x);
+    const int total_ctas = static_cast<int>(gridDim.x);
     const int s = cta / sk_per_s;
     const int sk_idx = cta - s * sk_per_s;
     const int tx = static_cast<int>(threadIdx.x);
 
     const int cols = hc * hidden_size;
-    const int tiles_per_s = hidden_size >> 4;  // BK = 16
+    const int tiles_per_s = hidden_size >> 4;
     const int t_start = (tiles_per_s * sk_idx) / sk_per_s;
     const int t_end = (tiles_per_s * (sk_idx + 1)) / sk_per_s;
     const int n_tiles = t_end - t_start;
 
-    // 18432 B SMEM -> fits 4-5 CTAs/SM on SM121.
     __shared__ __align__(16) float sA[2][16][36];
     __shared__ __align__(16) float sB[2][16][36];
+    __shared__ float sh_rinv[8][32];
+    __shared__ int sh_is_last;
 
     float c00 = 0.0f, c01 = 0.0f, c10 = 0.0f, c11 = 0.0f;
     float ss_acc = 0.0f;
 
     const float* __restrict__ norm_w_s = norm_w + static_cast<size_t>(s) * hidden_size;
-    const int ty = tx >> 4;   // 0..15 -> M rows (2*ty, 2*ty+1)
-    const int nx = tx & 15;   // 0..15 -> N cols (2*nx, 2*nx+1)
+    const int ty = tx >> 4;
+    const int nx = tx & 15;
 
     const bool is_a_loader = (tx < 128);
     const int lidx = tx & 127;
-    const int lr = lidx >> 2;         // 0..31
-    const int lc4 = (lidx & 3) << 2;  // 0, 4, 8, 12
+    const int lr = lidx >> 2;
+    const int lc4 = (lidx & 3) << 2;
     const size_t h_ptr_off = (static_cast<size_t>(lr) * hc + s) * hidden_size + lc4;
     const size_t w_ptr_off = static_cast<size_t>(lr) * cols + static_cast<size_t>(s) * hidden_size + lc4;
 
@@ -148,62 +126,54 @@ __global__ void __launch_bounds__(256, 3) hyper_mixer_fp32_split_db_kernel(
         sv += __shfl_xor_sync(0xffffffffu, sv, 1);
         sv += __shfl_xor_sync(0xffffffffu, sv, 2);
         if ((lidx & 3) == 0 && lr < rows) {
-            ss_buf[static_cast<size_t>(cta) * 32u + lr] = sv;
+            atomicAdd(&g_hm_ss[s][lr], sv);
         }
     }
 
-    float* my_part = part_buf + static_cast<size_t>(cta) * 1024u;
-    *reinterpret_cast<float2*>(&my_part[(ty * 2) * 32 + nx * 2]) = make_float2(c00, c01);
-    *reinterpret_cast<float2*>(&my_part[(ty * 2 + 1) * 32 + nx * 2]) = make_float2(c10, c11);
-}
-
-__global__ void __launch_bounds__(256) hyper_mixer_fp32_reduce_kernel(
-    int hc, int hidden_size, int low_rank, int sk_per_s, float eps, float silu_scale,
-    const float* __restrict__ part_buf,
-    const float* __restrict__ ss_buf,
-    float* __restrict__ out
-) {
-    const int r = static_cast<int>(blockIdx.x);
-    const int tx = static_cast<int>(threadIdx.x);
-    const int warp = tx >> 5;
-    const int lane = tx & 31;
-
-    __shared__ float sh_rinv[8];
-    __shared__ float sh_col[8][32];
-
-    if (warp < hc) {
-        float tot = 0.0f;
-        const int base_cta = warp * sk_per_s;
-        for (int k = lane; k < sk_per_s; k += 32) {
-            tot += ss_buf[static_cast<size_t>(base_cta + k) * 32u + r];
+    const int r0 = ty * 2;
+    const int n0 = nx * 2;
+    if (r0 < rows && n0 < low_rank) {
+        atomicAdd(&g_hm_acc[s][r0][n0], c00);
+        if (n0 + 1 < low_rank) atomicAdd(&g_hm_acc[s][r0][n0 + 1], c01);
+        if (r0 + 1 < rows) {
+            atomicAdd(&g_hm_acc[s][r0 + 1][n0], c10);
+            if (n0 + 1 < low_rank) atomicAdd(&g_hm_acc[s][r0 + 1][n0 + 1], c11);
         }
-#pragma unroll
-        for (int off = 16; off > 0; off >>= 1) tot += __shfl_xor_sync(0xffffffffu, tot, off);
-        if (lane == 0) {
-            sh_rinv[warp] = rsqrtf(tot / static_cast<float>(hidden_size) + eps);
-        }
+    }
+
+    __syncthreads();
+    __threadfence();
+    if (tx == 0) {
+        const int done = atomicAdd(&g_hm_done, 1) + 1;
+        sh_is_last = (done == total_ctas) ? 1 : 0;
+    }
+    __syncthreads();
+    if (!sh_is_last) return;
+
+    if (tx == 0) g_hm_done = 0;
+    const int n_ss = hc * rows;
+    const float inv_h = 1.0f / static_cast<float>(hidden_size);
+    for (int idx = tx; idx < n_ss; idx += 256) {
+        const int si = idx / rows;
+        const int r = idx - si * rows;
+        const float ss = g_hm_ss[si][r];
+        g_hm_ss[si][r] = 0.0f;
+        sh_rinv[si][r] = rsqrtf(ss * inv_h + eps);
     }
     __syncthreads();
 
-    float acc = 0.0f;
-    if (lane < low_rank) {
+    const int n_out = rows * low_rank;
+    for (int idx = tx; idx < n_out; idx += 256) {
+        const int r = idx / low_rank;
+        const int o = idx - r * low_rank;
+        float acc = 0.0f;
         for (int si = 0; si < hc; ++si) {
-            float sub_acc = 0.0f;
-            const int base_cta = si * sk_per_s;
-            for (int k = warp; k < sk_per_s; k += 8) {
-                sub_acc += part_buf[static_cast<size_t>(base_cta + k) * 1024u + r * 32 + lane];
-            }
-            acc = fmaf(sub_acc, sh_rinv[si], acc);
+            const float val = g_hm_acc[si][r][o];
+            g_hm_acc[si][r][o] = 0.0f;
+            acc = fmaf(val, sh_rinv[si][r], acc);
         }
-    }
-    sh_col[warp][lane] = acc;
-    __syncthreads();
-
-    if (warp == 0 && lane < low_rank) {
-        float sum = sh_col[0][lane] + sh_col[1][lane] + sh_col[2][lane] + sh_col[3][lane]
-                  + sh_col[4][lane] + sh_col[5][lane] + sh_col[6][lane] + sh_col[7][lane];
-        const float v = sum * silu_scale;
-        out[static_cast<size_t>(r) * low_rank + lane] = v / (1.0f + __expf(-v));
+        const float v = acc * silu_scale;
+        out[idx] = v / (1.0f + __expf(-v));
     }
 }
 
@@ -275,14 +245,10 @@ extern "C" void hyper_mixer_cuda_launch(
         const int tiles_per_s = hidden_size >> 4;
         const int sk_per_s = (tiles_per_s >= 24) ? 24 : ((tiles_per_s > 0) ? tiles_per_s : 1);
         const int total_ctas = hc * sk_per_s;
-        if (ensure_fp32_buffers(total_ctas)) {
-            hyper_mixer_fp32_split_db_kernel<<<total_ctas, 256, 0, stream>>>(
-                rows, hc, hidden_size, low_rank, sk_per_s, hidden, norm_w, down_w, g_hm_part, g_hm_ss);
-            hyper_mixer_fp32_reduce_kernel<<<rows, 256, 0, stream>>>(
-                hc, hidden_size, low_rank, sk_per_s, eps, 1.0f / static_cast<float>(hc),
-                g_hm_part, g_hm_ss, out);
-            return;
-        }
+        hyper_mixer_fp32_fused_atomic_kernel<24><<<total_ctas, 256, 0, stream>>>(
+            rows, hc, hidden_size, low_rank, sk_per_s, eps, 1.0f / static_cast<float>(hc),
+            hidden, norm_w, down_w, out);
+        return;
     }
 
     const size_t elems = static_cast<size_t>(rows) * hc * hidden_size;
