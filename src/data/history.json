@@ -1622,5 +1622,19 @@
     "contributor": "Olyno",
     "pr_number": 0,
     "origin": "internal"
+  },
+  {
+    "date": "2026-12-14",
+    "label": "SM121 (DGX Spark GB10) gemm/nvfp4_gemv 256-LUT + Persistent 2-Row ILP + __ldcs",
+    "backend": "cuda_sm121",
+    "category": "gemm",
+    "priority": "sm121_priority",
+    "algo": "gemm/nvfp4_gemv",
+    "challenge": "nvfp4_gemv",
+    "speedup_x": 1.02,
+    "gain_label": "+1.9% faster",
+    "contributor": "Olyno",
+    "pr_number": 0,
+    "origin": "internal"
   }
 ]

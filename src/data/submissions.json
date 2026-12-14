@@ -1596,9 +1596,8 @@
     "gain_label": "+26.8% faster",
     "max_abs_err": 2.86e-06,
     "rel_l2": 1.2e-07,
-    "is_champion": true,
+    "is_champion": false,
     "badges": [
-      "CHAMPION",
       "SM121-PRIORITY"
     ],
     "date": "2026-12-13",
@@ -3846,6 +3845,34 @@
     ],
     "date": "2026-12-14",
     "notes": "Hoisted float4 __ldg fetch_kv(g_tile+1) before QK^T/softmax/PV MMA to genuinely overlap double-buffered sK[2]/sV[2] loads with Tensor Core execution + balanced 12-split 48-CTA tile partition + cached per-KV-head sel_pages ptr (17.98->15.65 us Run 1, 17.82->14.85 us Run 2, 0 spills)",
+    "origin": "internal"
+  },
+  {
+    "id": "sub-144",
+    "algo": "gemm/nvfp4_gemv",
+    "challenge": "nvfp4_gemv",
+    "category": "gemm",
+    "priority": "sm121_priority",
+    "backend": "cuda_sm121",
+    "hardware": "SM121 (DGX Spark GB10)",
+    "kernel_file": "algorithms/gemm/nvfp4_gemv/backends/cuda_sm121/champion.cu",
+    "contributor": "Olyno",
+    "pr_number": 0,
+    "pr_url": "https://github.com/Olyno/kernel-arena/blob/main/algorithms/gemm/nvfp4_gemv/backends/cuda_sm121/champion.cu",
+    "latency_us": 152.864,
+    "throughput": "192.2 GB/s",
+    "speedup_x": 1.02,
+    "gain_label": "+1.9% faster",
+    "max_abs_err": 0.00965428,
+    "rel_l2": 0.00042039,
+    "is_champion": true,
+    "badges": [
+      "CHAMPION",
+      "SM121-PRIORITY",
+      "ZERO-SPILL"
+    ],
+    "date": "2026-12-14",
+    "notes": "Pre-populated 256-entry SMEM E2M1x2->FP16x2 LUT + __half2 sx[2048] + persistent 96-CTA warp-strided 2-row ILP with __ldcs uint4 w_packed & float2 scales (162.14->157.76 us Run 1 +2.8%, 155.81->152.86 us Run 2 +1.9%, 0 spills)",
     "origin": "internal"
   }
 ]
