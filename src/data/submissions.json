@@ -1877,9 +1877,8 @@
     "gain_label": "+0.0% baseline (GB10 measured)",
     "max_abs_err": 7.2e-07,
     "rel_l2": 1.2e-07,
-    "is_champion": true,
+    "is_champion": false,
     "badges": [
-      "CHAMPION",
       "ZERO-SPILL",
       "SM121-PRIORITY"
     ],
@@ -2059,9 +2058,8 @@
     "gain_label": "+0.0% baseline (GB10 measured)",
     "max_abs_err": 6e-08,
     "rel_l2": 5e-08,
-    "is_champion": true,
+    "is_champion": false,
     "badges": [
-      "CHAMPION",
       "ZERO-SPILL",
       "SM121-PRIORITY"
     ],
@@ -2163,9 +2161,8 @@
     "gain_label": "+11.5% faster",
     "max_abs_err": 0.0,
     "rel_l2": 0.0,
-    "is_champion": true,
+    "is_champion": false,
     "badges": [
-      "CHAMPION",
       "SM121-PRIORITY",
       "ZERO-SPILL"
     ],
@@ -2853,6 +2850,90 @@
     ],
     "date": "2026-12-14",
     "notes": "Specialized NE_PER_LANE=4 float4 coalesced loads + exp2f softmax + 2-warp CTAs + parallel Top-K output (6.59 -> 4.45 us, 0 spills)",
+    "origin": "internal"
+  },
+  {
+    "id": "sub-107",
+    "algo": "norms/rmsnorm_rope",
+    "challenge": "rmsnorm_rope",
+    "category": "norms",
+    "priority": "sm121_priority",
+    "backend": "cuda_sm121",
+    "hardware": "SM121 (DGX Spark GB10)",
+    "kernel_file": "algorithms/norms/rmsnorm_rope/backends/cuda_sm121/champion.cu",
+    "contributor": "Olyno",
+    "pr_number": 0,
+    "pr_url": "https://github.com/Olyno/kernel-arena/blob/main/algorithms/norms/rmsnorm_rope/backends/cuda_sm121/champion.cu",
+    "latency_us": 2.752,
+    "throughput": "952.6 GB/s",
+    "speedup_x": 1.64,
+    "gain_label": "+64.0% faster",
+    "max_abs_err": 7.2e-07,
+    "rel_l2": 1.2e-07,
+    "is_champion": true,
+    "badges": [
+      "CHAMPION",
+      "SM121-PRIORITY",
+      "ZERO-SPILL"
+    ],
+    "date": "2026-12-14",
+    "notes": "Vectorized float4 x/weight/out with in-register 4-element RoPE pairs (0 cross-lane shfl) + 2-warp CTAs (4.51 -> 2.75 us, 0 spills)",
+    "origin": "internal"
+  },
+  {
+    "id": "sub-108",
+    "algo": "spec/dflash2_dspine",
+    "challenge": "dflash2_dspine",
+    "category": "spec",
+    "priority": "sm121_priority",
+    "backend": "cuda_sm121",
+    "hardware": "SM121 (DGX Spark GB10)",
+    "kernel_file": "algorithms/spec/dflash2_dspine/backends/cuda_sm121/champion.cu",
+    "contributor": "Olyno",
+    "pr_number": 0,
+    "pr_url": "https://github.com/Olyno/kernel-arena/blob/main/algorithms/spec/dflash2_dspine/backends/cuda_sm121/champion.cu",
+    "latency_us": 3.264,
+    "throughput": "80.3 GB/s",
+    "speedup_x": 1.37,
+    "gain_label": "+37.3% faster",
+    "max_abs_err": 6e-08,
+    "rel_l2": 4e-08,
+    "is_champion": true,
+    "badges": [
+      "CHAMPION",
+      "SM121-PRIORITY",
+      "ZERO-SPILL"
+    ],
+    "date": "2026-12-14",
+    "notes": "128-thread 4-warp float4 __ldg reduction with self-parent skip and warp-0 final combine (4.48 -> 3.26 us, 0 spills)",
+    "origin": "internal"
+  },
+  {
+    "id": "sub-109",
+    "algo": "quantization/kv_quant_pack",
+    "challenge": "kv_quant_pack",
+    "category": "quantization",
+    "priority": "sm121_priority",
+    "backend": "cuda_sm121",
+    "hardware": "SM121 (DGX Spark GB10)",
+    "kernel_file": "algorithms/quantization/kv_quant_pack/backends/cuda_sm121/champion.cu",
+    "contributor": "Olyno",
+    "pr_number": 0,
+    "pr_url": "https://github.com/Olyno/kernel-arena/blob/main/algorithms/quantization/kv_quant_pack/backends/cuda_sm121/champion.cu",
+    "latency_us": 2.56,
+    "throughput": "102.4 GB/s",
+    "speedup_x": 1.2,
+    "gain_label": "+20.0% faster",
+    "max_abs_err": 0.0,
+    "rel_l2": 0.0,
+    "is_champion": true,
+    "badges": [
+      "CHAMPION",
+      "SM121-PRIORITY",
+      "ZERO-SPILL"
+    ],
+    "date": "2026-12-14",
+    "notes": "8-group/CTA 64-CTA SM-balanced half-warp float4 __ldg/stores with direct INT8 symmetric quantization (3.07 -> 2.56 us, 0 spills)",
     "origin": "internal"
   }
 ]

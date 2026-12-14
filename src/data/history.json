@@ -1104,5 +1104,47 @@
     "contributor": "Olyno",
     "pr_number": 0,
     "origin": "internal"
+  },
+  {
+    "date": "2026-12-14",
+    "label": "SM121 (DGX Spark GB10) norms/rmsnorm_rope Vectorized float4 + Register RoPE",
+    "backend": "cuda_sm121",
+    "category": "norms",
+    "priority": "sm121_priority",
+    "algo": "norms/rmsnorm_rope",
+    "challenge": "rmsnorm_rope",
+    "speedup_x": 1.64,
+    "gain_label": "+64.0% faster",
+    "contributor": "Olyno",
+    "pr_number": 0,
+    "origin": "internal"
+  },
+  {
+    "date": "2026-12-14",
+    "label": "SM121 (DGX Spark GB10) spec/dflash2_dspine 4-Warp float4 Reduction",
+    "backend": "cuda_sm121",
+    "category": "spec",
+    "priority": "sm121_priority",
+    "algo": "spec/dflash2_dspine",
+    "challenge": "dflash2_dspine",
+    "speedup_x": 1.37,
+    "gain_label": "+37.3% faster",
+    "contributor": "Olyno",
+    "pr_number": 0,
+    "origin": "internal"
+  },
+  {
+    "date": "2026-12-14",
+    "label": "SM121 (DGX Spark GB10) quantization/kv_quant_pack 8-Group SM-Balanced INT8",
+    "backend": "cuda_sm121",
+    "category": "quantization",
+    "priority": "sm121_priority",
+    "algo": "quantization/kv_quant_pack",
+    "challenge": "kv_quant_pack",
+    "speedup_x": 1.2,
+    "gain_label": "+20.0% faster",
+    "contributor": "Olyno",
+    "pr_number": 0,
+    "origin": "internal"
   }
 ]
