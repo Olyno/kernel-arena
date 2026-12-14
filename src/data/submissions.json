@@ -3180,9 +3180,8 @@
     "gain_label": "+18.1% faster",
     "max_abs_err": 2.4e-07,
     "rel_l2": 3.2e-07,
-    "is_champion": true,
+    "is_champion": false,
     "badges": [
-      "CHAMPION",
       "SM121-PRIORITY",
       "ZERO-SPILL"
     ],
@@ -3712,6 +3711,34 @@
     ],
     "date": "2026-12-14",
     "notes": "kSplits=24 (192 CTAs = 4 CTAs/SM, kMaxRegElems=32) halving Stage 1 CTA barrier overhead and halving Stage 2 candidate count (3072 -> 1536) to saturate 100% LPDDR5x bandwidth (23.94->17.86 us Run 1, 23.97->17.79 us Run 2, 0 spills)",
+    "origin": "internal"
+  },
+  {
+    "id": "sub-139",
+    "algo": "norms/hyper_mixer",
+    "challenge": "hyper_mixer",
+    "category": "norms",
+    "priority": "sm121_priority",
+    "backend": "cuda_sm121",
+    "hardware": "SM121 (DGX Spark GB10)",
+    "kernel_file": "algorithms/norms/hyper_mixer/backends/cuda_sm121/champion.cu",
+    "contributor": "Olyno",
+    "pr_number": 0,
+    "pr_url": "https://github.com/Olyno/kernel-arena/blob/main/algorithms/norms/hyper_mixer/backends/cuda_sm121/champion.cu",
+    "latency_us": 11.712,
+    "throughput": "179.1 GB/s",
+    "speedup_x": 1.43,
+    "gain_label": "+43.4% faster",
+    "max_abs_err": 2.4e-07,
+    "rel_l2": 3.3e-07,
+    "is_champion": true,
+    "badges": [
+      "CHAMPION",
+      "SM121-PRIORITY",
+      "ZERO-SPILL"
+    ],
+    "date": "2026-12-14",
+    "notes": "Algebraic 1-pass FP32 SIMT split-K (sk_per_s=24 -> 96 balanced CTAs, transposed padded sA/sB[2][16][36] double-buffered SMEM) factoring rinv outside dot-product + lock-free 32-CTA coalesced 8-warp reduction (16.77->11.58 us Run 1, 16.80->11.71 us Run 2, 0 spills)",
     "origin": "internal"
   }
 ]
