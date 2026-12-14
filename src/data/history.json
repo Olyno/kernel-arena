@@ -1048,5 +1048,61 @@
     "contributor": "Olyno",
     "pr_number": 0,
     "origin": "internal"
+  },
+  {
+    "date": "2026-12-14",
+    "label": "SM121 (DGX Spark GB10) vision_media/vit_vision 3-Term TF32 MMA + cp.async",
+    "backend": "cuda_sm121",
+    "category": "vision_media",
+    "priority": "general",
+    "algo": "vision_media/vit_vision",
+    "challenge": "vit_vision",
+    "speedup_x": 1.98,
+    "gain_label": "+97.6% faster",
+    "contributor": "Olyno",
+    "pr_number": 0,
+    "origin": "internal"
+  },
+  {
+    "date": "2026-12-14",
+    "label": "SM121 (DGX Spark GB10) gemm/fp8_gemv_gemm 3-Stage cp.async + ldmatrix m16n8k32",
+    "backend": "cuda_sm121",
+    "category": "gemm",
+    "priority": "sm121_priority",
+    "algo": "gemm/fp8_gemv_gemm",
+    "challenge": "fp8_gemv_gemm",
+    "speedup_x": 1.36,
+    "gain_label": "+36.2% faster",
+    "contributor": "Olyno",
+    "pr_number": 0,
+    "origin": "internal"
+  },
+  {
+    "date": "2026-12-14",
+    "label": "SM121 (DGX Spark GB10) recurrence/gdn_step Coalesced Column-Wise Algebraic Pass",
+    "backend": "cuda_sm121",
+    "category": "recurrence",
+    "priority": "sm121_priority",
+    "algo": "recurrence/gdn_step",
+    "challenge": "gdn_step",
+    "speedup_x": 1.45,
+    "gain_label": "+45.4% faster",
+    "contributor": "Olyno",
+    "pr_number": 0,
+    "origin": "internal"
+  },
+  {
+    "date": "2026-12-14",
+    "label": "SM121 (DGX Spark GB10) moe/topk_router Vectorized float4 + exp2f Top-K",
+    "backend": "cuda_sm121",
+    "category": "moe",
+    "priority": "general",
+    "algo": "moe/topk_router",
+    "challenge": "topk_router",
+    "speedup_x": 1.48,
+    "gain_label": "+48.2% faster",
+    "contributor": "Olyno",
+    "pr_number": 0,
+    "origin": "internal"
   }
 ]

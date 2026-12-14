@@ -1673,9 +1673,8 @@
     "gain_label": "+282.0% faster",
     "max_abs_err": 0.00416565,
     "rel_l2": 1.655e-05,
-    "is_champion": true,
+    "is_champion": false,
     "badges": [
-      "CHAMPION",
       "SM121-PRIORITY"
     ],
     "date": "2026-12-13",
@@ -1853,9 +1852,8 @@
     "gain_label": "+0.0% baseline (GB10 measured)",
     "max_abs_err": 4e-08,
     "rel_l2": 0.0,
-    "is_champion": true,
+    "is_champion": false,
     "badges": [
-      "CHAMPION",
       "ZERO-SPILL"
     ],
     "date": "2026-12-13",
@@ -1958,9 +1956,8 @@
     "gain_label": "+0.0% baseline (GB10 measured)",
     "max_abs_err": 1.8e-07,
     "rel_l2": 1.2e-07,
-    "is_champion": true,
+    "is_champion": false,
     "badges": [
-      "CHAMPION",
       "ZERO-SPILL",
       "SM121-PRIORITY"
     ],
@@ -2115,9 +2112,8 @@
     "gain_label": "+0.0% baseline (GB10 measured)",
     "max_abs_err": 5.4e-07,
     "rel_l2": 2e-07,
-    "is_champion": true,
+    "is_champion": false,
     "badges": [
-      "CHAMPION",
       "ZERO-SPILL"
     ],
     "date": "2026-12-13",
@@ -2747,6 +2743,116 @@
     ],
     "date": "2026-12-14",
     "notes": "96-CTA persistent grid + fused RMSNorm-SwiGLU + 32 KiB SMEM P-batched KV + __ldcs ILP=2 unroll (493.47 -> 479.97 us, 0 spills, max_abs_err 6e-08)",
+    "origin": "internal"
+  },
+  {
+    "id": "sub-103",
+    "algo": "vision_media/vit_vision",
+    "challenge": "vit_vision",
+    "category": "vision_media",
+    "priority": "general",
+    "backend": "cuda_sm121",
+    "hardware": "SM121 (DGX Spark GB10)",
+    "kernel_file": "algorithms/vision_media/vit_vision/backends/cuda_sm121/champion.cu",
+    "contributor": "Olyno",
+    "pr_number": 0,
+    "pr_url": "https://github.com/Olyno/kernel-arena/blob/main/algorithms/vision_media/vit_vision/backends/cuda_sm121/champion.cu",
+    "latency_us": 22.976,
+    "throughput": "194.0 GB/s",
+    "speedup_x": 1.98,
+    "gain_label": "+97.6% faster",
+    "max_abs_err": 6e-07,
+    "rel_l2": 2.7e-07,
+    "is_champion": true,
+    "badges": [
+      "CHAMPION",
+      "ZERO-SPILL"
+    ],
+    "date": "2026-12-14",
+    "notes": "3-term TF32 error-free split on mma.sync.m16n8k8 with 2-stage cp.async (BM=16 BN=64 BK=16) and exact erff GELU (45.41 -> 22.98 us, 0 spills, max_abs_err 6e-07)",
+    "origin": "internal"
+  },
+  {
+    "id": "sub-104",
+    "algo": "gemm/fp8_gemv_gemm",
+    "challenge": "fp8_gemv_gemm",
+    "category": "gemm",
+    "priority": "sm121_priority",
+    "backend": "cuda_sm121",
+    "hardware": "SM121 (DGX Spark GB10)",
+    "kernel_file": "algorithms/gemm/fp8_gemv_gemm/backends/cuda_sm121/champion.cu",
+    "contributor": "Olyno",
+    "pr_number": 0,
+    "pr_url": "https://github.com/Olyno/kernel-arena/blob/main/algorithms/gemm/fp8_gemv_gemm/backends/cuda_sm121/champion.cu",
+    "latency_us": 34.08,
+    "throughput": "553.8 GB/s",
+    "speedup_x": 1.36,
+    "gain_label": "+36.2% faster",
+    "max_abs_err": 0.00416565,
+    "rel_l2": 1.655e-05,
+    "is_champion": true,
+    "badges": [
+      "CHAMPION",
+      "SM121-PRIORITY",
+      "ZERO-SPILL"
+    ],
+    "date": "2026-12-14",
+    "notes": "3-stage cp.async pipeline + ldmatrix.m8n8.x4/x2 from swz64 SMEM feeding 3-term m16n8k32 E4M3 Tensor Core MMA (46.43 -> 34.08 us, 0 spills, max_abs_err 4.17e-3)",
+    "origin": "internal"
+  },
+  {
+    "id": "sub-105",
+    "algo": "recurrence/gdn_step",
+    "challenge": "gdn_step",
+    "category": "recurrence",
+    "priority": "sm121_priority",
+    "backend": "cuda_sm121",
+    "hardware": "SM121 (DGX Spark GB10)",
+    "kernel_file": "algorithms/recurrence/gdn_step/backends/cuda_sm121/champion.cu",
+    "contributor": "Olyno",
+    "pr_number": 0,
+    "pr_url": "https://github.com/Olyno/kernel-arena/blob/main/algorithms/recurrence/gdn_step/backends/cuda_sm121/champion.cu",
+    "latency_us": 4.512,
+    "throughput": "1815.6 GB/s",
+    "speedup_x": 1.45,
+    "gain_label": "+45.4% faster",
+    "max_abs_err": 1.8e-07,
+    "rel_l2": 1.4e-07,
+    "is_champion": true,
+    "badges": [
+      "CHAMPION",
+      "SM121-PRIORITY",
+      "ZERO-SPILL"
+    ],
+    "date": "2026-12-14",
+    "notes": "Algebraic single-pass factorization with warp-coalesced column reads (128B transactions) and SMEM multi-warp reduction (6.56 -> 4.51 us, 0 spills)",
+    "origin": "internal"
+  },
+  {
+    "id": "sub-106",
+    "algo": "moe/topk_router",
+    "challenge": "topk_router",
+    "category": "moe",
+    "priority": "general",
+    "backend": "cuda_sm121",
+    "hardware": "SM121 (DGX Spark GB10)",
+    "kernel_file": "algorithms/moe/topk_router/backends/cuda_sm121/champion.cu",
+    "contributor": "Olyno",
+    "pr_number": 0,
+    "pr_url": "https://github.com/Olyno/kernel-arena/blob/main/algorithms/moe/topk_router/backends/cuda_sm121/champion.cu",
+    "latency_us": 4.448,
+    "throughput": "18.4 GB/s",
+    "speedup_x": 1.48,
+    "gain_label": "+48.2% faster",
+    "max_abs_err": 4e-08,
+    "rel_l2": 0.0,
+    "is_champion": true,
+    "badges": [
+      "CHAMPION",
+      "ZERO-SPILL"
+    ],
+    "date": "2026-12-14",
+    "notes": "Specialized NE_PER_LANE=4 float4 coalesced loads + exp2f softmax + 2-warp CTAs + parallel Top-K output (6.59 -> 4.45 us, 0 spills)",
     "origin": "internal"
   }
 ]
