@@ -1580,5 +1580,19 @@
     "contributor": "Olyno",
     "pr_number": 0,
     "origin": "internal"
+  },
+  {
+    "date": "2026-12-14",
+    "label": "SM121 (DGX Spark GB10) recurrence/short_conv 2x Temporal Unroll + 96-CTA 2D float4",
+    "backend": "cuda_sm121",
+    "category": "recurrence",
+    "priority": "general",
+    "algo": "recurrence/short_conv",
+    "challenge": "short_conv",
+    "speedup_x": 1.43,
+    "gain_label": "+43.0% faster",
+    "contributor": "Olyno",
+    "pr_number": 0,
+    "origin": "internal"
   }
 ]

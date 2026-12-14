@@ -1,6 +1,7 @@
-// SM121 Challenger (`short_conv_2d_vec4`) for recurrence/short_conv:
-// 128-bit float4 channel vectorization (4 channels/thread) fused with 2D temporal tiling across 96 CTAs
-// (exact 2 CTAs/SM on target) and rolling register state initialization from conv_state/x.
+// SM121 Challenger (`short_conv_2d_u2`) for recurrence/short_conv:
+// 2x temporal unrolling inside the 96-CTA (2 CTAs/SM exact) 2D float4 kernel:
+// Overlaps two steps (t, t+1) to hide __expf latency inside SiLU and eliminate rolling register copies,
+// with __ldg read-only caching and coalesced float4 global stores. Zero spills.
 #include <cuda_runtime.h>
 #include <math.h>
 #include <stdint.h>
@@ -12,7 +13,7 @@ __device__ __forceinline__ float sc_silu(float a) {
 }
 
 template <int TILE_T>
-__global__ void __launch_bounds__(64) short_conv_2d_vec4_kernel(
+__global__ void __launch_bounds__(64) short_conv_2d_u2_kernel(
     int rows, int c4_cnt,
     const float4* __restrict__ x4,
     const float4* __restrict__ state4,
@@ -42,7 +43,31 @@ __global__ void __launch_bounds__(64) short_conv_2d_vec4_kernel(
     float4 h1 = load_prev(t_start - 2);
     float4 h2 = load_prev(t_start - 1);
 
-    for (int t = t_start; t < t_end; ++t) {
+    int t = t_start;
+    for (; t + 1 < t_end; t += 2) {
+        const float4 x0 = __ldg(x4 + static_cast<size_t>(t) * c4_cnt + c4);
+        const float4 x1 = __ldg(x4 + static_cast<size_t>(t + 1) * c4_cnt + c4);
+
+        const float a0 = fmaf(h0.x, w0.x, fmaf(h1.x, w0.y, fmaf(h2.x, w0.z, x0.x * w0.w)));
+        const float a1 = fmaf(h0.y, w1.x, fmaf(h1.y, w1.y, fmaf(h2.y, w1.z, x0.y * w1.w)));
+        const float a2 = fmaf(h0.z, w2.x, fmaf(h1.z, w2.y, fmaf(h2.z, w2.z, x0.z * w2.w)));
+        const float a3 = fmaf(h0.w, w3.x, fmaf(h1.w, w3.y, fmaf(h2.w, w3.z, x0.w * w3.w)));
+
+        const float b0 = fmaf(h1.x, w0.x, fmaf(h2.x, w0.y, fmaf(x0.x, w0.z, x1.x * w0.w)));
+        const float b1 = fmaf(h1.y, w1.x, fmaf(h2.y, w1.y, fmaf(x0.y, w1.z, x1.y * w1.w)));
+        const float b2 = fmaf(h1.z, w2.x, fmaf(h2.z, w2.y, fmaf(x0.z, w2.z, x1.z * w2.w)));
+        const float b3 = fmaf(h1.w, w3.x, fmaf(h2.w, w3.y, fmaf(x0.w, w3.z, x1.w * w3.w)));
+
+        out4[static_cast<size_t>(t) * c4_cnt + c4] =
+            make_float4(sc_silu(a0), sc_silu(a1), sc_silu(a2), sc_silu(a3));
+        out4[static_cast<size_t>(t + 1) * c4_cnt + c4] =
+            make_float4(sc_silu(b0), sc_silu(b1), sc_silu(b2), sc_silu(b3));
+
+        h0 = h2;
+        h1 = x0;
+        h2 = x1;
+    }
+    if (t < t_end) {
         const float4 xt = __ldg(x4 + static_cast<size_t>(t) * c4_cnt + c4);
         const float a0 = fmaf(h0.x, w0.x, fmaf(h1.x, w0.y, fmaf(h2.x, w0.z, xt.x * w0.w)));
         const float a1 = fmaf(h0.y, w1.x, fmaf(h1.y, w1.y, fmaf(h2.y, w1.z, xt.y * w1.w)));
@@ -50,9 +75,6 @@ __global__ void __launch_bounds__(64) short_conv_2d_vec4_kernel(
         const float a3 = fmaf(h0.w, w3.x, fmaf(h1.w, w3.y, fmaf(h2.w, w3.z, xt.w * w3.w)));
         out4[static_cast<size_t>(t) * c4_cnt + c4] =
             make_float4(sc_silu(a0), sc_silu(a1), sc_silu(a2), sc_silu(a3));
-        h0 = h1;
-        h1 = h2;
-        h2 = xt;
     }
 }
 
@@ -73,9 +95,7 @@ __global__ void __launch_bounds__(128) short_conv_fallback_kernel(
         const float xt = x[static_cast<size_t>(t) * C + c];
         const float acc = fmaf(h0, w.x, fmaf(h1, w.y, fmaf(h2, w.z, xt * w.w)));
         out[static_cast<size_t>(t) * C + c] = sc_silu(acc);
-        h0 = h1;
-        h1 = h2;
-        h2 = xt;
+        h0 = h1; h1 = h2; h2 = xt;
     }
 }
 
@@ -89,10 +109,10 @@ extern "C" void short_conv_cuda_launch(
         (C & 3) == 0 &&
         ((((uintptr_t)x | (uintptr_t)conv_state | (uintptr_t)conv_w | (uintptr_t)out) & 15u) == 0u);
     if (vec4_ok) {
-        constexpr int kTileT = 11;  // rows=64, C=4096 -> grid=(16, 6) = 96 CTAs (exact 2 CTAs/SM)
+        constexpr int kTileT = 11;
         const int c4_cnt = C >> 2;
         dim3 grid((c4_cnt + 63) / 64, (rows + kTileT - 1) / kTileT);
-        short_conv_2d_vec4_kernel<kTileT><<<grid, 64, 0, stream>>>(
+        short_conv_2d_u2_kernel<kTileT><<<grid, 64, 0, stream>>>(
             rows, c4_cnt,
             reinterpret_cast<const float4*>(x),
             reinterpret_cast<const float4*>(conv_state),

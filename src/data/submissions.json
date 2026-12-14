@@ -3207,9 +3207,8 @@
     "gain_label": "+41.7% faster",
     "max_abs_err": 9e-08,
     "rel_l2": 8e-08,
-    "is_champion": true,
+    "is_champion": false,
     "badges": [
-      "CHAMPION",
       "ZERO-SPILL"
     ],
     "date": "2026-12-14",
@@ -3766,6 +3765,33 @@
     ],
     "date": "2026-12-14",
     "notes": "Interleaved Q+KV fusion (fm_v5_qkv_fused_k, 192 CTAs = 4.00 CTAs/SM exact) eliminating separate w_q launch & 33% SM tail imbalance across 50.33 MB of QKV weights (475.87->460.77 us Run 1, 474.82->468.38 us Run 2, 0 spills)",
+    "origin": "internal"
+  },
+  {
+    "id": "sub-141",
+    "algo": "recurrence/short_conv",
+    "challenge": "short_conv",
+    "category": "recurrence",
+    "priority": "general",
+    "backend": "cuda_sm121",
+    "hardware": "SM121 (DGX Spark GB10)",
+    "kernel_file": "algorithms/recurrence/short_conv/backends/cuda_sm121/champion.cu",
+    "contributor": "Olyno",
+    "pr_number": 0,
+    "pr_url": "https://github.com/Olyno/kernel-arena/blob/main/algorithms/recurrence/short_conv/backends/cuda_sm121/champion.cu",
+    "latency_us": 4.544,
+    "throughput": "461.5 GB/s",
+    "speedup_x": 1.43,
+    "gain_label": "+43.0% faster",
+    "max_abs_err": 9e-08,
+    "rel_l2": 8e-08,
+    "is_champion": true,
+    "badges": [
+      "CHAMPION",
+      "ZERO-SPILL"
+    ],
+    "date": "2026-12-14",
+    "notes": "2x temporal unrolling inside 96-CTA (2 CTAs/SM exact) 2D float4 kernel overlapping two steps to hide SiLU __expf latency and cut rolling-register copies (6.46->4.45 us Run 1, 6.43->4.45 us Run 2, 6.50->4.54 us Run 3, 0 spills)",
     "origin": "internal"
   }
 ]
