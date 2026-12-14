@@ -1678,5 +1678,19 @@
     "contributor": "Olyno",
     "pr_number": 0,
     "origin": "internal"
+  },
+  {
+    "date": "2026-12-14",
+    "label": "SM121 (DGX Spark GB10) sampling/fused_sampler Single-Launch Atomic Last-CTA Fusion",
+    "backend": "cuda_sm121",
+    "category": "sampling",
+    "priority": "general",
+    "algo": "sampling/fused_sampler",
+    "challenge": "fused_sampler",
+    "speedup_x": 1.19,
+    "gain_label": "+19.2% faster",
+    "contributor": "Olyno",
+    "pr_number": 0,
+    "origin": "internal"
   }
 ]

@@ -3697,9 +3697,8 @@
     "gain_label": "+34.7% faster",
     "max_abs_err": 6e-08,
     "rel_l2": 0.0,
-    "is_champion": true,
+    "is_champion": false,
     "badges": [
-      "CHAMPION",
       "ZERO-SPILL"
     ],
     "date": "2026-12-14",
@@ -3954,6 +3953,33 @@
     ],
     "date": "2026-12-14",
     "notes": "Single-launch fused split-K atomicAdd L2 accumulation (sk_per_s=24 -> 96 CTAs) + last-CTA RMSNorm/SiLU epilogue eliminating 384 KiB GMEM roundtrip and second kernel launch (11.712->10.720 us Run 1 +9.3%, 11.744->10.560 us Run 2 +11.2%, 0 spills)",
+    "origin": "internal"
+  },
+  {
+    "id": "sub-148",
+    "algo": "sampling/fused_sampler",
+    "challenge": "fused_sampler",
+    "category": "sampling",
+    "priority": "general",
+    "backend": "cuda_sm121",
+    "hardware": "SM121 (DGX Spark GB10)",
+    "kernel_file": "algorithms/sampling/fused_sampler/backends/cuda_sm121/champion.cu",
+    "contributor": "Olyno",
+    "pr_number": 0,
+    "pr_url": "https://github.com/Olyno/kernel-arena/blob/main/algorithms/sampling/fused_sampler/backends/cuda_sm121/champion.cu",
+    "latency_us": 16.8,
+    "throughput": "289.4 GB/s",
+    "speedup_x": 1.19,
+    "gain_label": "+19.2% faster",
+    "max_abs_err": 6e-08,
+    "rel_l2": 0.0,
+    "is_champion": true,
+    "badges": [
+      "CHAMPION",
+      "ZERO-SPILL"
+    ],
+    "date": "2026-12-14",
+    "notes": "Single-launch fused split-vocab radix top-k + last-CTA row reduction via per-row atomic counter (21.568->17.728 us Run 1 +21.7%, 20.032->16.800 us Run 2 +19.2%, 0 spills)",
     "origin": "internal"
   }
 ]

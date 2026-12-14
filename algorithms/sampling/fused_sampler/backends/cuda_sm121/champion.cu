@@ -1,8 +1,3 @@
-// SM121 Challenger (`fused_sampler_split_reg`) for sampling/fused_sampler:
-// Single-DRAM-scan split-vocab Top-K + softmax across all SMs.
-// Stage 1 splits vocab across S=48 coalesced float4 CTAs (384 CTAs for rows=8)
-// keeping <=16 floats/thread in unrolled registers -> 0-spill 4-pass in-register
-// MSB radix select -> Stage 2 reduces S*top_k candidates completely in SMEM/L2.
 #include <cuda_runtime.h>
 #include <math.h>
 #include <stdint.h>
@@ -12,11 +7,12 @@ namespace {
 static constexpr int kMaxRows = 64;
 static constexpr int kSplits = 24;
 static constexpr int kMaxK = 64;
-static constexpr int kMaxRegElems = 32;  // 8 float4s * 4 -> supports vocab up to 24*256*32 = 196,608
+static constexpr int kMaxRegElems = 32;
 
 __device__ float g_cand_val[kMaxRows * kSplits * kMaxK];
 __device__ float g_split_max_v[kMaxRows * kSplits];
 __device__ int g_split_max_id[kMaxRows * kSplits];
+__device__ int g_row_done[kMaxRows];
 
 __device__ __forceinline__ uint32_t fs_float_to_ord(float f) {
     if (!(f == f)) return 0u;
@@ -89,9 +85,9 @@ __device__ __forceinline__ uint32_t block_exclusive_scan_u32_256(
     return warp_off + (inc - val);
 }
 
-__global__ void __launch_bounds__(256) fused_sampler_stage1_kernel(
-    int rows, int vocab, int top_k,
-    const float* __restrict__ logits
+__global__ void __launch_bounds__(256) fused_sampler_single_kernel(
+    int rows, int vocab, int top_k, float temp,
+    const float* __restrict__ logits, float* __restrict__ out
 ) {
     const int s = static_cast<int>(blockIdx.x);
     const int r = static_cast<int>(blockIdx.y);
@@ -112,12 +108,9 @@ __global__ void __launch_bounds__(256) fused_sampler_stage1_kernel(
 
     uint32_t ords[kMaxRegElems];
     int n_reg = 0;
-
     float local_m = -1e30f;
     int local_id = 0x7fffffff;
 
-    // Coalesced float4 load into unrolled register slots (1 DRAM read total)
-    const int stride4 = (v4_end > v4_start) ? ((v4_end - v4_start + 255) / 256) : 0;
 #pragma unroll
     for (int it = 0; it < 8; ++it) {
         const int idx4 = v4_start + it * 256 + tid;
@@ -143,7 +136,6 @@ __global__ void __launch_bounds__(256) fused_sampler_stage1_kernel(
             ords[it * 4 + 3] = 0u;
         }
     }
-    (void)stride4;
 
     __shared__ uint32_t sh_hist[256];
     __shared__ uint32_t sh_warp_totals[8];
@@ -151,6 +143,7 @@ __global__ void __launch_bounds__(256) fused_sampler_stage1_kernel(
     __shared__ int sh_id[8];
     __shared__ uint32_t sh_prefix;
     __shared__ uint32_t sh_rem_k;
+    __shared__ int sh_is_last;
 
     const int k_cap_raw = (top_k < kMaxK) ? top_k : kMaxK;
     const int chunk_elems = (v4_end > v4_start) ? ((v4_end - v4_start) << 2) : 0;
@@ -196,103 +189,88 @@ __global__ void __launch_bounds__(256) fused_sampler_stage1_kernel(
     }
 
     float* __restrict__ dst = g_cand_val + (r * kSplits + s) * kMaxK;
+    const int bin_desc = 255 - tid;
     if (k_cap == 0) {
         if (tid < kMaxK) dst[tid] = -1e30f;
-        return;
-    }
-
-    // 4-pass in-register 8-bit MSB radix select (0 extra DRAM reads)
-    const int bin_desc = 255 - tid;
+    } else {
 #pragma unroll
-    for (int pass = 0; pass < 4; ++pass) {
-        const int shift = 24 - pass * 8;
-        const uint32_t hi_mask = (pass == 0) ? 0u : (0xFFFFFFFFu << (32 - pass * 8));
-        const uint32_t prefix = sh_prefix;
+        for (int pass = 0; pass < 4; ++pass) {
+            const int shift = 24 - pass * 8;
+            const uint32_t hi_mask = (pass == 0) ? 0u : (0xFFFFFFFFu << (32 - pass * 8));
+            const uint32_t prefix = sh_prefix;
+#pragma unroll
+            for (int i = 0; i < kMaxRegElems; ++i) {
+                if (i < n_reg) {
+                    const uint32_t o = ords[i];
+                    if (pass == 0 || ((o & hi_mask) == prefix)) {
+                        atomicAdd(&sh_hist[(o >> shift) & 0xFFu], 1u);
+                    }
+                }
+            }
+            __syncthreads();
+
+            const uint32_t cnt = sh_hist[bin_desc];
+            sh_hist[bin_desc] = 0u;
+            const uint32_t excl = block_exclusive_desc_scan_256(tid, cnt, sh_warp_totals);
+            const uint32_t rem = sh_rem_k;
+            if (rem > 0u && excl < rem && excl + cnt >= rem) {
+                sh_prefix = prefix | (static_cast<uint32_t>(bin_desc) << shift);
+                sh_rem_k = rem - excl;
+            }
+            __syncthreads();
+        }
+
+        const uint32_t cutoff_ord = sh_prefix;
+        const uint32_t tie_take = sh_rem_k;
+
+        uint32_t n_gt = 0u, n_eq = 0u;
 #pragma unroll
         for (int i = 0; i < kMaxRegElems; ++i) {
             if (i < n_reg) {
                 const uint32_t o = ords[i];
-                if (pass == 0 || ((o & hi_mask) == prefix)) {
-                    atomicAdd(&sh_hist[(o >> shift) & 0xFFu], 1u);
+                if (o > cutoff_ord) ++n_gt;
+                else if (o == cutoff_ord) ++n_eq;
+            }
+        }
+
+        const uint32_t packed_off = block_exclusive_scan_u32_256(tid, n_gt | (n_eq << 16), sh_warp_totals);
+        uint32_t p_gt = packed_off & 0xFFFFu;
+        uint32_t p_eq = packed_off >> 16;
+        const int total_gt = k_cap - static_cast<int>(tie_take);
+#pragma unroll
+        for (int i = 0; i < kMaxRegElems; ++i) {
+            if (i < n_reg) {
+                const uint32_t o = ords[i];
+                if (o > cutoff_ord) {
+                    dst[p_gt++] = fs_ord_to_float(o);
+                } else if (o == cutoff_ord && p_eq < tie_take) {
+                    dst[total_gt + p_eq] = fs_ord_to_float(o);
+                    ++p_eq;
                 }
             }
         }
-        __syncthreads();
-
-        const uint32_t cnt = sh_hist[bin_desc];
-        sh_hist[bin_desc] = 0u;
-        const uint32_t excl = block_exclusive_desc_scan_256(tid, cnt, sh_warp_totals);
-        const uint32_t rem = sh_rem_k;
-        if (rem > 0u && excl < rem && excl + cnt >= rem) {
-            sh_prefix = prefix | (static_cast<uint32_t>(bin_desc) << shift);
-            sh_rem_k = rem - excl;
-        }
-        __syncthreads();
-    }
-
-    const uint32_t cutoff_ord = sh_prefix;
-    const uint32_t tie_take = sh_rem_k;
-
-    uint32_t n_gt = 0u, n_eq = 0u;
-#pragma unroll
-    for (int i = 0; i < kMaxRegElems; ++i) {
-        if (i < n_reg) {
-            const uint32_t o = ords[i];
-            if (o > cutoff_ord) ++n_gt;
-            else if (o == cutoff_ord) ++n_eq;
+        if (tid == 0) {
+            for (int idx = k_cap; idx < kMaxK; ++idx) dst[idx] = -1e30f;
         }
     }
 
-    const uint32_t packed_off = block_exclusive_scan_u32_256(tid, n_gt | (n_eq << 16), sh_warp_totals);
-    uint32_t p_gt = packed_off & 0xFFFFu;
-    uint32_t p_eq = packed_off >> 16;
-    const int total_gt = k_cap - static_cast<int>(tie_take);
-#pragma unroll
-    for (int i = 0; i < kMaxRegElems; ++i) {
-        if (i < n_reg) {
-            const uint32_t o = ords[i];
-            if (o > cutoff_ord) {
-                dst[p_gt++] = fs_ord_to_float(o);
-            } else if (o == cutoff_ord && p_eq < tie_take) {
-                dst[total_gt + p_eq] = fs_ord_to_float(o);
-                ++p_eq;
-            }
-        }
-    }
+    __syncthreads();
+    __threadfence();
     if (tid == 0) {
-        for (int idx = k_cap; idx < kMaxK; ++idx) {
-            dst[idx] = -1e30f;
-        }
+        const int done = atomicAdd(&g_row_done[r], 1) + 1;
+        sh_is_last = (done == kSplits) ? 1 : 0;
     }
-}
+    __syncthreads();
+    if (!sh_is_last) return;
 
-__global__ void __launch_bounds__(256) fused_sampler_stage2_kernel(
-    int rows, int vocab, int top_k, float temp, float* __restrict__ out
-) {
-    const int r = static_cast<int>(blockIdx.x);
-    if (r >= rows) return;
-
-    const int tid = static_cast<int>(threadIdx.x);
-    const int lane = tid & 31;
-    const int warp = tid >> 5;
-    const int k_cap_raw = (top_k < kMaxK) ? top_k : kMaxK;
-    const int k_cap = (k_cap_raw < vocab) ? k_cap_raw : vocab;
+    if (tid == 0) {
+        g_row_done[r] = 0;
+        const int row_k = (k_cap_raw < vocab) ? k_cap_raw : vocab;
+        sh_prefix = 0u;
+        sh_rem_k = static_cast<uint32_t>(row_k);
+    }
     const float inv_temp = (temp > 0.0f) ? (1.0f / temp) : 1.0f;
 
-    __shared__ uint32_t sh_hist[256];
-    __shared__ uint32_t sh_warp_totals[8];
-    __shared__ float sh_max[8];
-    __shared__ int sh_id[8];
-    __shared__ uint32_t sh_prefix;
-    __shared__ uint32_t sh_rem_k;
-
-    if (tid == 0) {
-        sh_prefix = 0u;
-        sh_rem_k = static_cast<uint32_t>(k_cap);
-    }
-    sh_hist[tid] = 0u;
-
-    // Reduce exact global top-1 across S splits
     float gm = (tid < kSplits) ? g_split_max_v[r * kSplits + tid] : -1e30f;
     int gid = (tid < kSplits) ? g_split_max_id[r * kSplits + tid] : 0x7fffffff;
 #pragma unroll
@@ -328,28 +306,23 @@ __global__ void __launch_bounds__(256) fused_sampler_stage2_kernel(
     }
     __syncthreads();
 
-    // Load S * kMaxK = 1536 candidates (384 float4s across 256 threads) into registers
     const float4* __restrict__ cand4 = reinterpret_cast<const float4*>(g_cand_val + r * kSplits * kMaxK);
-    uint32_t c_ords[8];
     const int c_nreg = (tid < 128) ? 8 : 4;
     {
         const float4 v0 = __ldg(cand4 + tid);
-        c_ords[0] = fs_float_to_ord(v0.x);
-        c_ords[1] = fs_float_to_ord(v0.y);
-        c_ords[2] = fs_float_to_ord(v0.z);
-        c_ords[3] = fs_float_to_ord(v0.w);
+        ords[0] = fs_float_to_ord(v0.x);
+        ords[1] = fs_float_to_ord(v0.y);
+        ords[2] = fs_float_to_ord(v0.z);
+        ords[3] = fs_float_to_ord(v0.w);
     }
     if (tid < 128) {
         const float4 v1 = __ldg(cand4 + 256 + tid);
-        c_ords[4] = fs_float_to_ord(v1.x);
-        c_ords[5] = fs_float_to_ord(v1.y);
-        c_ords[6] = fs_float_to_ord(v1.z);
-        c_ords[7] = fs_float_to_ord(v1.w);
-    } else {
-        c_ords[4] = c_ords[5] = c_ords[6] = c_ords[7] = 0u;
+        ords[4] = fs_float_to_ord(v1.x);
+        ords[5] = fs_float_to_ord(v1.y);
+        ords[6] = fs_float_to_ord(v1.z);
+        ords[7] = fs_float_to_ord(v1.w);
     }
 
-    const int bin_desc = 255 - tid;
 #pragma unroll
     for (int pass = 0; pass < 4; ++pass) {
         const int shift = 24 - pass * 8;
@@ -358,7 +331,7 @@ __global__ void __launch_bounds__(256) fused_sampler_stage2_kernel(
 #pragma unroll
         for (int j = 0; j < 8; ++j) {
             if (j < c_nreg) {
-                const uint32_t o = c_ords[j];
+                const uint32_t o = ords[j];
                 if (pass == 0 || ((o & hi_mask) == prefix)) {
                     atomicAdd(&sh_hist[(o >> shift) & 0xFFu], 1u);
                 }
@@ -385,8 +358,8 @@ __global__ void __launch_bounds__(256) fused_sampler_stage2_kernel(
     float local_sum = 0.0f;
 #pragma unroll
     for (int j = 0; j < 8; ++j) {
-        if (j < c_nreg && c_ords[j] > cutoff_ord) {
-            local_sum += expf((fs_ord_to_float(c_ords[j]) - top1_v) * inv_temp);
+        if (j < c_nreg && ords[j] > cutoff_ord) {
+            local_sum += expf((fs_ord_to_float(ords[j]) - top1_v) * inv_temp);
         }
     }
 #pragma unroll
@@ -437,7 +410,6 @@ __global__ void __launch_bounds__(256) fused_sampler_radix_topk_kernel(
         sh_prefix = 0u;
         sh_rem_k = static_cast<uint32_t>(k_cap);
     }
-    sh_hist[tid] = 0u;
     __syncthreads();
 
     float local_m = -1e30f;
@@ -559,8 +531,7 @@ extern "C" void fused_sampler_cuda_launch(
     int rows, int vocab, int top_k, float temp, const float* logits, float* out, cudaStream_t stream
 ) {
     if (rows <= kMaxRows && (vocab & 3) == 0 && vocab >= 256 && vocab <= 196608) {
-        fused_sampler_stage1_kernel<<<dim3(kSplits, rows), 256, 0, stream>>>(rows, vocab, top_k, logits);
-        fused_sampler_stage2_kernel<<<rows, 256, 0, stream>>>(rows, vocab, top_k, temp, out);
+        fused_sampler_single_kernel<<<dim3(kSplits, rows), 256, 0, stream>>>(rows, vocab, top_k, temp, logits, out);
     } else {
         fused_sampler_radix_topk_kernel<<<rows, 256, 0, stream>>>(rows, vocab, top_k, temp, logits, out);
     }
