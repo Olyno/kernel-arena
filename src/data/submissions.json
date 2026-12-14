@@ -3804,9 +3804,8 @@
     "gain_label": "+29.3% faster",
     "max_abs_err": 6.667e-05,
     "rel_l2": 0.00027411,
-    "is_champion": true,
+    "is_champion": false,
     "badges": [
-      "CHAMPION",
       "SM121-PRIORITY",
       "ZERO-SPILL"
     ],
@@ -4006,6 +4005,34 @@
     ],
     "date": "2026-12-14",
     "notes": "Single-launch BM=64 BN=64 BK=32 Split-K=3 atomicAdd L2 tile accumulation + per-tile last-CTA bias/GELU epilogue eliminating intermediate part buffer and second kernel launch (15.936->14.784 us Run 1 +7.8%, 15.776->14.688 us Run 2 +7.4%, 0 spills)",
+    "origin": "internal"
+  },
+  {
+    "id": "sub-150",
+    "algo": "attention/qsa_decode",
+    "challenge": "qsa_decode",
+    "category": "attention",
+    "priority": "sm121_priority",
+    "backend": "cuda_sm121",
+    "hardware": "SM121 (DGX Spark GB10)",
+    "kernel_file": "algorithms/attention/qsa_decode/backends/cuda_sm121/champion.cu",
+    "contributor": "Olyno",
+    "pr_number": 0,
+    "pr_url": "https://github.com/Olyno/kernel-arena/blob/main/algorithms/attention/qsa_decode/backends/cuda_sm121/champion.cu",
+    "latency_us": 10.688,
+    "throughput": "2360.7 GB/s",
+    "speedup_x": 1.28,
+    "gain_label": "+28.4% faster",
+    "max_abs_err": 6.667e-05,
+    "rel_l2": 0.00027411,
+    "is_champion": true,
+    "badges": [
+      "CHAMPION",
+      "SM121-PRIORITY",
+      "ZERO-SPILL"
+    ],
+    "date": "2026-12-14",
+    "notes": "Single-launch per-KV-head atomic last-CTA combine across all gqa=8 Q-heads simultaneously, eliminating second combine kernel launch (13.728->10.688 us Run 1 +28.4%, 13.696->10.720 us Run 2 +27.8%, 0 spills)",
     "origin": "internal"
   }
 ]

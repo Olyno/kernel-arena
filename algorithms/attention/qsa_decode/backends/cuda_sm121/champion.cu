@@ -15,6 +15,7 @@ static constexpr int kMaxHeadDim = 256;
 __device__ float g_dec_m[kMaxTotalHeads * kMaxSplits];
 __device__ float g_dec_l[kMaxTotalHeads * kMaxSplits];
 __device__ float g_dec_o[kMaxTotalHeads * kMaxSplits * kMaxHeadDim];
+__device__ int g_dec_done[kMaxTotalHeads];
 
 __device__ __forceinline__ unsigned qd_pack_h2(float a, float b) {
     const __half2 h2 = __floats2half2_rn(a, b);
@@ -109,6 +110,7 @@ __global__ void __launch_bounds__(256) qsa_decode_mma_int8_kernel(
         } kv;
         __align__(16) float red[8 * 8 * RED_STRIDE];
     } smem;
+    __shared__ int sh_is_last;
 
     for (int idx4 = tid_all; idx4 < 8 * D4_PER_ROW; idx4 += 256) {
         const int h_loc = idx4 / D4_PER_ROW;
@@ -308,6 +310,70 @@ __global__ void __launch_bounds__(256) qsa_decode_mma_int8_kernel(
             for (int i = 0; i < VPL; ++i) dst[lane + i * 32] = go[i];
         }
     }
+    if (splits == 1) return;
+
+    __syncthreads();
+    __threadfence();
+    if (tid_all == 0) {
+        const int done = atomicAdd(&g_dec_done[kv_base], 1) + 1;
+        sh_is_last = (done == splits) ? 1 : 0;
+    }
+    __syncthreads();
+    if (!sh_is_last) return;
+
+    if (tid_all == 0) g_dec_done[kv_base] = 0;
+
+    if (warp < gqa) {
+        const int qh = kvh * gqa + warp;
+        const int bh = b * Q_heads + qh;
+        float row_gm = -1e30f;
+        for (int s_i = 0; s_i < splits; ++s_i) {
+            const float l = g_dec_l[bh * kMaxSplits + s_i];
+            if (l > 0.0f) row_gm = fmaxf(row_gm, g_dec_m[bh * kMaxSplits + s_i]);
+        }
+        if ((D & 3) == 0 && (lane * 4) < D) {
+            float denom = 0.0f;
+            float4 o4 = make_float4(0.0f, 0.0f, 0.0f, 0.0f);
+            const int d = lane * 4;
+            for (int s_i = 0; s_i < splits; ++s_i) {
+                const int slot = bh * kMaxSplits + s_i;
+                const float l = g_dec_l[slot];
+                if (l > 0.0f) {
+                    const float w = qd_ex2(g_dec_m[slot] - row_gm);
+                    denom += l * w;
+                    const float4 v4 = *reinterpret_cast<const float4*>(
+                        g_dec_o + static_cast<size_t>(slot) * kMaxHeadDim + d);
+                    o4.x = fmaf(v4.x, w, o4.x);
+                    o4.y = fmaf(v4.y, w, o4.y);
+                    o4.z = fmaf(v4.z, w, o4.z);
+                    o4.w = fmaf(v4.w, w, o4.w);
+                }
+            }
+            const float inv_d = (denom > 0.0f) ? __fdividef(1.0f, denom) : 0.0f;
+            *reinterpret_cast<float4*>(out + static_cast<size_t>(bh) * D + d) =
+                make_float4(o4.x * inv_d, o4.y * inv_d, o4.z * inv_d, o4.w * inv_d);
+        } else {
+            float denom = 0.0f;
+            float o_comb[VPL];
+#pragma unroll
+            for (int i = 0; i < VPL; ++i) o_comb[i] = 0.0f;
+            for (int s_i = 0; s_i < splits; ++s_i) {
+                const int slot = bh * kMaxSplits + s_i;
+                const float l = g_dec_l[slot];
+                if (l > 0.0f) {
+                    const float w = qd_ex2(g_dec_m[slot] - row_gm);
+                    denom += l * w;
+                    const float* sp_o = g_dec_o + static_cast<size_t>(slot) * kMaxHeadDim;
+#pragma unroll
+                    for (int i = 0; i < VPL; ++i) o_comb[i] = fmaf(sp_o[lane + i * 32], w, o_comb[i]);
+                }
+            }
+            const float inv_d = (denom > 0.0f) ? __fdividef(1.0f, denom) : 0.0f;
+            float* op = out + static_cast<size_t>(bh) * D;
+#pragma unroll
+            for (int i = 0; i < VPL; ++i) op[lane + i * 32] = o_comb[i] * inv_d;
+        }
+    }
 }
 
 __global__ void __launch_bounds__(32) qsa_decode_combine_ex2_kernel(
@@ -445,9 +511,6 @@ extern "C" void qsa_decode_cuda_launch(
             qsa_decode_mma_int8_kernel<32><<<grid, 256, 0, stream>>>(
                 B, Q_heads, KV_heads, seq_len, gqa, splits, q, k_q, v_q, k_scale, v_scale, out
             );
-        }
-        if (splits > 1) {
-            qsa_decode_combine_ex2_kernel<<<total_bh, 32, 0, stream>>>(total_bh, D, splits, out);
         }
     } else {
         qsa_decode_fallback_kernel<<<total_bh, 32, 0, stream>>>(
