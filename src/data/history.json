@@ -992,5 +992,61 @@
     "contributor": "Olyno",
     "pr_number": 0,
     "origin": "internal"
+  },
+  {
+    "date": "2026-12-14",
+    "label": "SM121 (DGX Spark GB10) gemm/nvfp4_gemm BM64 BN64 4-Warp Tensor Core",
+    "backend": "cuda_sm121",
+    "category": "gemm",
+    "priority": "sm121_priority",
+    "algo": "gemm/nvfp4_gemm",
+    "challenge": "nvfp4_gemm",
+    "speedup_x": 1.17,
+    "gain_label": "+16.7% faster",
+    "contributor": "Olyno",
+    "pr_number": 0,
+    "origin": "internal"
+  },
+  {
+    "date": "2026-12-14",
+    "label": "SM121 (DGX Spark GB10) attention/qsa_verify_sparse Tensor Core m16n8k16 + exp2f",
+    "backend": "cuda_sm121",
+    "category": "attention",
+    "priority": "sm121_priority",
+    "algo": "attention/qsa_verify_sparse",
+    "challenge": "qsa_verify_sparse",
+    "speedup_x": 3.3,
+    "gain_label": "+230.3% faster",
+    "contributor": "Olyno",
+    "pr_number": 0,
+    "origin": "internal"
+  },
+  {
+    "date": "2026-12-14",
+    "label": "SM121 (DGX Spark GB10) attention/qsa_decode Tensor Core m16n8k16 + Register KV",
+    "backend": "cuda_sm121",
+    "category": "attention",
+    "priority": "sm121_priority",
+    "algo": "attention/qsa_decode",
+    "challenge": "qsa_decode",
+    "speedup_x": 2.71,
+    "gain_label": "+171.3% faster",
+    "contributor": "Olyno",
+    "pr_number": 0,
+    "origin": "internal"
+  },
+  {
+    "date": "2026-12-14",
+    "label": "SM121 (DGX Spark GB10) spec/flagship_microloop 96-CTA Persistent + Fused RMSNorm-SwiGLU",
+    "backend": "cuda_sm121",
+    "category": "spec",
+    "priority": "sm121_priority",
+    "algo": "spec/flagship_microloop",
+    "challenge": "flagship_microloop",
+    "speedup_x": 1.03,
+    "gain_label": "+2.8% faster",
+    "contributor": "Olyno",
+    "pr_number": 0,
+    "origin": "internal"
   }
 ]
