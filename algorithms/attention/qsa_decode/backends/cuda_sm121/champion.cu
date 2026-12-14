@@ -1,8 +1,6 @@
-// SM121 Challenger (`qsa_decode_vec_split16`) for attention/qsa_decode:
-// Splits KV across 16 tile-aligned CTAs/KV-head for D=128 (64 CTAs, exact 2*128
-// tokens/CTA at seq_len=4096 so all 8 warps stay 100% loaded with zero tail
-// imbalance), uses XOR-swizzled 16B cp.async on raw int8 KV, uint16_t + __byte_perm
-// + __hsub2 exact INT8->FP16 dequant, __fdividef(1.0f, gl), and float4 combine.
+// SM121 Challenger (`qsa_decode_bal12_ca`) for attention/qsa_decode:
+// Exact 48-CTA wave (splits=12 x 4 KV_heads = 1 CTA/SM across all 48 SMs), eliminating the
+// 64-CTA 2nd-wave tail; 16-token balanced partition + cp.async.ca + __launch_bounds__(32) combine.
 #include <cuda_fp16.h>
 #include <cuda_runtime.h>
 #include <math.h>
@@ -33,35 +31,23 @@ __device__ __forceinline__ unsigned qd_i8x2_to_h2(uint16_t packed) {
 }
 
 __device__ __forceinline__ float qd_ex2(float x) {
-#if defined(__CUDA_ARCH__)
     float y;
     asm("ex2.approx.ftz.f32 %0, %1;\n" : "=f"(y) : "f"(x));
     return y;
-#else
-    return exp2f(x);
-#endif
 }
 
-__device__ __forceinline__ void qd_cp16(void* dst, const void* src) {
-#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 800
-    asm volatile("cp.async.cg.shared.global [%0], [%1], 16;\n" ::
+__device__ __forceinline__ void qd_cp16_ca(void* dst, const void* src) {
+    asm volatile("cp.async.ca.shared.global [%0], [%1], 16;\n" ::
                      "r"(static_cast<unsigned>(__cvta_generic_to_shared(dst))), "l"(src));
-#else
-    *reinterpret_cast<uint4*>(dst) = *reinterpret_cast<const uint4*>(src);
-#endif
 }
 
 __device__ __forceinline__ void qd_cp_commit() {
-#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 800
     asm volatile("cp.async.commit_group;\n" ::);
-#endif
 }
 
 template <int N>
 __device__ __forceinline__ void qd_cp_wait() {
-#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 800
     asm volatile("cp.async.wait_group %0;\n" ::"n"(N));
-#endif
 }
 
 __device__ __forceinline__ void qd_mma_m16n8k16_f16(
@@ -69,16 +55,11 @@ __device__ __forceinline__ void qd_mma_m16n8k16_f16(
     unsigned a0, unsigned a1, unsigned a2, unsigned a3,
     unsigned b0, unsigned b1
 ) {
-#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 800
     asm volatile(
         "mma.sync.aligned.m16n8k16.row.col.f32.f16.f16.f32 "
         "{%0, %1, %2, %3}, {%4, %5, %6, %7}, {%8, %9}, {%0, %1, %2, %3};\n"
         : "+f"(d0), "+f"(d1), "+f"(d2), "+f"(d3)
         : "r"(a0), "r"(a1), "r"(a2), "r"(a3), "r"(b0), "r"(b1));
-#else
-    (void)d0; (void)d1; (void)d2; (void)d3;
-    (void)a0; (void)a1; (void)a2; (void)a3; (void)b0; (void)b1;
-#endif
 }
 
 template <int D>
@@ -165,9 +146,16 @@ __global__ void __launch_bounds__(256) qsa_decode_mma_int8_kernel(
     float m_row = -1e30f;
     float l_row = 0.0f;
 
-    const int chunk = (((seq_len + splits - 1) / splits + 127) >> 7) << 7;
-    const int t_start = sp * chunk;
-    const int t_end = (t_start + chunk < seq_len) ? (t_start + chunk) : seq_len;
+    // 16-token tile balanced partition across splits
+    const int n_tok_tiles = (seq_len + 15) >> 4;
+    const int q_t = n_tok_tiles / splits;
+    const int r_t = n_tok_tiles - q_t * splits;
+    const int tile_start = sp * q_t + ((sp < r_t) ? sp : r_t);
+    const int tile_cnt = q_t + ((sp < r_t) ? 1 : 0);
+    const int t_start = tile_start << 4;
+    const int t_end_raw = t_start + (tile_cnt << 4);
+    const int t_end = (t_end_raw < seq_len) ? t_end_raw : seq_len;
+
     const int kv_base = b * KV_heads + kvh;
     const int8_t* kp_base = k_q + static_cast<size_t>(kv_base) * seq_len * D;
     const int8_t* vp_base = v_q + static_cast<size_t>(kv_base) * seq_len * D;
@@ -182,8 +170,8 @@ __global__ void __launch_bounds__(256) qsa_decode_mma_int8_kernel(
             const int sd = qd_swz_d<D>(dt, d16);
             if (dt < valid) {
                 const size_t off = static_cast<size_t>(t0 + dt) * D + d16;
-                qd_cp16(&smem.kv.sK_i8[warp][dt][sd], kp_base + off);
-                qd_cp16(&smem.kv.sV_i8[warp][dt][sd], vp_base + off);
+                qd_cp16_ca(&smem.kv.sK_i8[warp][dt][sd], kp_base + off);
+                qd_cp16_ca(&smem.kv.sV_i8[warp][dt][sd], vp_base + off);
             } else {
                 *reinterpret_cast<uint4*>(&smem.kv.sK_i8[warp][dt][sd]) = make_uint4(0u, 0u, 0u, 0u);
                 *reinterpret_cast<uint4*>(&smem.kv.sV_i8[warp][dt][sd]) = make_uint4(0u, 0u, 0u, 0u);
@@ -322,7 +310,7 @@ __global__ void __launch_bounds__(256) qsa_decode_mma_int8_kernel(
     }
 }
 
-__global__ void __launch_bounds__(128) qsa_decode_combine_ex2_kernel(
+__global__ void __launch_bounds__(32) qsa_decode_combine_ex2_kernel(
     int total_bh, int D, int splits, float* __restrict__ out
 ) {
     const int bh = static_cast<int>(blockIdx.x);
@@ -442,8 +430,8 @@ extern "C" void qsa_decode_cuda_launch(
     if ((D == 128 || D == 32) && gqa <= 8 && total_bh <= kMaxTotalHeads && aligned16) {
         int splits = 1;
         if (seq_len >= 1024) {
-            const int max_useful = (seq_len + 127) >> 7;
-            splits = (max_useful < 16) ? max_useful : 16;
+            const int max_tiles = (seq_len + 15) >> 4;
+            splits = (max_tiles >= 12) ? 12 : max_tiles;
             if (splits < 1) splits = 1;
         } else if (seq_len >= 256) {
             splits = 8;

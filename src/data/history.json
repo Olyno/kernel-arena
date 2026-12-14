@@ -1594,5 +1594,19 @@
     "contributor": "Olyno",
     "pr_number": 0,
     "origin": "internal"
+  },
+  {
+    "date": "2026-12-14",
+    "label": "SM121 (DGX Spark GB10) attention/qsa_decode Exact 48-CTA Wave Split=12 + cp.async.ca",
+    "backend": "cuda_sm121",
+    "category": "attention",
+    "priority": "sm121_priority",
+    "algo": "attention/qsa_decode",
+    "challenge": "qsa_decode",
+    "speedup_x": 1.29,
+    "gain_label": "+29.3% faster",
+    "contributor": "Olyno",
+    "pr_number": 0,
+    "origin": "internal"
   }
 ]
