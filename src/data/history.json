@@ -1566,5 +1566,19 @@
     "contributor": "Olyno",
     "pr_number": 0,
     "origin": "internal"
+  },
+  {
+    "date": "2026-12-14",
+    "label": "SM121 (DGX Spark GB10) spec/flagship_microloop Interleaved 192-CTA Q+KV Fusion",
+    "backend": "cuda_sm121",
+    "category": "spec",
+    "priority": "sm121_priority",
+    "algo": "spec/flagship_microloop",
+    "challenge": "flagship_microloop",
+    "speedup_x": 1.01,
+    "gain_label": "+1.4% faster",
+    "contributor": "Olyno",
+    "pr_number": 0,
+    "origin": "internal"
   }
 ]

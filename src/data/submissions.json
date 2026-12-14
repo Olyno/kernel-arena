@@ -3401,9 +3401,8 @@
     "gain_label": "+1.8% faster",
     "max_abs_err": 6e-08,
     "rel_l2": 2e-08,
-    "is_champion": true,
+    "is_champion": false,
     "badges": [
-      "CHAMPION",
       "SM121-PRIORITY",
       "ZERO-SPILL"
     ],
@@ -3739,6 +3738,34 @@
     ],
     "date": "2026-12-14",
     "notes": "Algebraic 1-pass FP32 SIMT split-K (sk_per_s=24 -> 96 balanced CTAs, transposed padded sA/sB[2][16][36] double-buffered SMEM) factoring rinv outside dot-product + lock-free 32-CTA coalesced 8-warp reduction (16.77->11.58 us Run 1, 16.80->11.71 us Run 2, 0 spills)",
+    "origin": "internal"
+  },
+  {
+    "id": "sub-140",
+    "algo": "spec/flagship_microloop",
+    "challenge": "flagship_microloop",
+    "category": "spec",
+    "priority": "sm121_priority",
+    "backend": "cuda_sm121",
+    "hardware": "SM121 (DGX Spark GB10)",
+    "kernel_file": "algorithms/spec/flagship_microloop/backends/cuda_sm121/champion.cu",
+    "contributor": "Olyno",
+    "pr_number": 0,
+    "pr_url": "https://github.com/Olyno/kernel-arena/blob/main/algorithms/spec/flagship_microloop/backends/cuda_sm121/champion.cu",
+    "latency_us": 468.384,
+    "throughput": "250.9 GB/s",
+    "speedup_x": 1.01,
+    "gain_label": "+1.4% faster",
+    "max_abs_err": 6e-08,
+    "rel_l2": 2e-08,
+    "is_champion": true,
+    "badges": [
+      "CHAMPION",
+      "SM121-PRIORITY",
+      "ZERO-SPILL"
+    ],
+    "date": "2026-12-14",
+    "notes": "Interleaved Q+KV fusion (fm_v5_qkv_fused_k, 192 CTAs = 4.00 CTAs/SM exact) eliminating separate w_q launch & 33% SM tail imbalance across 50.33 MB of QKV weights (475.87->460.77 us Run 1, 474.82->468.38 us Run 2, 0 spills)",
     "origin": "internal"
   }
 ]

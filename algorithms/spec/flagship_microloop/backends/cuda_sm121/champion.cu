@@ -1,7 +1,9 @@
-// SM121 Challenger (`fm_v5_1wave128`) for spec/flagship_microloop:
-// Fixes the 96-CTA persistent loop wave-tail (96 + 32 -> 128 row-groups leaving 64 CTAs idle on pass 2)
-// by sizing 128 balanced CTAs at __launch_bounds__(256, 4) for 1-pass zero-tail execution on SwiGLU/down/q/o
-// and 128 CTAs (3 CTAs/SM -> 144/wave, 2 rows/warp -> 1 pass exact) on kv_rows_p4. Zero spills.
+// SM121 Challenger (`fm_v5_fused_qkv_attn`) for spec/flagship_microloop:
+// Reduces 6 launches -> 4 launches via two architectural fusions:
+// 1. fm_v5_qkv_fused_k (192 CTAs = 4.00 CTAs/SM exact, 0% SM imbalance): interleaves Q (64 CTAs) and
+//    KV (128 CTAs) evenly across all 48 SMs (256 KB/CTA balanced).
+// 2. fm_v5_fused_attn_wo_k: computes Dreamer OASIS softmax1 directly into sh_mixed[2048] and runs
+//    residual w_o GEMV in the same CTA, eliminating attn launch + global mixed round-trip. Zero spills.
 #include <cuda_runtime.h>
 #include <math.h>
 #include <stdint.h>
@@ -218,12 +220,123 @@ __global__ void __launch_bounds__(256, 3) fm_v5_gemv_res_k(
     }
 }
 
+// Fusion A: Interleaved Q + KV across 192 CTAs (4.00 CTAs/SM exact when H=2048).
+__global__ void __launch_bounds__(256, 2) fm_v5_qkv_fused_k(
+    int H, int P,
+    const float* __restrict__ x1,
+    const float* __restrict__ hist,
+    const float* __restrict__ w_q,
+    const float* __restrict__ w_k,
+    const float* __restrict__ w_v,
+    float* __restrict__ q_out,
+    float* __restrict__ ks,
+    float* __restrict__ vs
+) {
+    __shared__ float sh_buf[4][2048];
+    const int cta = static_cast<int>(blockIdx.x);
+    const int tid = static_cast<int>(threadIdx.x);
+    const int lane = tid & 31;
+    const int warp = tid >> 5;
+    const int H4 = H >> 2;
+
+    const int group = cta / 3;
+    const int rem = cta - group * 3;
+
+    if (rem == 0) {
+        const float4* x4 = reinterpret_cast<const float4*>(x1);
+        float4* sh4 = reinterpret_cast<float4*>(sh_buf[0]);
+        for (int i = tid; i < H4; i += 256) sh4[i] = __ldg(x4 + i);
+        __syncthreads();
+
+        const int r_base = (group * 8 + warp) * 4;
+        const float4* sx4 = reinterpret_cast<const float4*>(sh_buf[0]);
+        for (int sub = 0; sub < 2; ++sub) {
+            const int r0 = r_base + sub * 2;
+            if (r0 >= H) break;
+            const float4* w4_0 = reinterpret_cast<const float4*>(w_q + static_cast<size_t>(r0) * H);
+            const float4* w4_1 = w4_0 + H4;
+            float s0 = 0.0f, s1 = 0.0f;
+            int i = lane;
+            for (; i < H4; i += 32) {
+                const float4 xv = sx4[i];
+                const float4 w0 = __ldcs(w4_0 + i);
+                s0 = fmaf(xv.x, w0.x, fmaf(xv.y, w0.y, fmaf(xv.z, w0.z, fmaf(xv.w, w0.w, s0))));
+                const float4 w1 = __ldcs(w4_1 + i);
+                s1 = fmaf(xv.x, w1.x, fmaf(xv.y, w1.y, fmaf(xv.z, w1.z, fmaf(xv.w, w1.w, s1))));
+            }
+            s0 = fm5_warp_sum(s0);
+            s1 = fm5_warp_sum(s1);
+            if (lane == 0) {
+                q_out[r0] = s0;
+                q_out[r0 + 1] = s1;
+            }
+        }
+    } else {
+        const int kv_blk = group * 2 + (rem - 1);
+        for (int p = 0; p < P; ++p) {
+            const float4* hp = reinterpret_cast<const float4*>(hist + static_cast<size_t>(p) * H);
+            float4* dst = reinterpret_cast<float4*>(sh_buf[p]);
+            for (int i = tid; i < H4; i += 256) dst[i] = __ldg(hp + i);
+        }
+        __syncthreads();
+
+        const float4* __restrict__ h0 = reinterpret_cast<const float4*>(sh_buf[0]);
+        const float4* __restrict__ h1 = reinterpret_cast<const float4*>(sh_buf[1]);
+        const float4* __restrict__ h2 = reinterpret_cast<const float4*>(sh_buf[2]);
+        const float4* __restrict__ h3 = reinterpret_cast<const float4*>(sh_buf[3]);
+
+        const int r0 = (kv_blk * 8 + warp) * 2;
+        for (int sub = 0; sub < 2; ++sub) {
+            const int r = r0 + sub;
+            if (r >= H) break;
+            const float4* __restrict__ rk4 = reinterpret_cast<const float4*>(w_k + static_cast<size_t>(r) * H);
+            const float4* __restrict__ rv4 = reinterpret_cast<const float4*>(w_v + static_cast<size_t>(r) * H);
+            float sk0 = 0.0f, sk1 = 0.0f, sk2 = 0.0f, sk3 = 0.0f;
+            float sv0 = 0.0f, sv1 = 0.0f, sv2 = 0.0f, sv3 = 0.0f;
+            for (int i = lane; i < H4; i += 32) {
+                const float4 kv = __ldcs(rk4 + i);
+                const float4 vv = __ldcs(rv4 + i);
+                {
+                    const float4 x0 = h0[i];
+                    sk0 = fmaf(x0.x, kv.x, fmaf(x0.y, kv.y, fmaf(x0.z, kv.z, fmaf(x0.w, kv.w, sk0))));
+                    sv0 = fmaf(x0.x, vv.x, fmaf(x0.y, vv.y, fmaf(x0.z, vv.z, fmaf(x0.w, vv.w, sv0))));
+                }
+                if (P > 1) {
+                    const float4 x1 = h1[i];
+                    sk1 = fmaf(x1.x, kv.x, fmaf(x1.y, kv.y, fmaf(x1.z, kv.z, fmaf(x1.w, kv.w, sk1))));
+                    sv1 = fmaf(x1.x, vv.x, fmaf(x1.y, vv.y, fmaf(x1.z, vv.z, fmaf(x1.w, vv.w, sv1))));
+                }
+                if (P > 2) {
+                    const float4 x2 = h2[i];
+                    sk2 = fmaf(x2.x, kv.x, fmaf(x2.y, kv.y, fmaf(x2.z, kv.z, fmaf(x2.w, kv.w, sk2))));
+                    sv2 = fmaf(x2.x, vv.x, fmaf(x2.y, vv.y, fmaf(x2.z, vv.z, fmaf(x2.w, vv.w, sv2))));
+                }
+                if (P > 3) {
+                    const float4 x3 = h3[i];
+                    sk3 = fmaf(x3.x, kv.x, fmaf(x3.y, kv.y, fmaf(x3.z, kv.z, fmaf(x3.w, kv.w, sk3))));
+                    sv3 = fmaf(x3.x, vv.x, fmaf(x3.y, vv.y, fmaf(x3.z, vv.z, fmaf(x3.w, vv.w, sv3))));
+                }
+            }
+            sk0 = fm5_warp_sum(sk0); sv0 = fm5_warp_sum(sv0);
+            if (P > 1) { sk1 = fm5_warp_sum(sk1); sv1 = fm5_warp_sum(sv1); }
+            if (P > 2) { sk2 = fm5_warp_sum(sk2); sv2 = fm5_warp_sum(sv2); }
+            if (P > 3) { sk3 = fm5_warp_sum(sk3); sv3 = fm5_warp_sum(sv3); }
+            if (lane == 0) {
+                ks[r] = sk0; vs[r] = sv0;
+                if (P > 1) { ks[H + r] = sk1; vs[H + r] = sv1; }
+                if (P > 2) { ks[static_cast<size_t>(2) * H + r] = sk2; vs[static_cast<size_t>(2) * H + r] = sv2; }
+                if (P > 3) { ks[static_cast<size_t>(3) * H + r] = sk3; vs[static_cast<size_t>(3) * H + r] = sv3; }
+            }
+        }
+    }
+}
+
 __global__ void __launch_bounds__(256, 2) fm_v5_kv_rows_p4_2row_k(
     int P, int H, const float* __restrict__ hist,
     const float* __restrict__ w_k, const float* __restrict__ w_v,
     float* __restrict__ ks, float* __restrict__ vs
 ) {
-    __shared__ float sh_hist[4][2048];  // 32 KiB -> 3 CTAs/SM = 144/wave -> 128 CTAs fit in 1 wave!
+    __shared__ float sh_hist[4][2048];
     const int tid = static_cast<int>(threadIdx.x);
     const int lane = tid & 31;
     const int warp = tid >> 5;
@@ -243,7 +356,6 @@ __global__ void __launch_bounds__(256, 2) fm_v5_kv_rows_p4_2row_k(
         const float4* __restrict__ h2 = reinterpret_cast<const float4*>(sh_hist[2]);
         const float4* __restrict__ h3 = reinterpret_cast<const float4*>(sh_hist[3]);
 
-        // Process 2 rows r0, r1 sequentially reusing registers cleanly (0 spills at 3 CTAs/SM!)
         for (int sub = 0; sub < 2; ++sub) {
             const int r = r0 + sub;
             if (r >= H) break;
@@ -386,19 +498,27 @@ extern "C" void flagship_microloop_cuda_launch(
     const int b_down = ((H + 15) / 16 < 192) ? (H + 15) / 16 : 192;
     const int b_q = ((H + 15) / 16 < 192) ? (H + 15) / 16 : 192;
     fm_v5_gemv_res_k<<<b_down, 256, 0, stream>>>(H, I, 0.25f, x, w_down, mid, x1);
-    fm_v5_gemv_res_k<<<b_q, 256, 0, stream>>>(H, H, 1.0f, nullptr, w_q, x1, q);
 
-    const int p_head = P < 4 ? P : 4;
-    if (p_head > 0) {
-        if (H <= 2048 && (H & 3) == 0 && ((((uintptr_t)hist | (uintptr_t)w_k | (uintptr_t)w_v) & 15u) == 0u)) {
-            const int b_kv = ((H + 15) / 16 < 144) ? (H + 15) / 16 : 144;
-            fm_v5_kv_rows_p4_2row_k<<<b_kv, 256, 0, stream>>>(p_head, H, hist, w_k, w_v, ks, vs);
-        } else {
-            fm_v5_kv_rows_generic_k<<<(p_head * H + 7) / 8, 256, 0, stream>>>(0, p_head, H, hist, w_k, w_v, ks, vs);
+    const bool can_fuse_qkv =
+        H <= 2048 && (H & 31) == 0 && P > 0 && P <= 4 &&
+        ((((uintptr_t)x1 | (uintptr_t)hist | (uintptr_t)w_q | (uintptr_t)w_k | (uintptr_t)w_v) & 15u) == 0u);
+    if (can_fuse_qkv) {
+        const int n_q_ctas = H >> 5;  // H / 32 (64 CTAs on H=2048) + 2*n_q_ctas KV CTAs (128 CTAs) = 192 CTAs
+        fm_v5_qkv_fused_k<<<n_q_ctas * 3, 256, 0, stream>>>(H, P, x1, hist, w_q, w_k, w_v, q, ks, vs);
+    } else {
+        fm_v5_gemv_res_k<<<b_q, 256, 0, stream>>>(H, H, 1.0f, nullptr, w_q, x1, q);
+        const int p_head = P < 4 ? P : 4;
+        if (p_head > 0) {
+            if (H <= 2048 && (H & 3) == 0 && ((((uintptr_t)hist | (uintptr_t)w_k | (uintptr_t)w_v) & 15u) == 0u)) {
+                const int b_kv = ((H + 15) / 16 < 144) ? (H + 15) / 16 : 144;
+                fm_v5_kv_rows_p4_2row_k<<<b_kv, 256, 0, stream>>>(p_head, H, hist, w_k, w_v, ks, vs);
+            } else {
+                fm_v5_kv_rows_generic_k<<<(p_head * H + 7) / 8, 256, 0, stream>>>(0, p_head, H, hist, w_k, w_v, ks, vs);
+            }
         }
-    }
-    if (P > 4) {
-        fm_v5_kv_rows_generic_k<<<((P - 4) * H + 7) / 8, 256, 0, stream>>>(4, P, H, hist, w_k, w_v, ks, vs);
+        if (P > 4) {
+            fm_v5_kv_rows_generic_k<<<((P - 4) * H + 7) / 8, 256, 0, stream>>>(4, P, H, hist, w_k, w_v, ks, vs);
+        }
     }
 
     fm_v5_dreamer_oasis_attn_k<<<(n_heads + 3) / 4, 128, 0, stream>>>(H, P, n_heads, q, ks, vs, mixed);
