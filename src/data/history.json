@@ -1202,5 +1202,33 @@
     "contributor": "Olyno",
     "pr_number": 0,
     "origin": "internal"
+  },
+  {
+    "date": "2026-12-14",
+    "label": "SM121 (DGX Spark GB10) gemm/nvfp4_gemm Split-K=3 192-CTA Wave + ldmatrix.x4",
+    "backend": "cuda_sm121",
+    "category": "gemm",
+    "priority": "sm121_priority",
+    "algo": "gemm/nvfp4_gemm",
+    "challenge": "nvfp4_gemm",
+    "speedup_x": 1.44,
+    "gain_label": "+43.9% faster",
+    "contributor": "Olyno",
+    "pr_number": 0,
+    "origin": "internal"
+  },
+  {
+    "date": "2026-12-14",
+    "label": "SM121 (DGX Spark GB10) gemm/fp8_gemv_gemm Native PTX e4m3x2 + Hoisted Scale Loop",
+    "backend": "cuda_sm121",
+    "category": "gemm",
+    "priority": "sm121_priority",
+    "algo": "gemm/fp8_gemv_gemm",
+    "challenge": "fp8_gemv_gemm",
+    "speedup_x": 1.04,
+    "gain_label": "+3.7% faster",
+    "contributor": "Olyno",
+    "pr_number": 0,
+    "origin": "internal"
   }
 ]

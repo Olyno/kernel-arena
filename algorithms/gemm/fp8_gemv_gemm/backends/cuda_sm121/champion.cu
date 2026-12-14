@@ -3,6 +3,7 @@
 // 2. Upgrades M <= 32 m16n32 kernel to 3-stage cp.async pipeline (15 KiB SMEM -> 4+ CTAs/SM)
 //    with hardware ldmatrix.sync.aligned.m8n8.x4 (sA) and m8n8.x2 (sW) feeding m16n8k32.
 // 3. Zero spills.
+#include <cuda_fp16.h>
 #include <cuda_runtime.h>
 #include <stdint.h>
 #include <math.h>
@@ -99,6 +100,30 @@ __device__ __forceinline__ float arena_e4m3_decode(uint8_t v) {
     return static_cast<float>(sign) * ldexpf(1.0f + static_cast<float>(mant) * 0.125f, exp - 7);
 }
 
+
+__device__ __forceinline__ uint16_t arena_e4m3x2_encode_ptx(float a, float b) {
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 890
+    uint16_t d;
+    asm("cvt.rn.satfinite.e4m3x2.f32 %0, %1, %2;\n" : "=h"(d) : "f"(b), "f"(a));
+    return d;
+#else
+    return static_cast<uint16_t>(arena_e4m3_encode(a)) |
+           (static_cast<uint16_t>(arena_e4m3_encode(b)) << 8);
+#endif
+}
+
+__device__ __forceinline__ float2 arena_e4m3x2_decode_ptx(uint16_t ab) {
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 890
+    unsigned h2_bits;
+    asm("cvt.rn.f16x2.e4m3x2 %0, %1;\n" : "=r"(h2_bits) : "h"(ab));
+    const __half2 h2 = *reinterpret_cast<const __half2*>(&h2_bits);
+    return __half22float2(h2);
+#else
+    return make_float2(arena_e4m3_decode(static_cast<uint8_t>(ab & 0xFFu)),
+                       arena_e4m3_decode(static_cast<uint8_t>((ab >> 8) & 0xFFu)));
+#endif
+}
+
 __device__ __forceinline__ void arena_mma_fp8_m16n8k32(
     float& d0, float& d1, float& d2, float& d3,
     unsigned a0, unsigned a1, unsigned a2, unsigned a3,
@@ -162,14 +187,17 @@ __global__ void __launch_bounds__(256) fp8_warp_quant_act_v3_kernel(
         const float inv = (rmax > 0.0f) ? (448.0f / rmax) : 0.0f;
         if (lane == 0) as_out[static_cast<size_t>(p) * term_s_stride + s_off] = sc;
         if (vpt == 4) {
-            uint8_t q[4];
-#pragma unroll
-            for (int i = 0; i < 4; ++i) {
-                q[i] = arena_e4m3_encode(reg[i] * inv);
-                if (p + 1 < TERMS) reg[i] -= arena_e4m3_decode(q[i]) * sc;
+            const uint16_t q01 = arena_e4m3x2_encode_ptx(reg[0] * inv, reg[1] * inv);
+            const uint16_t q23 = arena_e4m3x2_encode_ptx(reg[2] * inv, reg[3] * inv);
+            if (p + 1 < TERMS) {
+                const float2 d01 = arena_e4m3x2_decode_ptx(q01);
+                const float2 d23 = arena_e4m3x2_decode_ptx(q23);
+                reg[0] -= d01.x * sc;
+                reg[1] -= d01.y * sc;
+                reg[2] -= d23.x * sc;
+                reg[3] -= d23.y * sc;
             }
-            const uint32_t packed4 = static_cast<uint32_t>(q[0]) | (static_cast<uint32_t>(q[1]) << 8) |
-                                     (static_cast<uint32_t>(q[2]) << 16) | (static_cast<uint32_t>(q[3]) << 24);
+            const uint32_t packed4 = static_cast<uint32_t>(q01) | (static_cast<uint32_t>(q23) << 16);
             reinterpret_cast<uint32_t*>(aq + static_cast<size_t>(p) * term_q_stride + q_off)[lane] = packed4;
         } else {
             for (int i = 0; i < vpt; ++i) {
@@ -251,35 +279,38 @@ __global__ void __launch_bounds__(128, 4) fp8_tn_tc_m16n32_3stage_ldm_kernel(
     const int c_lo = warp * 8 + tid * 2;
     const int c_hi = c_lo + 1;
 
-    for (int st = 0; st < k_stages; ++st) {
-        if (st + 2 < k_stages) {
-            load_stage(st + 2);
-            cp_wait<2>();
-        } else {
-            const int rem = k_stages - 1 - st;
-            if (rem == 1) cp_wait<1>();
-            else cp_wait<0>();
-        }
-        __syncthreads();
-
-        const int cur = st % 3;
-#pragma unroll
-        for (int ks = 0; ks < 2; ++ks) {
-            const int c_a = (ks << 1) + ldm_a_c16_off;
-            const int c_w = (ks << 1) + ldm_w_c16_off;
-            unsigned breg0, breg1;
-            ldmatrix_x2(breg0, breg1, &sW[cur][ldm_w_row][swz64(ldm_w_row, c_w)]);
-#pragma unroll
-            for (int p = 0; p < TERMS; ++p) {
-                unsigned a0, a1, a2, a3;
-                ldmatrix_x4(a0, a1, a2, a3, &sA[cur][p][ldm_a_row][swz64(ldm_a_row, c_a)]);
-                arena_mma_fp8_m16n8k32(d[p][0], d[p][1], d[p][2], d[p][3], a0, a1, a2, a3, breg0, breg1);
+    int cur_buf = 0;
+    for (int b = 0; b < blocks_per_row; ++b) {
+        for (int sub = 0; sub < stages_per_block; ++sub) {
+            const int st = b * stages_per_block + sub;
+            if (st + 2 < k_stages) {
+                load_stage(st + 2);
+                cp_wait<2>();
+            } else {
+                const int rem = k_stages - 1 - st;
+                if (rem == 1) cp_wait<1>();
+                else cp_wait<0>();
             }
-        }
-        __syncthreads();
+            __syncthreads();
 
-        if (((st + 1) % stages_per_block) == 0) {
-            const int b = st / stages_per_block;
+            const int cur = cur_buf;
+            cur_buf = (cur_buf == 2) ? 0 : (cur_buf + 1);
+#pragma unroll
+            for (int ks = 0; ks < 2; ++ks) {
+                const int c_a = (ks << 1) + ldm_a_c16_off;
+                const int c_w = (ks << 1) + ldm_w_c16_off;
+                unsigned breg0, breg1;
+                ldmatrix_x2(breg0, breg1, &sW[cur][ldm_w_row][swz64(ldm_w_row, c_w)]);
+#pragma unroll
+                for (int p = 0; p < TERMS; ++p) {
+                    unsigned a0, a1, a2, a3;
+                    ldmatrix_x4(a0, a1, a2, a3, &sA[cur][p][ldm_a_row][swz64(ldm_a_row, c_a)]);
+                    arena_mma_fp8_m16n8k32(d[p][0], d[p][1], d[p][2], d[p][3], a0, a1, a2, a3, breg0, breg1);
+                }
+            }
+            __syncthreads();
+        }
+        {
             const float ws_0 = (n_blk + c_lo < N) ? __ldg(&w_scales[static_cast<size_t>(n_blk + c_lo) * blocks_per_row + b]) : 0.0f;
             const float ws_1 = (n_blk + c_hi < N) ? __ldg(&w_scales[static_cast<size_t>(n_blk + c_hi) * blocks_per_row + b]) : 0.0f;
             const size_t s_lo = static_cast<size_t>(r_lo) * blocks_per_row + b;

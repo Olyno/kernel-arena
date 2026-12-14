@@ -2644,9 +2644,8 @@
     "gain_label": "+16.7% faster",
     "max_abs_err": 0.00349104,
     "rel_l2": 0.00018089,
-    "is_champion": true,
+    "is_champion": false,
     "badges": [
-      "CHAMPION",
       "SM121-PRIORITY",
       "ZERO-SPILL"
     ],
@@ -2783,9 +2782,8 @@
     "gain_label": "+36.2% faster",
     "max_abs_err": 0.00416565,
     "rel_l2": 1.655e-05,
-    "is_champion": true,
+    "is_champion": false,
     "badges": [
-      "CHAMPION",
       "SM121-PRIORITY",
       "ZERO-SPILL"
     ],
@@ -3042,6 +3040,62 @@
     ],
     "date": "2026-12-14",
     "notes": "fg_swz128 XOR SMEM swizzle + ldmatrix.x4 + in-place __half2 s_ek pre-scale + ldmatrix.x4.trans + ex2.approx (326.62 -> 279.81 us, 0 spills, max_abs_err 1.39e-4)",
+    "origin": "internal"
+  },
+  {
+    "id": "sub-114",
+    "algo": "gemm/nvfp4_gemm",
+    "challenge": "nvfp4_gemm",
+    "category": "gemm",
+    "priority": "sm121_priority",
+    "backend": "cuda_sm121",
+    "hardware": "SM121 (DGX Spark GB10)",
+    "kernel_file": "algorithms/gemm/nvfp4_gemm/backends/cuda_sm121/champion.cu",
+    "contributor": "Olyno",
+    "pr_number": 0,
+    "pr_url": "https://github.com/Olyno/kernel-arena/blob/main/algorithms/gemm/nvfp4_gemm/backends/cuda_sm121/champion.cu",
+    "latency_us": 67.04,
+    "throughput": "18018.5 GB/s",
+    "speedup_x": 1.44,
+    "gain_label": "+43.9% faster",
+    "max_abs_err": 0.00349104,
+    "rel_l2": 0.00018089,
+    "is_champion": true,
+    "badges": [
+      "CHAMPION",
+      "SM121-PRIORITY",
+      "ZERO-SPILL"
+    ],
+    "date": "2026-12-14",
+    "notes": "Split-K=3 across 192 CTAs (exact 4 CTAs/SM wave match) + XOR-swizzled sA + ldmatrix.x4 + direct SMEM scale broadcast + float4 reduce (96.45 -> 67.04 us, 0 spills)",
+    "origin": "internal"
+  },
+  {
+    "id": "sub-115",
+    "algo": "gemm/fp8_gemv_gemm",
+    "challenge": "fp8_gemv_gemm",
+    "category": "gemm",
+    "priority": "sm121_priority",
+    "backend": "cuda_sm121",
+    "hardware": "SM121 (DGX Spark GB10)",
+    "kernel_file": "algorithms/gemm/fp8_gemv_gemm/backends/cuda_sm121/champion.cu",
+    "contributor": "Olyno",
+    "pr_number": 0,
+    "pr_url": "https://github.com/Olyno/kernel-arena/blob/main/algorithms/gemm/fp8_gemv_gemm/backends/cuda_sm121/champion.cu",
+    "latency_us": 32.896,
+    "throughput": "573.8 GB/s",
+    "speedup_x": 1.04,
+    "gain_label": "+3.7% faster",
+    "max_abs_err": 0.00416565,
+    "rel_l2": 1.655e-05,
+    "is_champion": true,
+    "badges": [
+      "CHAMPION",
+      "SM121-PRIORITY",
+      "ZERO-SPILL"
+    ],
+    "date": "2026-12-14",
+    "notes": "Native PTX cvt.rn.satfinite.e4m3x2.f32 / cvt.rn.f16x2.e4m3x2 residual quant + hoisted block-scale loop eliminating % modulo (34.11 -> 32.90 us, 0 spills)",
     "origin": "internal"
   }
 ]
