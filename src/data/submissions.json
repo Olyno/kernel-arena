@@ -3640,9 +3640,8 @@
     "gain_label": "+1.1% faster",
     "max_abs_err": 0.00016453,
     "rel_l2": 0.00024137,
-    "is_champion": true,
+    "is_champion": false,
     "badges": [
-      "CHAMPION",
       "SM121-PRIORITY",
       "ZERO-SPILL"
     ],
@@ -4033,6 +4032,34 @@
     ],
     "date": "2026-12-14",
     "notes": "Single-launch per-KV-head atomic last-CTA combine across all gqa=8 Q-heads simultaneously, eliminating second combine kernel launch (13.728->10.688 us Run 1 +28.4%, 13.696->10.720 us Run 2 +27.8%, 0 spills)",
+    "origin": "internal"
+  },
+  {
+    "id": "sub-151",
+    "algo": "attention/qsa_prefill_fa2",
+    "challenge": "qsa_prefill_fa2",
+    "category": "attention",
+    "priority": "sm121_priority",
+    "backend": "cuda_sm121",
+    "hardware": "SM121 (DGX Spark GB10)",
+    "kernel_file": "algorithms/attention/qsa_prefill_fa2/backends/cuda_sm121/champion.cu",
+    "contributor": "Olyno",
+    "pr_number": 0,
+    "pr_url": "https://github.com/Olyno/kernel-arena/blob/main/algorithms/attention/qsa_prefill_fa2/backends/cuda_sm121/champion.cu",
+    "latency_us": 588.032,
+    "throughput": "228.2 GB/s",
+    "speedup_x": 1.1,
+    "gain_label": "+9.7% faster",
+    "max_abs_err": 0.00016453,
+    "rel_l2": 0.00024137,
+    "is_champion": true,
+    "badges": [
+      "CHAMPION",
+      "SM121-PRIORITY",
+      "ZERO-SPILL"
+    ],
+    "date": "2026-12-14",
+    "notes": "Longest-processing-tile-first (KV_heads, seq_tiles) grid schedule launching all 4 KV-heads' longest 64-tile CTAs concurrently in early waves + hoisted qdown scaling via fmaf in full_tile softmax (641.31->586.21 us Run 1 +9.4%, 645.31->588.03 us Run 2 +9.7%, 0 spills)",
     "origin": "internal"
   }
 ]

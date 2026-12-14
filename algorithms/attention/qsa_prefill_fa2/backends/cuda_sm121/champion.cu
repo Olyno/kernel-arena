@@ -173,8 +173,8 @@ fa2_sq48_min2_opt_kernel(
     const int gid = lane >> 2;
     const int tid = lane & 3;
     const int group = Q_heads / KV_heads;
-    const int kvh = static_cast<int>(blockIdx.y);
-    const int bx = static_cast<int>(gridDim.x) - 1 - static_cast<int>(blockIdx.x);
+    const int kvh = static_cast<int>(blockIdx.x);
+    const int bx = static_cast<int>(gridDim.y) - 1 - static_cast<int>(blockIdx.y);
     const int q_row0 = bx * 16;
     const int head_base = static_cast<int>(blockIdx.z) * HEADS_CTA;
     const float base_scale = rsqrtf(static_cast<float>(HEAD_DIM)) * kLog2E;
@@ -316,8 +316,6 @@ fa2_sq48_min2_opt_kernel(
                 float rmax0 = -1e30f, rmax1 = -1e30f;
 #pragma unroll
                 for (int nt = 0; nt < 4; ++nt) {
-                    s_acc[nt][0] *= qdown0; s_acc[nt][1] *= qdown0;
-                    s_acc[nt][2] *= qdown1; s_acc[nt][3] *= qdown1;
                     rmax0 = fmaxf(rmax0, fmaxf(s_acc[nt][0], s_acc[nt][1]));
                     rmax1 = fmaxf(rmax1, fmaxf(s_acc[nt][2], s_acc[nt][3]));
                 }
@@ -325,6 +323,8 @@ fa2_sq48_min2_opt_kernel(
                 rmax0 = fmaxf(rmax0, __shfl_xor_sync(0xffffffffu, rmax0, 1));
                 rmax1 = fmaxf(rmax1, __shfl_xor_sync(0xffffffffu, rmax1, 2));
                 rmax1 = fmaxf(rmax1, __shfl_xor_sync(0xffffffffu, rmax1, 1));
+                rmax0 *= qdown0;
+                rmax1 *= qdown1;
 
                 const float m_new0 = fmaxf(m_row[0], rmax0);
                 const float m_new1 = fmaxf(m_row[1], rmax1);
@@ -340,10 +340,10 @@ fa2_sq48_min2_opt_kernel(
                 float rsum0 = 0.0f, rsum1 = 0.0f;
 #pragma unroll
                 for (int nt = 0; nt < 4; ++nt) {
-                    const float p0 = fa2_ex2_f32(s_acc[nt][0] - m_new0);
-                    const float p1 = fa2_ex2_f32(s_acc[nt][1] - m_new0);
-                    const float p2 = fa2_ex2_f32(s_acc[nt][2] - m_new1);
-                    const float p3 = fa2_ex2_f32(s_acc[nt][3] - m_new1);
+                    const float p0 = fa2_ex2_f32(fmaf(s_acc[nt][0], qdown0, -m_new0));
+                    const float p1 = fa2_ex2_f32(fmaf(s_acc[nt][1], qdown0, -m_new0));
+                    const float p2 = fa2_ex2_f32(fmaf(s_acc[nt][2], qdown1, -m_new1));
+                    const float p3 = fa2_ex2_f32(fmaf(s_acc[nt][3], qdown1, -m_new1));
                     rsum0 += p0 + p1;
                     rsum1 += p2 + p3;
                     pa[nt >> 1][(nt & 1) << 1] = fa2_pack_fp16x2(p0, p1);
@@ -531,8 +531,8 @@ fa2_cpasync_pipe_small_kernel(
     const int gid = lane >> 2;
     const int tid = lane & 3;
     const int group = Q_heads / KV_heads;
-    const int kvh = static_cast<int>(blockIdx.y);
-    const int bx = static_cast<int>(gridDim.x) - 1 - static_cast<int>(blockIdx.x);
+    const int kvh = static_cast<int>(blockIdx.x);
+    const int bx = static_cast<int>(gridDim.y) - 1 - static_cast<int>(blockIdx.y);
     const int q_row0 = bx * 16;
     const int head_base = static_cast<int>(blockIdx.z) * HEADS_CTA;
     const float base_scale = rsqrtf(static_cast<float>(HEAD_DIM)) * kLog2E;
@@ -800,13 +800,13 @@ extern "C" void qsa_prefill_fa2_cuda_launch(
     const int group = Q_heads / KV_heads;
     const bool aligned16 = ((((uintptr_t)q | (uintptr_t)k | (uintptr_t)v | (uintptr_t)out) & 15u) == 0u);
     if (aligned16 && D == 32) {
-        dim3 grid(static_cast<unsigned>((seq_len + 15) / 16), static_cast<unsigned>(KV_heads),
+        dim3 grid(static_cast<unsigned>(KV_heads), static_cast<unsigned>((seq_len + 15) / 16),
                   static_cast<unsigned>((group + 7) / 8));
         fa2_cpasync_pipe_small_kernel<32, 8, 2><<<grid, 256, 0, stream>>>(seq_len, Q_heads, KV_heads, q, k, v, out);
         return;
     }
     if (aligned16 && D == 64) {
-        dim3 grid(static_cast<unsigned>((seq_len + 15) / 16), static_cast<unsigned>(KV_heads),
+        dim3 grid(static_cast<unsigned>(KV_heads), static_cast<unsigned>((seq_len + 15) / 16),
                   static_cast<unsigned>((group + 7) / 8));
         fa2_cpasync_pipe_small_kernel<64, 8, 2><<<grid, 256, 0, stream>>>(seq_len, Q_heads, KV_heads, q, k, v, out);
         return;
@@ -815,7 +815,7 @@ extern "C" void qsa_prefill_fa2_cuda_launch(
         dim3 cast_grid(static_cast<unsigned>((seq_len + 15) / 16), static_cast<unsigned>(KV_heads));
         fa2_cast_kv_fp16_kernel<<<cast_grid, 256, 0, stream>>>(
             seq_len, KV_heads, D, k, v, g_fa2_kh, g_fa2_vh);
-        dim3 grid(static_cast<unsigned>((seq_len + 15) / 16), static_cast<unsigned>(KV_heads),
+        dim3 grid(static_cast<unsigned>(KV_heads), static_cast<unsigned>((seq_len + 15) / 16),
                   static_cast<unsigned>((group + 7) / 8));
         fa2_sq48_min2_opt_kernel<128, 8, 2><<<grid, 256, 0, stream>>>(
             seq_len, Q_heads, KV_heads, q, g_fa2_kh, g_fa2_vh, out);
