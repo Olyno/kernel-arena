@@ -1146,5 +1146,33 @@
     "contributor": "Olyno",
     "pr_number": 0,
     "origin": "internal"
+  },
+  {
+    "date": "2026-12-14",
+    "label": "SM121 (DGX Spark GB10) vision_media/dit_video_attn Paired ldmatrix.x4 + byte_perm INT8 Unpack",
+    "backend": "cuda_sm121",
+    "category": "vision_media",
+    "priority": "sm121_priority",
+    "algo": "vision_media/dit_video_attn",
+    "challenge": "dit_video_attn",
+    "speedup_x": 1.26,
+    "gain_label": "+26.1% faster",
+    "contributor": "Olyno",
+    "pr_number": 0,
+    "origin": "internal"
+  },
+  {
+    "date": "2026-12-14",
+    "label": "SM121 (DGX Spark GB10) sampling/vhead_bitplane Streaming __ldcs + 4-Row Warp Reuse",
+    "backend": "cuda_sm121",
+    "category": "sampling",
+    "priority": "sm121_priority",
+    "algo": "sampling/vhead_bitplane",
+    "challenge": "vhead_bitplane",
+    "speedup_x": 1.0,
+    "gain_label": "+0.3% faster",
+    "contributor": "Olyno",
+    "pr_number": 0,
+    "origin": "internal"
   }
 ]

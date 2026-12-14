@@ -2480,9 +2480,8 @@
     "gain_label": "+1213.1% faster",
     "max_abs_err": 0.00014645,
     "rel_l2": 0.00028548,
-    "is_champion": true,
+    "is_champion": false,
     "badges": [
-      "CHAMPION",
       "ENGINE-SYNC",
       "SM121-PRIORITY",
       "ZERO-SPILL"
@@ -2564,9 +2563,8 @@
     "gain_label": "+0.9% faster",
     "max_abs_err": 2.4e-07,
     "rel_l2": 0.0,
-    "is_champion": true,
+    "is_champion": false,
     "badges": [
-      "CHAMPION",
       "SM121-PRIORITY",
       "ZERO-SPILL"
     ],
@@ -2934,6 +2932,62 @@
     ],
     "date": "2026-12-14",
     "notes": "8-group/CTA 64-CTA SM-balanced half-warp float4 __ldg/stores with direct INT8 symmetric quantization (3.07 -> 2.56 us, 0 spills)",
+    "origin": "internal"
+  },
+  {
+    "id": "sub-110",
+    "algo": "vision_media/dit_video_attn",
+    "challenge": "dit_video_attn",
+    "category": "vision_media",
+    "priority": "sm121_priority",
+    "backend": "cuda_sm121",
+    "hardware": "SM121 (DGX Spark GB10)",
+    "kernel_file": "algorithms/vision_media/dit_video_attn/backends/cuda_sm121/champion.cu",
+    "contributor": "Olyno",
+    "pr_number": 0,
+    "pr_url": "https://github.com/Olyno/kernel-arena/blob/main/algorithms/vision_media/dit_video_attn/backends/cuda_sm121/champion.cu",
+    "latency_us": 714.016,
+    "throughput": "58.8 GB/s",
+    "speedup_x": 1.26,
+    "gain_label": "+26.1% faster",
+    "max_abs_err": 0.00012183,
+    "rel_l2": 0.00020771,
+    "is_champion": true,
+    "badges": [
+      "CHAMPION",
+      "SM121-PRIORITY",
+      "ZERO-SPILL"
+    ],
+    "date": "2026-12-14",
+    "notes": "BR=64 sQ SMEM + XOR-swizzled non-transposed sK/sV + paired ldmatrix.x4/.x4.trans + __byte_perm INT8->FP16x2 + deferred scaling + ex2.approx (900.35 -> 714.02 us, 0 spills)",
+    "origin": "internal"
+  },
+  {
+    "id": "sub-111",
+    "algo": "sampling/vhead_bitplane",
+    "challenge": "vhead_bitplane",
+    "category": "sampling",
+    "priority": "sm121_priority",
+    "backend": "cuda_sm121",
+    "hardware": "SM121 (DGX Spark GB10)",
+    "kernel_file": "algorithms/sampling/vhead_bitplane/backends/cuda_sm121/champion.cu",
+    "contributor": "Olyno",
+    "pr_number": 0,
+    "pr_url": "https://github.com/Olyno/kernel-arena/blob/main/algorithms/sampling/vhead_bitplane/backends/cuda_sm121/champion.cu",
+    "latency_us": 5146.784,
+    "throughput": "120.9 GB/s",
+    "speedup_x": 1.0,
+    "gain_label": "+0.3% faster",
+    "max_abs_err": 2.4e-07,
+    "rel_l2": 0.0,
+    "is_champion": true,
+    "badges": [
+      "CHAMPION",
+      "SM121-PRIORITY",
+      "ZERO-SPILL"
+    ],
+    "date": "2026-12-14",
+    "notes": "Streaming __ldcs lm_head_w + 4-row/warp SMEM sx4 reuse + unbranched nr==4 path + 192 CTAs (5161.38 -> 5146.78 us, 0 spills)",
     "origin": "internal"
   }
 ]
