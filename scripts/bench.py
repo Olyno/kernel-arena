@@ -935,9 +935,16 @@ def compile_cuda_shared_runner(
             "reason": "ok",
         }
 
+    kernel_cached = (
+        cached_k_obj is not None
+        and cached_k_meta is not None
+        and cached_k_obj.is_file()
+        and cached_k_meta.is_file()
+    )
     spills: int | None = None
     kernel_obj = tmp_dir / f"{tag}_kernel.o"
-    if cached_k_obj is not None and cached_k_meta is not None and cached_k_obj.is_file() and cached_k_meta.is_file():
+    if kernel_cached:
+        assert cached_k_meta is not None and cached_k_obj is not None
         meta = json.loads(cached_k_meta.read_text(encoding="utf-8"))
         spills = int(meta.get("spills_bytes", 0))
         if strict_ptx and spills > 0:
@@ -950,26 +957,60 @@ def compile_cuda_shared_runner(
                 "reason": f"NIE_STRICT_PTX=1 rejected kernel with {spills} spill bytes",
             }
         kernel_obj = cached_k_obj
-    else:
-        compile_kernel_cmd = [
+
+    runner_cached = cached_r_obj is not None and cached_r_obj.is_file()
+    runner_obj = cached_r_obj if runner_cached else (tmp_dir / f"{tag}_runner.o")
+    if runner_cached:
+        assert cached_r_obj is not None
+
+    compile_kernel_cmd = [
+        nvcc,
+        "-O3",
+        "--use_fast_math",
+        "-Xcompiler",
+        "-fPIC",
+        *arch_flags,
+        "-Xptxas",
+        "-v",
+        "-c",
+    ]
+    if kernel_path.suffix.lower() == ".cuh":
+        compile_kernel_cmd.extend(["-x", "cu"])
+    compile_kernel_cmd.extend([str(kernel_path), "-o", str(kernel_obj)])
+
+    compile_runner_cmd: list[str] = []
+    if not runner_cached:
+        runner_cu = tmp_dir / f"{tag}_runner.cu"
+        runner_cu.write_text(runner_src, encoding="utf-8")
+        compile_runner_cmd = [
             nvcc,
             "-O3",
             "--use_fast_math",
             "-Xcompiler",
             "-fPIC",
             *arch_flags,
-            "-Xptxas",
-            "-v",
             "-c",
+            str(runner_cu),
+            "-o",
+            str(runner_obj),
         ]
-        if kernel_path.suffix.lower() == ".cuh":
-            compile_kernel_cmd.extend(["-x", "cu"])
-        compile_kernel_cmd.extend([str(kernel_path), "-o", str(kernel_obj)])
 
+    proc_k: subprocess.CompletedProcess[str] | None = None
+    proc_r: subprocess.CompletedProcess[str] | None = None
+    if (not kernel_cached) and (not runner_cached):
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            fut_k = pool.submit(subprocess.run, compile_kernel_cmd, capture_output=True, text=True, env=env)
+            fut_r = pool.submit(subprocess.run, compile_runner_cmd, capture_output=True, text=True, env=env)
+            proc_k = fut_k.result()
+            proc_r = fut_r.result()
+    elif not kernel_cached:
         proc_k = subprocess.run(compile_kernel_cmd, capture_output=True, text=True, env=env)
+    elif not runner_cached:
+        proc_r = subprocess.run(compile_runner_cmd, capture_output=True, text=True, env=env)
+
+    if proc_k is not None:
         if proc_k.returncode != 0:
             return {"compiled": False, "compiler": "nvcc", "reason": proc_k.stderr.strip()}
-
         spill_match = re.findall(r"(\d+)\s+bytes\s+spill\s+(?:stores|loads)", proc_k.stderr)
         spills = sum(int(x) for x in spill_match)
         if cached_k_obj is not None and cached_k_meta is not None and kernel_obj.is_file():
@@ -986,25 +1027,7 @@ def compile_cuda_shared_runner(
                 "reason": f"NIE_STRICT_PTX=1 rejected kernel with {spills} spill bytes",
             }
 
-    runner_obj = tmp_dir / f"{tag}_runner.o"
-    if cached_r_obj is not None and cached_r_obj.is_file():
-        runner_obj = cached_r_obj
-    else:
-        runner_cu = tmp_dir / f"{tag}_runner.cu"
-        runner_cu.write_text(runner_src, encoding="utf-8")
-        compile_runner_cmd = [
-            nvcc,
-            "-O3",
-            "--use_fast_math",
-            "-Xcompiler",
-            "-fPIC",
-            *arch_flags,
-            "-c",
-            str(runner_cu),
-            "-o",
-            str(runner_obj),
-        ]
-        proc_r = subprocess.run(compile_runner_cmd, capture_output=True, text=True, env=env)
+    if proc_r is not None:
         if proc_r.returncode != 0:
             return {"compiled": False, "compiler": "nvcc", "reason": proc_r.stderr.strip()}
         if cached_r_obj is not None and runner_obj.is_file():
@@ -1832,37 +1855,146 @@ def run_batch_benchmark(
     }
 
 
+def _ssh_mux_args(host: str, remote_dir: str) -> list[str]:
+    uid = os.geteuid() if hasattr(os, "geteuid") else 0
+    key = hashlib.sha256(f"{uid}|{host}|{remote_dir}".encode("utf-8")).hexdigest()[:12]
+    return [
+        "-o",
+        "ControlMaster=auto",
+        "-o",
+        "ControlPersist=120",
+        "-o",
+        f"ControlPath=/tmp/ka-ssh-{key}.sock",
+    ]
+
+
+def _remote_sync_stamp(host: str, remote_dir: str) -> Path:
+    uid = os.geteuid() if hasattr(os, "geteuid") else 0
+    key = hashlib.sha256(f"{uid}|{host}|{remote_dir}".encode("utf-8")).hexdigest()[:16]
+    return Path(f"/tmp/ka-sync-{key}.ok")
+
+
+def _build_remote_sync_paths(
+    argv_forward: list[str], arena_root: Path = ARENA_ROOT
+) -> list[str] | None:
+    algo_arg: str | None = None
+    sub_arg: str | None = None
+    i = 0
+    while i < len(argv_forward):
+        tok = argv_forward[i]
+        if tok in ("--all", "--algos") or tok.startswith("--algos="):
+            return None
+        if tok in ("--algo", "--challenge") and i + 1 < len(argv_forward):
+            algo_arg = argv_forward[i + 1]
+            i += 2
+            continue
+        if tok.startswith(("--algo=", "--challenge=")):
+            algo_arg = tok.split("=", 1)[1]
+        elif tok == "--submission" and i + 1 < len(argv_forward):
+            sub_arg = argv_forward[i + 1]
+            i += 2
+            continue
+        elif tok.startswith("--submission="):
+            sub_arg = tok.split("=", 1)[1]
+        i += 1
+
+    if not algo_arg or not sub_arg:
+        return None
+    try:
+        _, _, algo_dir, _ = resolve_algorithm(algo_arg, arena_root=arena_root)
+    except (FileNotFoundError, ValueError):
+        return None
+
+    arena_resolved = arena_root.resolve()
+    sub_path = Path(sub_arg)
+    if not sub_path.is_absolute():
+        sub_path = arena_resolved / sub_path
+    try:
+        sub_rel = sub_path.resolve().relative_to(arena_resolved).as_posix()
+    except ValueError:
+        return None
+
+    rels: list[str] = ["scripts/bench.py"]
+    for fp in sorted(algo_dir.rglob("*")):
+        if fp.is_file():
+            rels.append(fp.resolve().relative_to(arena_resolved).as_posix())
+    if sub_rel not in rels and sub_path.is_file():
+        rels.append(sub_rel)
+    return rels
+
+
 def _run_remote_benchmark(
     host: str,
     argv_forward: list[str],
     *,
     remote_dir: str,
     remote_lock: str = "",
+    full_sync: bool = False,
 ) -> int:
-    rsync_cmd = [
-        "rsync",
-        "-az",
-        "--exclude",
-        ".bench_cache",
-        "--exclude",
-        ".astro",
-        "--exclude",
-        "dist",
-        "--exclude",
-        "node_modules",
-        f"{ARENA_ROOT}/",
-        f"{host}:{remote_dir}/",
-    ]
-    proc_sync = subprocess.run(rsync_cmd, check=False)
-    if proc_sync.returncode != 0:
-        return proc_sync.returncode
+    mux_args = _ssh_mux_args(host, remote_dir)
+    ssh_transport = "ssh " + " ".join(subprocess.list2cmdline([a]) if " " in a else a for a in mux_args)
+    stamp = _remote_sync_stamp(host, remote_dir)
+    fast_sync_env = os.environ.get("ARENA_REMOTE_FAST_SYNC", "1") != "0"
+    rel_paths = (
+        _build_remote_sync_paths(argv_forward, ARENA_ROOT)
+        if (fast_sync_env and not full_sync and stamp.is_file())
+        else None
+    )
+
+    if rel_paths is not None:
+        rsync_cmd = [
+            "rsync",
+            "-az",
+            "--relative",
+            "-e",
+            ssh_transport,
+            "--files-from=-",
+            f"{ARENA_ROOT}/",
+            f"{host}:{remote_dir}/",
+        ]
+        proc_sync = subprocess.run(
+            rsync_cmd,
+            input="\n".join(rel_paths) + "\n",
+            text=True,
+            check=False,
+        )
+        if proc_sync.returncode != 0:
+            # Remote directory may be uninitialized; clear stamp and fall back to full sync.
+            stamp.unlink(missing_ok=True)
+            rel_paths = None
+
+    if rel_paths is None:
+        rsync_cmd = [
+            "rsync",
+            "-az",
+            "-e",
+            ssh_transport,
+            "--exclude",
+            ".bench_cache",
+            "--exclude",
+            ".astro",
+            "--exclude",
+            "dist",
+            "--exclude",
+            "node_modules",
+            f"{ARENA_ROOT}/",
+            f"{host}:{remote_dir}/",
+        ]
+        proc_sync = subprocess.run(rsync_cmd, check=False)
+        if proc_sync.returncode != 0:
+            return proc_sync.returncode
+        try:
+            stamp.write_text("ok\n", encoding="utf-8")
+        except OSError:
+            pass
+
     strict_val = os.environ.get("NIE_STRICT_PTX", "1")
     quoted = " ".join(
         subprocess.list2cmdline([a]) if " " in a or "'" in a else a for a in argv_forward
     )
     inner = f"cd {remote_dir} && NIE_STRICT_PTX={strict_val} python3 scripts/bench.py {quoted}"
     remote_cmd = f"flock -x {remote_lock} bash -lc \"{inner}\"" if remote_lock else inner
-    proc_run = subprocess.run(["ssh", host, remote_cmd], check=False)
+    proc_run = subprocess.run(["ssh", *mux_args, host, remote_cmd], check=False)
     return proc_run.returncode
 
 
@@ -1904,6 +2036,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--remote", default=None, help="Optional SSH host to sync & execute remotely")
     parser.add_argument("--remote-dir", default=os.environ.get("ARENA_REMOTE_DIR", "~/kernel-arena"), help="Remote workspace directory for --remote")
     parser.add_argument("--remote-lock", default=os.environ.get("ARENA_REMOTE_LOCK", ""), help="Optional remote flock path for serialized GPU runs")
+    parser.add_argument("--full-sync", action="store_true", help="Force full directory rsync before remote execution")
     parser.add_argument("--output", type=Path, default=None, help="Optional JSON output file path")
     parser.add_argument("--strict", action="store_true", help="Exit non-zero if verification fails")
     parser.add_argument(
@@ -1924,7 +2057,7 @@ def main(argv: list[str] | None = None) -> int:
             if item in ("--remote", "--remote-dir", "--remote-lock"):
                 skip_next = True
                 continue
-            if item.startswith(("--remote=", "--remote-dir=", "--remote-lock=")):
+            if item == "--full-sync" or item.startswith(("--remote=", "--remote-dir=", "--remote-lock=")):
                 continue
             fwd.append(item)
         return _run_remote_benchmark(
@@ -1932,6 +2065,7 @@ def main(argv: list[str] | None = None) -> int:
             fwd,
             remote_dir=str(args.remote_dir),
             remote_lock=str(args.remote_lock),
+            full_sync=bool(args.full_sync),
         )
 
     if args.list:

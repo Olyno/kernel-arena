@@ -721,6 +721,83 @@ class TestBenchCacheAndBatchMode(unittest.TestCase):
             self.assertTrue(res.get("ptx_spill_rejected"))
             self.assertIn("NIE_STRICT_PTX=1", res["reason"])
 
+    def test_remote_sync_uses_ssh_mux_and_targeted_files(self) -> None:
+        sub_rel = "algorithms/norms/rmsnorm_rope/backends/cuda_sm121/champion.cu"
+        fwd = ["--algo", "norms/rmsnorm_rope", "--backend", "cuda_sm121", "--submission", sub_rel]
+        paths = bench._build_remote_sync_paths(fwd, ARENA_ROOT)
+        self.assertIsNotNone(paths)
+        assert paths is not None
+        self.assertIn("scripts/bench.py", paths)
+        self.assertIn(sub_rel, paths)
+        self.assertIn("algorithms/norms/rmsnorm_rope/spec.json", paths)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            stamp = Path(tmp) / "sync.ok"
+            calls: list[tuple[list[str], str | None]] = []
+
+            def fake_run(cmd: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
+                calls.append((list(cmd), kwargs.get("input")))
+                return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+
+            with mock.patch("bench._remote_sync_stamp", return_value=stamp), mock.patch(
+                "bench.subprocess.run", side_effect=fake_run
+            ):
+                rc1 = bench._run_remote_benchmark(
+                    "testhost", fwd, remote_dir="~/arena", remote_lock="/tmp/t.lock"
+                )
+                rc2 = bench._run_remote_benchmark(
+                    "testhost", fwd, remote_dir="~/arena", remote_lock="/tmp/t.lock"
+                )
+            self.assertEqual(rc1, 0)
+            self.assertEqual(rc2, 0)
+            self.assertTrue(stamp.is_file())
+            self.assertEqual(len(calls), 4)
+            # Run 1 uses full exclude rsync; Run 2 uses targeted --files-from=- with ControlMaster.
+            self.assertIn("--exclude", calls[0][0])
+            self.assertIn("ControlMaster=auto", " ".join(calls[0][0]))
+            self.assertIn("ControlMaster=auto", " ".join(calls[1][0]))
+            self.assertIn("--files-from=-", calls[2][0])
+            self.assertIsNotNone(calls[2][1])
+            self.assertIn(sub_rel, calls[2][1] or "")
+
+    def test_cuda_compile_runs_kernel_and_runner_concurrently(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            cache_dir = Path(tmp) / "cuda_cache"
+            sub_cu = (
+                ARENA_ROOT
+                / "algorithms"
+                / "quantization"
+                / "kv_quant_pack"
+                / "backends"
+                / "cuda_sm121"
+                / "champion.cu"
+            )
+            spec = json.loads(
+                (ARENA_ROOT / "algorithms" / "quantization" / "kv_quant_pack" / "spec.json").read_text()
+            )
+            orig_which = shutil.which
+            recorded: list[list[str]] = []
+
+            def fake_nvcc(cmd: str) -> str | None:
+                return "/usr/bin/nvcc" if cmd == "nvcc" else orig_which(cmd)
+
+            def fake_run(cmd: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
+                recorded.append(list(cmd))
+                if "-o" in cmd:
+                    out_path = Path(cmd[cmd.index("-o") + 1])
+                    out_path.parent.mkdir(parents=True, exist_ok=True)
+                    out_path.write_bytes(b"obj")
+                return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+
+            with mock.patch("bench.shutil.which", side_effect=fake_nvcc), mock.patch(
+                "bench._get_tool_version", return_value="13.5"
+            ), mock.patch("bench.subprocess.run", side_effect=fake_run):
+                res = bench.compile_cuda_shared_runner(
+                    "kv_quant_pack", spec, "cuda_sm121", sub_cu, Path(tmp), "t", cache_dir=cache_dir
+                )
+            self.assertTrue(res["compiled"])
+            self.assertEqual(len(recorded), 3)
+
 
 if __name__ == "__main__":
     unittest.main()
