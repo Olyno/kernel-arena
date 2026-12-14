@@ -748,17 +748,27 @@ class TestBenchCacheAndBatchMode(unittest.TestCase):
                 rc2 = bench._run_remote_benchmark(
                     "testhost", fwd, remote_dir="~/arena", remote_lock="/tmp/t.lock"
                 )
+                stamp.write_text("fp:stale_digest\n", encoding="utf-8")
+                rc3 = bench._run_remote_benchmark(
+                    "testhost", fwd, remote_dir="~/arena", remote_lock="/tmp/t.lock"
+                )
             self.assertEqual(rc1, 0)
             self.assertEqual(rc2, 0)
+            self.assertEqual(rc3, 0)
             self.assertTrue(stamp.is_file())
-            self.assertEqual(len(calls), 4)
-            # Run 1 uses full exclude rsync; Run 2 uses targeted --files-from=- with ControlMaster.
+            self.assertTrue(stamp.read_text(encoding="utf-8").startswith("fp:"))
+            # Run 1: full exclude rsync + ssh (2 calls);
+            # Run 2: unchanged fingerprint skips rsync -> ssh only (1 call);
+            # Run 3: changed fingerprint uses targeted --files-from=- rsync + ssh (2 calls).
+            self.assertEqual(len(calls), 5)
             self.assertIn("--exclude", calls[0][0])
             self.assertIn("ControlMaster=auto", " ".join(calls[0][0]))
             self.assertIn("ControlMaster=auto", " ".join(calls[1][0]))
-            self.assertIn("--files-from=-", calls[2][0])
-            self.assertIsNotNone(calls[2][1])
-            self.assertIn(sub_rel, calls[2][1] or "")
+            self.assertEqual(calls[2][0][0], "ssh")
+            self.assertIn("--files-from=-", calls[3][0])
+            self.assertIsNotNone(calls[3][1])
+            self.assertIn(sub_rel, calls[3][1] or "")
+            self.assertEqual(calls[4][0][0], "ssh")
 
     def test_cuda_compile_runs_kernel_and_runner_concurrently(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -797,6 +807,103 @@ class TestBenchCacheAndBatchMode(unittest.TestCase):
                 )
             self.assertTrue(res["compiled"])
             self.assertEqual(len(recorded), 3)
+
+    def test_cli_runs_batches_in_process_and_strict_propagation(self) -> None:
+        sub_cu = (
+            ARENA_ROOT
+            / "algorithms"
+            / "norms"
+            / "rmsnorm_rope"
+            / "backends"
+            / "cuda_sm121"
+            / "champion.cu"
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            out_ok = Path(tmp) / "ok.json"
+            pass_runs = [
+                {
+                    "algo": "norms/rmsnorm_rope",
+                    "passed": True,
+                    "verdict": "VERIFIED",
+                    "cand_verify_us": 4.2,
+                    "champion_verify_us": 4.3,
+                    "speedup_vs_champion_x": 1.02,
+                    "beats_champion": False,
+                    "cand_gpu_us": 4.2,
+                    "champ_gpu_us": 4.3,
+                },
+                {
+                    "algo": "norms/rmsnorm_rope",
+                    "passed": True,
+                    "verdict": "VERIFIED",
+                    "cand_verify_us": 4.1,
+                    "champion_verify_us": 4.3,
+                    "speedup_vs_champion_x": 1.05,
+                    "beats_champion": False,
+                    "cand_gpu_us": 4.1,
+                    "champ_gpu_us": 4.3,
+                },
+            ]
+            with mock.patch("bench.run_benchmark", side_effect=pass_runs), mock.patch(
+                "builtins.print"
+            ):
+                rc = bench.main(
+                    [
+                        "--algo",
+                        "norms/rmsnorm_rope",
+                        "--backend",
+                        "cuda_sm121",
+                        "--submission",
+                        str(sub_cu),
+                        "--runs",
+                        "2",
+                        "--strict",
+                        "--output",
+                        str(out_ok),
+                    ]
+                )
+            self.assertEqual(rc, 0)
+            payload = json.loads(out_ok.read_text(encoding="utf-8"))
+            self.assertEqual(payload["run_count"], 2)
+            self.assertTrue(payload["all_runs_passed"])
+            self.assertEqual(len(payload["runs"]), 2)
+            self.assertEqual(payload["runs"][0]["cand_gpu_us"], 4.2)
+
+            out_fail = Path(tmp) / "fail.json"
+            mixed_runs = [
+                {
+                    "algo": "norms/rmsnorm_rope",
+                    "passed": False,
+                    "verdict": "REJECTED",
+                    "cand_verify_us": 4.9,
+                    "champion_verify_us": 4.3,
+                    "speedup_vs_champion_x": 0.88,
+                    "beats_champion": False,
+                },
+                pass_runs[1],
+            ]
+            with mock.patch("bench.run_benchmark", side_effect=mixed_runs), mock.patch(
+                "builtins.print"
+            ):
+                rc_fail = bench.main(
+                    [
+                        "--algo",
+                        "norms/rmsnorm_rope",
+                        "--backend",
+                        "cuda_sm121",
+                        "--submission",
+                        str(sub_cu),
+                        "--runs",
+                        "2",
+                        "--strict",
+                        "--output",
+                        str(out_fail),
+                    ]
+                )
+            self.assertEqual(rc_fail, 1)
+            fail_payload = json.loads(out_fail.read_text(encoding="utf-8"))
+            self.assertFalse(fail_payload["all_runs_passed"])
+            self.assertEqual(fail_payload["verdict"], "REJECTED")
 
 
 if __name__ == "__main__":

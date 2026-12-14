@@ -22,6 +22,7 @@ import math
 import os
 import random
 import re
+import shlex
 import shutil
 import statistics
 import subprocess
@@ -1923,6 +1924,19 @@ def _build_remote_sync_paths(
     return rels
 
 
+def _remote_sync_fingerprint(rel_paths: list[str], arena_root: Path = ARENA_ROOT) -> str:
+    h = hashlib.sha256()
+    root_resolved = arena_root.resolve()
+    for rel in sorted(set(rel_paths)):
+        fp = root_resolved / rel
+        try:
+            st = fp.stat()
+            h.update(f"{rel}|{st.st_size}|{st.st_mtime_ns}\n".encode("utf-8"))
+        except OSError:
+            h.update(f"{rel}|missing\n".encode("utf-8"))
+    return f"fp:{h.hexdigest()[:32]}"
+
+
 def _run_remote_benchmark(
     host: str,
     argv_forward: list[str],
@@ -1935,33 +1949,45 @@ def _run_remote_benchmark(
     ssh_transport = "ssh " + " ".join(subprocess.list2cmdline([a]) if " " in a else a for a in mux_args)
     stamp = _remote_sync_stamp(host, remote_dir)
     fast_sync_env = os.environ.get("ARENA_REMOTE_FAST_SYNC", "1") != "0"
-    rel_paths = (
-        _build_remote_sync_paths(argv_forward, ARENA_ROOT)
-        if (fast_sync_env and not full_sync and stamp.is_file())
-        else None
+    targeted_paths = _build_remote_sync_paths(argv_forward, ARENA_ROOT) if fast_sync_env else None
+    rel_paths = targeted_paths if (fast_sync_env and not full_sync and stamp.is_file()) else None
+    expected_fp = (
+        _remote_sync_fingerprint(rel_paths, ARENA_ROOT)
+        if (rel_paths is not None)
+        else (_remote_sync_fingerprint(targeted_paths, ARENA_ROOT) if targeted_paths is not None else "ok")
     )
 
     if rel_paths is not None:
-        rsync_cmd = [
-            "rsync",
-            "-az",
-            "--relative",
-            "-e",
-            ssh_transport,
-            "--files-from=-",
-            f"{ARENA_ROOT}/",
-            f"{host}:{remote_dir}/",
-        ]
-        proc_sync = subprocess.run(
-            rsync_cmd,
-            input="\n".join(rel_paths) + "\n",
-            text=True,
-            check=False,
-        )
-        if proc_sync.returncode != 0:
-            # Remote directory may be uninitialized; clear stamp and fall back to full sync.
-            stamp.unlink(missing_ok=True)
-            rel_paths = None
+        try:
+            prev_fp = stamp.read_text(encoding="utf-8").strip()
+        except OSError:
+            prev_fp = ""
+        if prev_fp != expected_fp:
+            rsync_cmd = [
+                "rsync",
+                "-az",
+                "--relative",
+                "-e",
+                ssh_transport,
+                "--files-from=-",
+                f"{ARENA_ROOT}/",
+                f"{host}:{remote_dir}/",
+            ]
+            proc_sync = subprocess.run(
+                rsync_cmd,
+                input="\n".join(rel_paths) + "\n",
+                text=True,
+                check=False,
+            )
+            if proc_sync.returncode != 0:
+                # Remote directory may be uninitialized; clear stamp and fall back to full sync.
+                stamp.unlink(missing_ok=True)
+                rel_paths = None
+            else:
+                try:
+                    stamp.write_text(f"{expected_fp}\n", encoding="utf-8")
+                except OSError:
+                    pass
 
     if rel_paths is None:
         rsync_cmd = [
@@ -1984,16 +2010,14 @@ def _run_remote_benchmark(
         if proc_sync.returncode != 0:
             return proc_sync.returncode
         try:
-            stamp.write_text("ok\n", encoding="utf-8")
+            stamp.write_text(f"{expected_fp}\n", encoding="utf-8")
         except OSError:
             pass
 
     strict_val = os.environ.get("NIE_STRICT_PTX", "1")
-    quoted = " ".join(
-        subprocess.list2cmdline([a]) if " " in a or "'" in a else a for a in argv_forward
-    )
+    quoted = " ".join(shlex.quote(a) for a in argv_forward)
     inner = f"cd {remote_dir} && NIE_STRICT_PTX={strict_val} python3 scripts/bench.py {quoted}"
-    remote_cmd = f"flock -x {remote_lock} bash -lc \"{inner}\"" if remote_lock else inner
+    remote_cmd = f"flock -x {shlex.quote(remote_lock)} bash -lc {shlex.quote(inner)}" if remote_lock else f"bash -lc {shlex.quote(inner)}"
     proc_run = subprocess.run(["ssh", *mux_args, host, remote_cmd], check=False)
     return proc_run.returncode
 
@@ -2024,6 +2048,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--hardware", default=None, help="Hardware label (e.g. SM121, MI300X, M4 Max, Zen5)")
     parser.add_argument("--warmup", type=int, default=3)
     parser.add_argument("--iters", type=int, default=11)
+    parser.add_argument("--runs", type=int, default=1, help="Number of in-process verification runs to execute sequentially")
     parser.add_argument(
         "--min-speedup",
         type=float,
@@ -2045,6 +2070,9 @@ def main(argv: list[str] | None = None) -> int:
         help="Enforce strict kernel-language extension check (always enabled)",
     )
     args = parser.parse_args(argv)
+
+    if args.runs < 1:
+        parser.error("--runs must be >= 1")
 
     if args.remote:
         fwd: list[str] = []
@@ -2120,17 +2148,62 @@ def main(argv: list[str] | None = None) -> int:
     if not args.algo or args.submission is None:
         parser.error("--algo and --submission are required unless --list, --sync-check, --algos, or --all is passed")
 
-    result = run_benchmark(
-        algo_id=args.algo,
-        submission_path=args.submission,
-        backend=args.backend,
-        hardware=args.hardware,
-        warmup=args.warmup,
-        iters=args.iters,
-        min_speedup=args.min_speedup,
-        cache_dir=cache_dir,
-        jobs=args.jobs,
-    )
+    if args.runs == 1:
+        result = run_benchmark(
+            algo_id=args.algo,
+            submission_path=args.submission,
+            backend=args.backend,
+            hardware=args.hardware,
+            warmup=args.warmup,
+            iters=args.iters,
+            min_speedup=args.min_speedup,
+            cache_dir=cache_dir,
+            jobs=args.jobs,
+        )
+    else:
+        runs: list[dict[str, Any]] = []
+        for idx in range(args.runs):
+            r = run_benchmark(
+                algo_id=args.algo,
+                submission_path=args.submission,
+                backend=args.backend,
+                hardware=args.hardware,
+                warmup=args.warmup,
+                iters=args.iters,
+                min_speedup=args.min_speedup,
+                cache_dir=cache_dir,
+                jobs=args.jobs,
+            )
+            runs.append(r)
+        result = dict(runs[-1])
+        all_passed = all(bool(r.get("passed")) for r in runs)
+        all_beat = all(bool(r.get("beats_champion")) for r in runs)
+        result["run_count"] = len(runs)
+        result["all_runs_passed"] = all_passed
+        result["all_runs_beat_champion"] = all_beat
+        result["passed"] = all_passed
+        result["beats_champion"] = all_beat
+        if not all_passed:
+            result["verdict"] = "REJECTED"
+        elif any(r.get("verdict") == "VERIFIED" for r in runs) and not all_beat:
+            result["verdict"] = "VERIFIED"
+        result["runs"] = [
+            {
+                "run": i + 1,
+                "passed": bool(r.get("passed")),
+                "verdict": r.get("verdict"),
+                "cand_verify_us": r.get("cand_verify_us"),
+                "champion_verify_us": r.get("champion_verify_us"),
+                "speedup_vs_champion_x": r.get("speedup_vs_champion_x"),
+                "beats_champion": bool(r.get("beats_champion")),
+                **(
+                    {"cand_gpu_us": r["cand_gpu_us"], "champ_gpu_us": r["champ_gpu_us"]}
+                    if "cand_gpu_us" in r
+                    else {}
+                ),
+            }
+            for i, r in enumerate(runs)
+        ]
 
     payload = json.dumps(result, indent=2)
     if args.output:
