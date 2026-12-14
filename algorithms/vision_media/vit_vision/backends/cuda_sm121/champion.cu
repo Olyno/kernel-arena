@@ -1,6 +1,7 @@
-// SM121 Challenger (`vit_fp16_bn64_splitk3`) for vision_media/vit_vision:
-// BM=16, BN=64, BK=32, Split-K=3 (128 threads/CTA, 192 CTAs = exact 4 CTAs/SM on target).
-// Halves GMEM reads of matrix A relative to BN=32 and avoids 128-CTA 48-SM wave tails.
+// SM121 Challenger (`vit_fp16_bm64_bn64_splitk3`) for vision_media/vit_vision:
+// Upgrades BM=16,BN=64 (192 CTAs reading 4.2 MB W 4x) to BM=64,BN=64,BK=32,Split-K=3
+// (256 threads = 8 warps, 48 CTAs = 1 per SM across all 48 SMs, 4x less W traffic/convert)
+// inside 32 KiB 2-stage SMEM with 0 spills.
 #include <cuda_fp16.h>
 #include <cuda_runtime.h>
 #include <math.h>
@@ -87,7 +88,7 @@ __device__ __forceinline__ void split_f4_to_h2x2(float4 v, uint2& hi_out, uint2&
 }
 
 template <int SPLIT_K>
-__global__ void __launch_bounds__(128, 4) vit_fp16_bn64_kernel(
+__global__ void __launch_bounds__(256, 1) vit_fp16_bm64_bn64_kernel(
     const float* __restrict__ a,
     const float* __restrict__ w,
     const float* __restrict__ bias,
@@ -95,7 +96,7 @@ __global__ void __launch_bounds__(128, 4) vit_fp16_bn64_kernel(
     float* __restrict__ part,
     int m, int n, int k
 ) {
-    const int m_blk = static_cast<int>(blockIdx.y) * 16;
+    const int m_blk = static_cast<int>(blockIdx.y) * 64;
     const int n_blk = static_cast<int>(blockIdx.x) * 64;
     const int kz = static_cast<int>(blockIdx.z);
     const int tx = static_cast<int>(threadIdx.x);
@@ -103,10 +104,12 @@ __global__ void __launch_bounds__(128, 4) vit_fp16_bn64_kernel(
     const int lane = tx & 31;
     const int gid = lane >> 2;
     const int tid = lane & 3;
+    const int wm = warp >> 1;   // 0..3 -> 16 rows each
+    const int wn = warp & 1;    // 0..1 -> 32 cols each
 
-    // 2 * (16*32*2 + 64*32*2) * 2B = 20 KiB/CTA -> 4 CTAs/SM = 80 KiB
-    __shared__ __align__(16) __half sA_hi[2][16][32];
-    __shared__ __align__(16) __half sA_lo[2][16][32];
+    // 2 * (64*32*2 + 64*32*2) * 2B = 32 KiB/CTA
+    __shared__ __align__(16) __half sA_hi[2][64][32];
+    __shared__ __align__(16) __half sA_lo[2][64][32];
     __shared__ __align__(16) __half sW_hi[2][64][32];
     __shared__ __align__(16) __half sW_lo[2][64][32];
 
@@ -116,59 +119,55 @@ __global__ void __launch_bounds__(128, 4) vit_fp16_bn64_kernel(
     const int n_stages = st_end - st_start;
     const float4 zero4 = make_float4(0.0f, 0.0f, 0.0f, 0.0f);
 
-    auto load_regs = [&](int st, float4& ra, float4 (&rw)[4]) {
+    // 64 rows * 8 chunks = 512 chunks across 256 threads -> 2 passes
+    auto load_regs = [&](int st, float4 (&ra)[2], float4 (&rw)[2]) {
         const int k_base = st << 5;
         const int c4 = (tx & 7) << 2;
-        const int r_base = tx >> 3;  // 0..15
-        const int mr = m_blk + r_base;
-        ra = (mr < m)
-            ? __ldg(reinterpret_cast<const float4*>(a + static_cast<size_t>(mr) * k + k_base + c4))
-            : zero4;
+        const int r_base = tx >> 3;  // 0..31
 #pragma unroll
-        for (int p = 0; p < 4; ++p) {
-            const int wr = r_base + p * 16;
-            const int nr = n_blk + wr;
+        for (int p = 0; p < 2; ++p) {
+            const int r = r_base + p * 32;
+            const int mr = m_blk + r;
+            const int nr = n_blk + r;
+            ra[p] = (mr < m)
+                ? __ldg(reinterpret_cast<const float4*>(a + static_cast<size_t>(mr) * k + k_base + c4))
+                : zero4;
             rw[p] = (nr < n)
                 ? __ldg(reinterpret_cast<const float4*>(w + static_cast<size_t>(nr) * k + k_base + c4))
                 : zero4;
         }
     };
 
-    auto store_stage = [&](int buf, float4 ra, const float4 (&rw)[4]) {
+    auto store_stage = [&](int buf, const float4 (&ra)[2], const float4 (&rw)[2]) {
         const int c4 = (tx & 7) << 2;
         const int r_base = tx >> 3;
-        {
-            const int cs = swz32(r_base, c4);
-            uint2 hi2, lo2;
-            split_f4_to_h2x2(ra, hi2, lo2);
-            *reinterpret_cast<uint2*>(&sA_hi[buf][r_base][cs]) = hi2;
-            *reinterpret_cast<uint2*>(&sA_lo[buf][r_base][cs]) = lo2;
-        }
 #pragma unroll
-        for (int p = 0; p < 4; ++p) {
-            const int wr = r_base + p * 16;
-            const int cs = swz32(wr, c4);
-            uint2 hi2, lo2;
-            split_f4_to_h2x2(rw[p], hi2, lo2);
-            *reinterpret_cast<uint2*>(&sW_hi[buf][wr][cs]) = hi2;
-            *reinterpret_cast<uint2*>(&sW_lo[buf][wr][cs]) = lo2;
+        for (int p = 0; p < 2; ++p) {
+            const int r = r_base + p * 32;
+            const int cs = swz32(r, c4);
+            uint2 ahi2, alo2, whi2, wlo2;
+            split_f4_to_h2x2(ra[p], ahi2, alo2);
+            split_f4_to_h2x2(rw[p], whi2, wlo2);
+            *reinterpret_cast<uint2*>(&sA_hi[buf][r][cs]) = ahi2;
+            *reinterpret_cast<uint2*>(&sA_lo[buf][r][cs]) = alo2;
+            *reinterpret_cast<uint2*>(&sW_hi[buf][r][cs]) = whi2;
+            *reinterpret_cast<uint2*>(&sW_lo[buf][r][cs]) = wlo2;
         }
     };
 
-    float4 nextA;
-    float4 nextW[4];
+    float4 nextA[2], nextW[2];
     if (n_stages > 0) {
         load_regs(st_start, nextA, nextW);
         store_stage(0, nextA, nextW);
         __syncthreads();
     }
 
-    float d_hh[2][4] = {{0}};
-    float d_hl[2][4] = {{0}};
+    float d_hh[4][4] = {{0}};
+    float d_hl[4][4] = {{0}};
 
-    const int a_r = lane & 15;
+    const int a_r = wm * 16 + (lane & 15);
     const int a_koff = ((lane >> 4) & 1) << 3;
-    const int w_r = warp * 16 + (lane & 15);
+    const int w_r_base = wn * 32 + (lane & 15);
     const int w_koff = ((lane >> 4) & 1) << 3;
 
     for (int it = 0; it < n_stages; ++it) {
@@ -182,27 +181,33 @@ __global__ void __launch_bounds__(128, 4) vit_fp16_bn64_kernel(
         for (int ks = 0; ks < 2; ++ks) {
             const int k0 = ks * 16;
             const int a_col = swz32(a_r, k0 + a_koff);
-            const int w_col = swz32(w_r, k0 + w_koff);
-
             uint32_t ahi0, ahi1, ahi2, ahi3, alo0, alo1, alo2, alo3;
-            uint32_t bhi0, bhi1, bhi2, bhi3, blo0, blo1, blo2, blo3;
             ldmatrix_x4(ahi0, ahi1, ahi2, ahi3, &sA_hi[cur][a_r][a_col]);
-            ldmatrix_x4(bhi0, bhi1, bhi2, bhi3, &sW_hi[cur][w_r][w_col]);
             ldmatrix_x4(alo0, alo1, alo2, alo3, &sA_lo[cur][a_r][a_col]);
-            ldmatrix_x4(blo0, blo1, blo2, blo3, &sW_lo[cur][w_r][w_col]);
 
-            mma_f16_m16n8k16(d_hh[0][0], d_hh[0][1], d_hh[0][2], d_hh[0][3],
-                             ahi0, ahi1, ahi2, ahi3, bhi0, bhi2);
-            mma_f16_m16n8k16(d_hh[1][0], d_hh[1][1], d_hh[1][2], d_hh[1][3],
-                             ahi0, ahi1, ahi2, ahi3, bhi1, bhi3);
-            mma_f16_m16n8k16(d_hl[0][0], d_hl[0][1], d_hl[0][2], d_hl[0][3],
-                             ahi0, ahi1, ahi2, ahi3, blo0, blo2);
-            mma_f16_m16n8k16(d_hl[1][0], d_hl[1][1], d_hl[1][2], d_hl[1][3],
-                             ahi0, ahi1, ahi2, ahi3, blo1, blo3);
-            mma_f16_m16n8k16(d_hl[0][0], d_hl[0][1], d_hl[0][2], d_hl[0][3],
-                             alo0, alo1, alo2, alo3, bhi0, bhi2);
-            mma_f16_m16n8k16(d_hl[1][0], d_hl[1][1], d_hl[1][2], d_hl[1][3],
-                             alo0, alo1, alo2, alo3, bhi1, bhi3);
+#pragma unroll
+            for (int wt = 0; wt < 2; ++wt) {
+                const int w_r = w_r_base + wt * 16;
+                const int w_col = swz32(w_r, k0 + w_koff);
+                uint32_t bhi0, bhi1, bhi2, bhi3, blo0, blo1, blo2, blo3;
+                ldmatrix_x4(bhi0, bhi1, bhi2, bhi3, &sW_hi[cur][w_r][w_col]);
+                ldmatrix_x4(blo0, blo1, blo2, blo3, &sW_lo[cur][w_r][w_col]);
+
+                const int c0 = wt * 2;
+                const int c1 = c0 + 1;
+                mma_f16_m16n8k16(d_hh[c0][0], d_hh[c0][1], d_hh[c0][2], d_hh[c0][3],
+                                 ahi0, ahi1, ahi2, ahi3, bhi0, bhi2);
+                mma_f16_m16n8k16(d_hh[c1][0], d_hh[c1][1], d_hh[c1][2], d_hh[c1][3],
+                                 ahi0, ahi1, ahi2, ahi3, bhi1, bhi3);
+                mma_f16_m16n8k16(d_hl[c0][0], d_hl[c0][1], d_hl[c0][2], d_hl[c0][3],
+                                 ahi0, ahi1, ahi2, ahi3, blo0, blo2);
+                mma_f16_m16n8k16(d_hl[c1][0], d_hl[c1][1], d_hl[c1][2], d_hl[c1][3],
+                                 ahi0, ahi1, ahi2, ahi3, blo1, blo3);
+                mma_f16_m16n8k16(d_hl[c0][0], d_hl[c0][1], d_hl[c0][2], d_hl[c0][3],
+                                 alo0, alo1, alo2, alo3, bhi0, bhi2);
+                mma_f16_m16n8k16(d_hl[c1][0], d_hl[c1][1], d_hl[c1][2], d_hl[c1][3],
+                                 alo0, alo1, alo2, alo3, bhi1, bhi3);
+            }
         }
 
         if (has_next) {
@@ -211,15 +216,15 @@ __global__ void __launch_bounds__(128, 4) vit_fp16_bn64_kernel(
         }
     }
 
-    const int mr_lo = m_blk + gid;
+    const int mr_lo = m_blk + wm * 16 + gid;
     const int mr_hi = mr_lo + 8;
 
     if constexpr (SPLIT_K == 1) {
         constexpr float kInvSqrt2 = 0.7071067811865475f;
         auto gelu = [&](float v) { return 0.5f * v * (1.0f + erff(v * kInvSqrt2)); };
 #pragma unroll
-        for (int nt = 0; nt < 2; ++nt) {
-            const int nc0 = n_blk + warp * 16 + nt * 8 + tid * 2;
+        for (int nt = 0; nt < 4; ++nt) {
+            const int nc0 = n_blk + wn * 32 + nt * 8 + tid * 2;
             const int nc1 = nc0 + 1;
             const float b0 = (nc0 < n) ? __ldg(&bias[nc0]) : 0.0f;
             const float b1 = (nc1 < n) ? __ldg(&bias[nc1]) : 0.0f;
@@ -235,8 +240,8 @@ __global__ void __launch_bounds__(128, 4) vit_fp16_bn64_kernel(
     } else {
         float* dst = part + static_cast<size_t>(kz) * m * n;
 #pragma unroll
-        for (int nt = 0; nt < 2; ++nt) {
-            const int nc0 = n_blk + warp * 16 + nt * 8 + tid * 2;
+        for (int nt = 0; nt < 4; ++nt) {
+            const int nc0 = n_blk + wn * 32 + nt * 8 + tid * 2;
             const int nc1 = nc0 + 1;
             if (mr_lo < m) {
                 if (nc0 < n) dst[static_cast<size_t>(mr_lo) * n + nc0] = fmaf(d_hl[nt][0], kInvLoScale, d_hh[nt][0]);
@@ -304,13 +309,13 @@ extern "C" void vit_vision_cuda_launch(
     if ((k & 31) == 0 && (n & 3) == 0 && ((((uintptr_t)a | (uintptr_t)w | (uintptr_t)bias | (uintptr_t)out) & 15u) == 0u)) {
         const int n_stages = k >> 5;
         if (n_stages >= 6 && ensure_vit_part(static_cast<size_t>(kSplitK) * m * n)) {
-            dim3 grid((n + 63) / 64, (m + 15) / 16, kSplitK);
-            vit_fp16_bn64_kernel<kSplitK><<<grid, 128, 0, stream>>>(a, w, bias, out, g_vit_part, m, n, k);
+            dim3 grid((n + 63) / 64, (m + 63) / 64, kSplitK);
+            vit_fp16_bm64_bn64_kernel<kSplitK><<<grid, 256, 0, stream>>>(a, w, bias, out, g_vit_part, m, n, k);
             const int n_vec4 = (m * n) >> 2;
             vit_splitk3_reduce_gelu_kernel<<<(n_vec4 + 255) / 256, 256, 0, stream>>>(g_vit_part, bias, out, m, n);
         } else {
-            dim3 grid((n + 63) / 64, (m + 15) / 16, 1);
-            vit_fp16_bn64_kernel<1><<<grid, 128, 0, stream>>>(a, w, bias, out, nullptr, m, n, k);
+            dim3 grid((n + 63) / 64, (m + 63) / 64, 1);
+            vit_fp16_bm64_bn64_kernel<1><<<grid, 256, 0, stream>>>(a, w, bias, out, nullptr, m, n, k);
         }
     } else {
         dim3 block(16, 16);

@@ -1468,5 +1468,33 @@
     "contributor": "Olyno",
     "pr_number": 0,
     "origin": "internal"
+  },
+  {
+    "date": "2026-12-14",
+    "label": "SM121 (DGX Spark GB10) vision_media/vit_vision BM=64 BN=64 Split-K=3 Single-Wave Weight Reuse",
+    "backend": "cuda_sm121",
+    "category": "vision_media",
+    "priority": "general",
+    "algo": "vision_media/vit_vision",
+    "challenge": "vit_vision",
+    "speedup_x": 1.06,
+    "gain_label": "+6.0% faster",
+    "contributor": "Olyno",
+    "pr_number": 0,
+    "origin": "internal"
+  },
+  {
+    "date": "2026-12-14",
+    "label": "SM121 (DGX Spark GB10) gemm/nvfp4_gemm Pre-Swizzled FP16 Activation Cast + cp.async.ca",
+    "backend": "cuda_sm121",
+    "category": "gemm",
+    "priority": "sm121_priority",
+    "algo": "gemm/nvfp4_gemm",
+    "challenge": "nvfp4_gemm",
+    "speedup_x": 1.35,
+    "gain_label": "+35.2% faster",
+    "contributor": "Olyno",
+    "pr_number": 0,
+    "origin": "internal"
   }
 ]

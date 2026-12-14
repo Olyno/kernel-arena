@@ -3156,9 +3156,8 @@
     "gain_label": "+39.1% faster",
     "max_abs_err": 4.8e-07,
     "rel_l2": 2.4e-07,
-    "is_champion": true,
+    "is_champion": false,
     "badges": [
-      "CHAMPION",
       "ZERO-SPILL"
     ],
     "date": "2026-12-14",
@@ -3350,9 +3349,8 @@
     "gain_label": "+8.9% faster",
     "max_abs_err": 0.00349104,
     "rel_l2": 0.00018089,
-    "is_champion": true,
+    "is_champion": false,
     "badges": [
-      "CHAMPION",
       "SM121-PRIORITY",
       "ZERO-SPILL"
     ],
@@ -3552,6 +3550,61 @@
     ],
     "date": "2026-12-14",
     "notes": "One-pass FP32->FP16 KV head-contiguous XOR-swizzled pre-cast + 48.0 KiB SMEM (sQScale aliased on sK unlocking stable 2 CTAs/SM) + cp.async.ca direct into sK/sV (653.54 -> 647.46 us across 2 runs, 0 spills)",
+    "origin": "internal"
+  },
+  {
+    "id": "sub-133",
+    "algo": "vision_media/vit_vision",
+    "challenge": "vit_vision",
+    "category": "vision_media",
+    "priority": "general",
+    "backend": "cuda_sm121",
+    "hardware": "SM121 (DGX Spark GB10)",
+    "kernel_file": "algorithms/vision_media/vit_vision/backends/cuda_sm121/champion.cu",
+    "contributor": "Olyno",
+    "pr_number": 0,
+    "pr_url": "https://github.com/Olyno/kernel-arena/blob/main/algorithms/vision_media/vit_vision/backends/cuda_sm121/champion.cu",
+    "latency_us": 16.672,
+    "throughput": "267.3 GB/s",
+    "speedup_x": 1.06,
+    "gain_label": "+6.0% faster",
+    "max_abs_err": 4.8e-07,
+    "rel_l2": 2.4e-07,
+    "is_champion": true,
+    "badges": [
+      "CHAMPION",
+      "ZERO-SPILL"
+    ],
+    "date": "2026-12-14",
+    "notes": "BM=64 BN=64 BK=32 Split-K=3 (48 balanced CTAs = 1/SM) eliminating 4x redundant weight reads + cp.async pipeline + ldmatrix.x4 (17.70 -> 15.87 / 16.67 us across 2 runs, 0 spills)",
+    "origin": "internal"
+  },
+  {
+    "id": "sub-134",
+    "algo": "gemm/nvfp4_gemm",
+    "challenge": "nvfp4_gemm",
+    "category": "gemm",
+    "priority": "sm121_priority",
+    "backend": "cuda_sm121",
+    "hardware": "SM121 (DGX Spark GB10)",
+    "kernel_file": "algorithms/gemm/nvfp4_gemm/backends/cuda_sm121/champion.cu",
+    "contributor": "Olyno",
+    "pr_number": 0,
+    "pr_url": "https://github.com/Olyno/kernel-arena/blob/main/algorithms/gemm/nvfp4_gemm/backends/cuda_sm121/champion.cu",
+    "latency_us": 46.4,
+    "throughput": "26033.6 GB/s",
+    "speedup_x": 1.35,
+    "gain_label": "+35.2% faster",
+    "max_abs_err": 0.00349104,
+    "rel_l2": 0.00018089,
+    "is_champion": true,
+    "badges": [
+      "CHAMPION",
+      "SM121-PRIORITY",
+      "ZERO-SPILL"
+    ],
+    "date": "2026-12-14",
+    "notes": "One-pass pre-swizzled FP32->FP16 activation cast into L2-resident buffer + cp.async.ca directly into sA (64.90->48.19 us Run 1, 62.75->46.40 us Run 2, 0 spills)",
     "origin": "internal"
   }
 ]

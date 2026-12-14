@@ -31,6 +31,39 @@ __device__ __forceinline__ void nv4_cp16(void* dst, const void* src) {
 #endif
 }
 
+__device__ __forceinline__ void nv4_cp16_ca_z(void* dst, const void* src, bool pred) {
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 800
+    asm volatile("cp.async.ca.shared.global [%0], [%1], 16, %2;\n" ::
+                     "r"(static_cast<unsigned>(__cvta_generic_to_shared(dst))),
+                 "l"(src), "r"(pred ? 16 : 0));
+#else
+    *reinterpret_cast<uint4*>(dst) = pred ? *reinterpret_cast<const uint4*>(src) : make_uint4(0u, 0u, 0u, 0u);
+#endif
+}
+
+__global__ void __launch_bounds__(256)
+nvfp4_cast_a_fp16_kernel(
+    int M, int K, const float* __restrict__ a, __half* __restrict__ a_h
+) {
+    const int total4 = (M * K) >> 2;
+    const int k4_per_row = K >> 2;
+    const int stride = static_cast<int>(gridDim.x) * 256;
+    for (int idx4 = static_cast<int>(blockIdx.x) * 256 + static_cast<int>(threadIdx.x);
+         idx4 < total4; idx4 += stride) {
+        const int row = idx4 / k4_per_row;
+        const int aq_tot = (idx4 - row * k4_per_row) << 2;
+        const int k64 = aq_tot & ~63;
+        const int aq = aq_tot & 63;
+        const float4 fv = __ldg(reinterpret_cast<const float4*>(a) + idx4);
+        const __half2 h01 = __floats2half2_rn(fv.x, fv.y);
+        const __half2 h23 = __floats2half2_rn(fv.z, fv.w);
+        const uint2 pair = make_uint2(*reinterpret_cast<const unsigned*>(&h01),
+                                      *reinterpret_cast<const unsigned*>(&h23));
+        *reinterpret_cast<uint2*>(
+            a_h + static_cast<size_t>(row) * K + k64 + nv4_swz64h(row, aq)) = pair;
+    }
+}
+
 __device__ __forceinline__ void nv4_cp_commit() {
 #if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 800
     asm volatile("cp.async.commit_group;\n" ::);
@@ -101,7 +134,7 @@ template <int SPLIT_K>
 __global__ void __launch_bounds__(256, 2)
 nvfp4_bm64_bn64_3stage_kernel(
     int M, int N, int K,
-    const float* __restrict__ a,
+    const __half* __restrict__ a_h,
     const uint8_t* __restrict__ b_packed,
     const float* __restrict__ b_scales,
     float* __restrict__ partial_out
@@ -155,23 +188,14 @@ nvfp4_bm64_bn64_3stage_kernel(
         }
 
         const int k_elem = global_st * 64;
-#pragma unroll
-        for (int pass = 0; pass < 4; ++pass) {
-            const int c = tx + pass * 256;
-            const int ar = c >> 4;
-            const int aq = (c & 15) * 4;
-            const int tok = m_base + ar;
-            uint2 h2_pair = make_uint2(0u, 0u);
-            if (tok < M) {
-                const float4 fv = __ldg(reinterpret_cast<const float4*>(
-                    a + static_cast<size_t>(tok) * K + k_elem + aq));
-                const __half2 h01 = __floats2half2_rn(fv.x, fv.y);
-                const __half2 h23 = __floats2half2_rn(fv.z, fv.w);
-                h2_pair.x = *reinterpret_cast<const unsigned*>(&h01);
-                h2_pair.y = *reinterpret_cast<const unsigned*>(&h23);
-            }
-            *reinterpret_cast<uint2*>(&smem.sA[buf][ar][nv4_swz64h(ar, aq)]) = h2_pair;
-        }
+        const int ar0 = tx >> 3;
+        const int c8 = (tx & 7) << 3;
+        const int tok0 = m_base + ar0;
+        const int tok1 = tok0 + 32;
+        nv4_cp16_ca_z(&smem.sA[buf][ar0][c8],
+                      a_h + static_cast<size_t>(tok0 < M ? tok0 : 0) * K + k_elem + c8, tok0 < M);
+        nv4_cp16_ca_z(&smem.sA[buf][ar0 + 32][c8],
+                      a_h + static_cast<size_t>(tok1 < M ? tok1 : 0) * K + k_elem + c8, tok1 < M);
         nv4_cp_commit();
     };
 
@@ -317,6 +341,8 @@ hyper_down_m32_generic_kernel(
 
 static float* g_nv4_split_ws = nullptr;
 static size_t g_nv4_split_cap = 0;
+static __half* g_nv4_ah_ws = nullptr;
+static size_t g_nv4_ah_cap = 0;
 
 }  // namespace
 
@@ -331,33 +357,50 @@ extern "C" void nvfp4_gemm_cuda_launch(
         ((((uintptr_t)a | (uintptr_t)b_packed | (uintptr_t)b_scales | (uintptr_t)out) & 15u) == 0u);
     const int total_st = K >> 6;
     if (group_size == 16 && (K & 63) == 0 && aligned16) {
-        if (total_st >= NV4_SPLIT_K && ((static_cast<size_t>(M) * N) & 3u) == 0u) {
-            const size_t need = static_cast<size_t>(NV4_SPLIT_K) * M * N;
-            if (g_nv4_split_cap < need) {
-                if (g_nv4_split_ws) cudaFree(g_nv4_split_ws);
-                g_nv4_split_ws = nullptr;
-                if (cudaMalloc(&g_nv4_split_ws, need * sizeof(float)) == cudaSuccess) {
-                    g_nv4_split_cap = need;
-                } else {
-                    g_nv4_split_cap = 0;
-                }
-            }
-            if (g_nv4_split_cap >= need) {
-                dim3 grid(static_cast<unsigned>((N + 63) / 64), static_cast<unsigned>((M + 63) / 64), NV4_SPLIT_K);
-                nvfp4_bm64_bn64_3stage_kernel<NV4_SPLIT_K><<<grid, 256, 0, stream>>>(
-                    M, N, K, a, b_packed, b_scales, g_nv4_split_ws
-                );
-                const int MN = M * N;
-                const int red_blocks = ((MN >> 2) + 255) / 256;
-                nvfp4_splitk3_reduce_kernel<<<red_blocks, 256, 0, stream>>>(MN, g_nv4_split_ws, out);
-                return;
+        const size_t need_ah = static_cast<size_t>(M) * K;
+        if (g_nv4_ah_cap < need_ah) {
+            if (g_nv4_ah_ws) cudaFree(g_nv4_ah_ws);
+            g_nv4_ah_ws = nullptr;
+            if (cudaMalloc(&g_nv4_ah_ws, need_ah * sizeof(__half)) == cudaSuccess) {
+                g_nv4_ah_cap = need_ah;
+            } else {
+                g_nv4_ah_cap = 0;
             }
         }
-        dim3 grid(static_cast<unsigned>((N + 63) / 64), static_cast<unsigned>((M + 63) / 64));
-        nvfp4_bm64_bn64_3stage_kernel<1><<<grid, 256, 0, stream>>>(
-            M, N, K, a, b_packed, b_scales, out
-        );
-        return;
+        if (g_nv4_ah_cap >= need_ah) {
+            const int total4 = static_cast<int>(need_ah >> 2);
+            int cast_blocks = (total4 + 255) / 256;
+            if (cast_blocks > 48) cast_blocks = 48;
+            if (cast_blocks < 1) cast_blocks = 1;
+            nvfp4_cast_a_fp16_kernel<<<cast_blocks, 256, 0, stream>>>(M, K, a, g_nv4_ah_ws);
+            if (total_st >= NV4_SPLIT_K && ((static_cast<size_t>(M) * N) & 3u) == 0u) {
+                const size_t need = static_cast<size_t>(NV4_SPLIT_K) * M * N;
+                if (g_nv4_split_cap < need) {
+                    if (g_nv4_split_ws) cudaFree(g_nv4_split_ws);
+                    g_nv4_split_ws = nullptr;
+                    if (cudaMalloc(&g_nv4_split_ws, need * sizeof(float)) == cudaSuccess) {
+                        g_nv4_split_cap = need;
+                    } else {
+                        g_nv4_split_cap = 0;
+                    }
+                }
+                if (g_nv4_split_cap >= need) {
+                    dim3 grid(static_cast<unsigned>((N + 63) / 64), static_cast<unsigned>((M + 63) / 64), NV4_SPLIT_K);
+                    nvfp4_bm64_bn64_3stage_kernel<NV4_SPLIT_K><<<grid, 256, 0, stream>>>(
+                        M, N, K, g_nv4_ah_ws, b_packed, b_scales, g_nv4_split_ws
+                    );
+                    const int MN = M * N;
+                    const int red_blocks = ((MN >> 2) + 255) / 256;
+                    nvfp4_splitk3_reduce_kernel<<<red_blocks, 256, 0, stream>>>(MN, g_nv4_split_ws, out);
+                    return;
+                }
+            }
+            dim3 grid(static_cast<unsigned>((N + 63) / 64), static_cast<unsigned>((M + 63) / 64));
+            nvfp4_bm64_bn64_3stage_kernel<1><<<grid, 256, 0, stream>>>(
+                M, N, K, g_nv4_ah_ws, b_packed, b_scales, out
+            );
+            return;
+        }
     }
 
     dim3 block(16, 16);
