@@ -1,0 +1,632 @@
+---
+import "../../styles/arena.css";
+import challenges from "../../data/challenges.json";
+import submissions from "../../data/submissions.json";
+import history from "../../data/history.json";
+
+export function getStaticPaths() {
+  const normalizeUser = (raw: string) => {
+    const c = (raw || "Olyno").trim();
+    if (c === "@engine-champion" || c === "@Olyno" || c === "Olyno") return "Olyno";
+    return c.replace(/^@+/, "");
+  };
+  const users = Array.from(new Set(submissions.map((s) => normalizeUser(s.contributor)))).filter(Boolean);
+  return users.map((user) => ({
+    params: { user },
+    props: { user },
+  }));
+}
+
+interface SubItem {
+  id: string;
+  algo?: string;
+  challenge: string;
+  category?: string;
+  priority?: string;
+  backend: string;
+  hardware: string;
+  kernel_file: string;
+  contributor: string;
+  pr_number: number;
+  pr_url: string;
+  origin?: string;
+  latency_us: number;
+  throughput: string;
+  speedup_x: number;
+  gain_label: string;
+  max_abs_err: number;
+  rel_l2: number;
+  is_champion: boolean;
+  badges: string[];
+  date: string;
+  notes: string;
+}
+
+const { user } = Astro.props as { user: string };
+
+const normalizeUser = (raw: string) => {
+  const c = (raw || "Olyno").trim();
+  if (c === "@engine-champion" || c === "@Olyno" || c === "Olyno") return "Olyno";
+  return c.replace(/^@+/, "");
+};
+
+const subOrderNum = (id: string) => {
+  const m = String(id || "").match(/(\d+)/);
+  return m ? Number.parseInt(m[1], 10) : 0;
+};
+
+const titleById = Object.fromEntries(challenges.map((c) => [c.id, c.title]));
+
+const BACKEND_INFO: Record<string, { label: string; color: string }> = {
+  cuda_sm121: { label: "SM121 (GB10)", color: "#FF4D00" },
+  cuda: { label: "CUDA", color: "#16A34A" },
+  rocm: { label: "ROCm", color: "#6D28D9" },
+  metal: { label: "Metal", color: "#0096C7" },
+  sycl: { label: "SYCL", color: "#2563EB" },
+  cpu: { label: "CPU", color: "#4B5563" },
+};
+
+const userSubs = (submissions as SubItem[])
+  .filter((s) => normalizeUser(s.contributor) === user)
+  .map((s) => ({
+    ...s,
+    subOrder: subOrderNum(s.id),
+    backendKey: s.backend.toLowerCase(),
+    algoSlug: s.algo ?? s.challenge,
+    title: titleById[s.challenge] ?? s.challenge,
+  }))
+  .sort((a, b) => b.date.localeCompare(a.date) || b.subOrder - a.subOrder);
+
+const userHistory = history
+  .filter((h) => normalizeUser(h.contributor) === user)
+  .sort((a, b) => a.date.localeCompare(b.date));
+
+const activeChamps = userSubs.filter((s) => s.is_champion);
+const kernelsTouched = new Set(userSubs.map((s) => s.challenge));
+const backendsTouched = Array.from(new Set(userSubs.map((s) => s.backendKey)));
+const peakSub = [...userSubs].sort((a, b) => b.speedup_x - a.speedup_x)[0];
+const latestDate = userSubs[0]?.date ?? "—";
+const initials = user.slice(0, 2).toUpperCase();
+
+function formatSpeed(val: number): string {
+  if (val >= 100) return `${val.toFixed(0)}×`;
+  if (val >= 10) return `${val.toFixed(1)}×`;
+  return `${val.toFixed(2)}×`;
+}
+
+function formatLat(us: number): string {
+  if (us >= 10000) return `${(us / 1000).toFixed(1)} ms`;
+  if (us >= 1000) return `${(us / 1000).toFixed(2)} ms`;
+  return `${us.toFixed(2)} µs`;
+}
+
+const contribPayload = JSON.stringify({
+  user,
+  subs: [...userSubs].sort((a, b) => a.date.localeCompare(b.date) || a.subOrder - b.subOrder),
+  historyCount: userHistory.length,
+});
+---
+
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <title>@{user} — Contributors · Kernel Arena</title>
+    <meta name="description" content={`Verified kernel optimization contributions and benchmark timeline for GitHub contributor @${user}.`} />
+  </head>
+  <body>
+    <header class="topbar">
+      <div class="container topbar-inner">
+        <a href="/" class="brand-mark">
+          <span class="brand-square" aria-hidden="true">KA</span>
+          <span>KERNEL ARENA</span>
+          <span class="brand-sub tnum">/ contributor / @{user}</span>
+        </a>
+        <nav class="topbar-nav" aria-label="Contributor navigation">
+          <a href="/">&larr; Leaderboard</a>
+          <a href={`https://github.com/${user}`} target="_blank" rel="noreferrer">GitHub @{user} &#8599;</a>
+          <a href="https://github.com/Olyno/kernel-arena" target="_blank" rel="noreferrer">Repo &#8599;</a>
+        </nav>
+      </div>
+    </header>
+
+    <main>
+      <section class="hero-section">
+        <div class="container">
+          <div class="algo-sub-head">
+            <span class="cat-badge">GITHUB CONTRIBUTOR</span>
+            <span class="tag-sm121">{activeChamps.length} ACTIVE CHAMPIONS</span>
+          </div>
+
+          <div class="contrib-header-box">
+            <div class="contrib-avatar-wrap" aria-hidden="true">
+              <span>{initials}</span>
+              <img
+                src={`https://github.com/${user}.png?size=128`}
+                alt={`@${user} avatar`}
+                loading="lazy"
+                onerror="this.style.display='none'"
+              />
+            </div>
+            <div>
+              <h1 class="hero-title" style="font-size: clamp(1.75rem, 3vw, 2.5rem); margin: 0;">
+                <a href={`https://github.com/${user}`} target="_blank" rel="noreferrer" class="algo-title-link">
+                  @{user}
+                </a>
+              </h1>
+              <p class="hero-lead" style="margin-top: 0.35rem;">
+                Verified zero-spill kernel submissions, speedups achieved over time, and active hardware champions across {kernelsTouched.size} kernel domains.
+              </p>
+            </div>
+          </div>
+
+          <div class="subpage-kpi-grid">
+            <div class="kpi-card">
+              <span class="kpi-label">Total Runs</span>
+              <span class="kpi-val tnum">{userSubs.length}</span>
+            </div>
+            <div class="kpi-card">
+              <span class="kpi-label">Active Champions</span>
+              <span class="kpi-val tnum">{activeChamps.length}</span>
+            </div>
+            <div class="kpi-card">
+              <span class="kpi-label">Kernels Improved</span>
+              <span class="kpi-val tnum">{kernelsTouched.size}</span>
+            </div>
+            <div class="kpi-card">
+              <span class="kpi-label">Peak Step Speedup</span>
+              <span class="kpi-val tnum">{peakSub ? formatSpeed(peakSub.speedup_x) : "1.00×"}</span>
+            </div>
+            <div class="kpi-card">
+              <span class="kpi-label">Latest Work</span>
+              <span class="kpi-val tnum">{latestDate}</span>
+            </div>
+            <div class="kpi-card">
+              <span class="kpi-label">Backends</span>
+              <span class="kpi-val tnum">{backendsTouched.length}</span>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <section class="section-band">
+        <div class="container">
+          <div class="section-head">
+            <div>
+              <h2 class="section-title">Contributions Over Time</h2>
+              <p class="section-subtitle">
+                Chronological evolution of @{user}'s verified submissions — switch between cumulative runs and per-submission step gains, or click a backend pill to filter.
+              </p>
+            </div>
+            <div style="display: flex; flex-wrap: wrap; align-items: center; gap: 0.65rem;">
+              <div class="metric-switch" role="group" aria-label="Contributor chart metric">
+                <button type="button" class="metric-btn" data-contrib-metric="cumulative" aria-pressed="true">
+                  Cumulative Runs
+                </button>
+                <button type="button" class="metric-btn" data-contrib-metric="speedup" aria-pressed="false">
+                  Step Speedup (log)
+                </button>
+              </div>
+              <div class="legend-inline" role="group" aria-label="Filter contributor chart by backend">
+                <button type="button" class="legend-chip" data-contrib-backend="All" aria-pressed="true">
+                  All ({backendsTouched.length})
+                </button>
+                {backendsTouched.map((bk) => (
+                  <button type="button" class="legend-chip" data-contrib-backend={bk} aria-pressed="false">
+                    <i class="dot" style={`background: ${BACKEND_INFO[bk]?.color ?? "#111111"};`}></i>
+                    {BACKEND_INFO[bk]?.label ?? bk.toUpperCase()}
+                  </button>
+                ))}
+              </div>
+            </div>
+          </div>
+
+          <div class="aa-panel chart-card">
+            <div class="svg-stage" id="contrib-timeline-stage">
+              <svg
+                id="contrib-timeline-svg"
+                viewBox="0 0 860 320"
+                width="100%"
+                height="auto"
+                role="img"
+                aria-label={`Contributions over time chart for ${user}`}
+              ></svg>
+              <div id="contrib-timeline-tip" class="chart-floating-tip" hidden></div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <section class="section-band">
+        <div class="container">
+          <div class="section-head">
+            <div>
+              <h2 class="section-title">Contribution Log ({userSubs.length})</h2>
+              <p class="section-subtitle">Sorted newest first by default — click column headers or quick-sort pills to slice by improvement or latency.</p>
+            </div>
+            <div class="quick-sort-bar" role="group" aria-label="Quick sort contributions">
+              <button type="button" class="sort-pill" data-csort="date" aria-pressed="true">Latest Work</button>
+              <button type="button" class="sort-pill" data-csort="speedup" aria-pressed="false">Biggest Gain</button>
+              <button type="button" class="sort-pill" data-csort="latency" aria-pressed="false">Lowest Latency</button>
+            </div>
+          </div>
+
+          <div class="aa-panel table-shell">
+            <div class="table-meta-bar">
+              <span id="contrib-table-counter" class="tnum">Showing {userSubs.length} verified runs by @{user}</span>
+              <span class="table-hint">Click any algorithm title for full history &amp; scaling</span>
+            </div>
+            <div class="table-scroll">
+              <table class="aa-table" id="contrib-sub-table">
+                <thead>
+                  <tr>
+                    <th class="sortable is-sorted" data-sort-col="date">Date ↓</th>
+                    <th class="sortable" data-sort-col="title">Algorithm</th>
+                    <th class="sortable" data-sort-col="backend">Backend</th>
+                    <th class="sortable num-col" data-sort-col="latency">Latency</th>
+                    <th class="sortable num-col" data-sort-col="throughput">Throughput</th>
+                    <th class="sortable num-col" data-sort-col="speedup">Speedup</th>
+                    <th>Kernel File</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {userSubs.map((s) => {
+                    const bw = Number.parseFloat((s.throughput || "0").match(/([0-9]+(?:\.[0-9]+)?)/)?.[1] ?? "0");
+                    return (
+                      <tr
+                        class="contrib-log-row"
+                        data-date={s.date}
+                        data-sub-order={String(s.subOrder)}
+                        data-title={s.title.toLowerCase()}
+                        data-backend={s.backendKey}
+                        data-latency={String(s.latency_us)}
+                        data-throughput={String(bw)}
+                        data-speedup={String(s.speedup_x)}
+                      >
+                        <td class="tnum">{s.date}</td>
+                        <td>
+                          <a class="algo-title-link" href={`/algo/${s.algoSlug}/`}>{s.title}</a>
+                          <div style="font-size: 0.74rem; color: var(--ink-subtle); max-width: 40ch;">{s.notes}</div>
+                        </td>
+                        <td>
+                          <div class="backend-cell">
+                            <span class={`backend-dot b-${s.backendKey}`}></span>
+                            <span class="tnum">{BACKEND_INFO[s.backendKey]?.label ?? s.backend}</span>
+                            {s.is_champion && <span class="tag-sm121">CHAMP</span>}
+                          </div>
+                        </td>
+                        <td class="num-col tnum">{formatLat(s.latency_us)}</td>
+                        <td class="num-col tnum">{s.throughput}</td>
+                        <td class="num-col tnum">
+                          <strong>{formatSpeed(s.speedup_x)}</strong>
+                          <div style="font-size: 0.7rem; color: var(--ink-subtle);">{s.gain_label}</div>
+                        </td>
+                        <td class="tnum" style="font-size: 0.75rem;">
+                          <a href={`https://github.com/Olyno/kernel-arena/blob/main/${s.kernel_file}`} target="_blank" rel="noreferrer">
+                            <code>{s.kernel_file}</code>
+                          </a>
+                          {s.pr_number > 0 && (
+                            <div>
+                              <a href={s.pr_url} target="_blank" rel="noreferrer">PR #{s.pr_number}</a>
+                            </div>
+                          )}
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      </section>
+    </main>
+
+    <footer class="arena-footer">
+      <div class="container footer-inner">
+        <span><strong>KERNEL ARENA</strong> · <a href="/">Overview</a> · <a href="https://github.com/Olyno/kernel-arena" target="_blank" rel="noreferrer">github.com/Olyno/kernel-arena</a></span>
+        <span class="tnum">Spec &amp; CI Rules: <a href="https://github.com/Olyno/kernel-arena/blob/main/ADD_ALGORITHM.md" target="_blank" rel="noreferrer"><code>ADD_ALGORITHM.md</code></a></span>
+      </div>
+    </footer>
+
+    <script type="application/json" id="contrib-chart-payload" set:html={contribPayload} />
+
+    <script>
+      interface ContribSub {
+        id: string;
+        subOrder: number;
+        algoSlug: string;
+        title: string;
+        backendKey: string;
+        hardware: string;
+        latency_us: number;
+        throughput: string;
+        speedup_x: number;
+        gain_label: string;
+        is_champion: boolean;
+        date: string;
+        notes: string;
+      }
+
+      const BACKEND_INFO: Record<string, { label: string; color: string }> = {
+        cuda_sm121: { label: "SM121 (GB10)", color: "#FF4D00" },
+        cuda: { label: "CUDA", color: "#16A34A" },
+        rocm: { label: "ROCm", color: "#6D28D9" },
+        metal: { label: "Metal", color: "#0096C7" },
+        sycl: { label: "SYCL", color: "#2563EB" },
+        cpu: { label: "CPU", color: "#4B5563" },
+      };
+
+      const rawEl = document.getElementById("contrib-chart-payload");
+      const parsed = rawEl ? JSON.parse(rawEl.textContent || "{}") : { subs: [] };
+      const allSubs: ContribSub[] = parsed.subs || [];
+
+      let chartMetric: "cumulative" | "speedup" = "cumulative";
+      let backendFilter = "All";
+
+      function esc(t: string): string {
+        return String(t).replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;").replaceAll('"', "&quot;");
+      }
+
+      function svgEl(tag: string, attrs: Record<string, string | number>, text?: string): SVGElement {
+        const el = document.createElementNS("http://www.w3.org/2000/svg", tag);
+        for (const [k, v] of Object.entries(attrs)) el.setAttribute(k, String(v));
+        if (text !== undefined) el.textContent = text;
+        return el;
+      }
+
+      function fmtLat(us: number): string {
+        if (us >= 10000) return `${(us / 1000).toFixed(1)} ms`;
+        if (us >= 1000) return `${(us / 1000).toFixed(2)} ms`;
+        return `${us.toFixed(2)} µs`;
+      }
+
+      function fmtSpeed(v: number): string {
+        if (v >= 100) return `${v.toFixed(0)}×`;
+        if (v >= 10) return `${v.toFixed(1)}×`;
+        return `${v.toFixed(2)}×`;
+      }
+
+      function positionTip(tip: HTMLElement, cx: number, cy: number, W: number, H: number, accent: string) {
+        tip.style.setProperty("--tip-accent", accent);
+        tip.hidden = false;
+        const xPct = (cx / W) * 100;
+        const yPct = (cy / H) * 100;
+        if (xPct > 60) {
+          tip.style.left = "auto";
+          tip.style.right = `${Math.max(2, 100 - xPct + 2)}%`;
+        } else {
+          tip.style.right = "auto";
+          tip.style.left = `${Math.max(2, xPct + 2)}%`;
+        }
+        if (yPct < 36) {
+          tip.style.top = `${Math.min(72, yPct + 5)}%`;
+        } else {
+          tip.style.top = `${Math.max(4, yPct - 32)}%`;
+        }
+      }
+
+      function renderChart() {
+        const svg = document.getElementById("contrib-timeline-svg") as SVGSVGElement | null;
+        const tip = document.getElementById("contrib-timeline-tip");
+        if (!svg) return;
+        svg.innerHTML = "";
+        if (tip) tip.hidden = true;
+
+        const pts = backendFilter === "All" ? allSubs : allSubs.filter((s) => s.backendKey === backendFilter);
+        const W = 860;
+        const H = 320;
+        const PAD_L = 62;
+        const PAD_R = 26;
+        const PAD_T = 22;
+        const PAD_B = 44;
+        const PW = W - PAD_L - PAD_R;
+        const PH = H - PAD_T - PAD_B;
+
+        if (pts.length === 0) {
+          svg.appendChild(svgEl("text", { x: W / 2, y: H / 2, "text-anchor": "middle", fill: "#52525B", "font-size": 14 }, "No contributions match the selected backend."));
+          return;
+        }
+
+        const nSpan = Math.max(pts.length - 1, 1);
+        const xAt = (i: number) => PAD_L + (i / nSpan) * PW;
+
+        if (chartMetric === "cumulative") {
+          const maxN = Math.max(pts.length, 2);
+          const yAt = (idx: number) => PAD_T + PH - ((idx + 1) / maxN) * PH;
+          const step = Math.max(1, Math.ceil(maxN / 5));
+          for (let t = 0; t <= maxN; t += step) {
+            const y = PAD_T + PH - (t / maxN) * PH;
+            svg.appendChild(svgEl("line", { x1: PAD_L, y1: y, x2: W - PAD_R, y2: y, stroke: t === 0 ? "#111111" : "#E4E4E7", "stroke-width": t === 0 ? 1.5 : 1, "stroke-dasharray": t === 0 ? "" : "4 4" }));
+            svg.appendChild(svgEl("text", { x: PAD_L - 10, y: y + 4, "text-anchor": "end", fill: "#52525B", "font-family": "monospace", "font-size": 11 }, String(t)));
+          }
+          if (pts.length > 1) {
+            const polyPts = pts.map((_, i) => `${xAt(i).toFixed(1)},${yAt(i).toFixed(1)}`).join(" ");
+            svg.appendChild(svgEl("polyline", { fill: "none", stroke: "#111111", "stroke-width": 2.4, "stroke-linejoin": "round", points: polyPts }));
+          }
+          pts.forEach((p, i) => {
+            const cx = xAt(i);
+            const cy = yAt(i);
+            const meta = BACKEND_INFO[p.backendKey] ?? { label: p.backendKey, color: "#111111" };
+            const g = svgEl("g", { class: "scatter-node", tabindex: 0 });
+            g.appendChild(svgEl("circle", { cx: cx.toFixed(1), cy: cy.toFixed(1), r: p.is_champion ? 5.5 : 4, fill: meta.color, stroke: "#FFFFFF", "stroke-width": 1.4 }));
+            const showTip = () => {
+              if (!tip) return;
+              tip.innerHTML = `
+                <div class="tip-head">
+                  <span class="tip-title">${esc(p.title)}</span>
+                  <span class="tip-badges">
+                    <span class="tip-badge" style="background:${meta.color}">${esc(meta.label)}</span>
+                    ${p.is_champion ? '<span class="tip-champ">CHAMP</span>' : ""}
+                  </span>
+                </div>
+                <div class="tip-grid">
+                  <div class="tip-kv"><span>Run #</span><strong>${i + 1} / ${pts.length}</strong></div>
+                  <div class="tip-kv"><span>Step Gain</span><strong>${fmtSpeed(p.speedup_x)} (${esc(p.gain_label)})</strong></div>
+                  <div class="tip-kv"><span>Latency</span><strong>${fmtLat(p.latency_us)}</strong></div>
+                  <div class="tip-kv"><span>Throughput</span><strong>${esc(p.throughput)}</strong></div>
+                </div>
+                <div class="tip-footer"><span>${esc(p.id)} · ${esc(p.date)}</span><span>Click for algo &rarr;</span></div>
+                <div class="tip-note">${esc(p.notes)}</div>`;
+              positionTip(tip, cx, cy, W, H, meta.color);
+            };
+            g.addEventListener("mouseenter", showTip);
+            g.addEventListener("focus", showTip);
+            g.addEventListener("mouseleave", () => { if (tip) tip.hidden = true; });
+            g.addEventListener("click", () => { window.location.href = `/algo/${p.algoSlug}/`; });
+            svg.appendChild(g);
+          });
+        } else {
+          const maxSpd = Math.max(...pts.map((p) => p.speedup_x), 2.0);
+          const maxLog = Math.max(Math.log10(maxSpd) * 1.08, 0.35);
+          const yAt = (v: number) => PAD_T + PH - (Math.log10(Math.max(v, 1.0)) / maxLog) * PH;
+          [1, 1.5, 2, 5, 10, 25, 100, 250, 1000, 2500].filter((t) => t <= maxSpd * 1.15).forEach((t) => {
+            const y = yAt(t);
+            svg.appendChild(svgEl("line", { x1: PAD_L, y1: y, x2: W - PAD_R, y2: y, stroke: t === 1 ? "#111111" : "#E4E4E7", "stroke-width": t === 1 ? 1.5 : 1, "stroke-dasharray": t === 1 ? "" : "4 4" }));
+            svg.appendChild(svgEl("text", { x: PAD_L - 10, y: y + 4, "text-anchor": "end", fill: "#52525B", "font-family": "monospace", "font-size": 11 }, `${t}×`));
+          });
+          const bks = Array.from(new Set(pts.map((p) => p.backendKey)));
+          bks.forEach((bk) => {
+            const color = BACKEND_INFO[bk]?.color ?? "#111111";
+            const coords: string[] = [];
+            pts.forEach((p, i) => {
+              if (p.backendKey === bk) coords.push(`${xAt(i).toFixed(1)},${yAt(p.speedup_x).toFixed(1)}`);
+            });
+            if (coords.length > 1) {
+              svg.appendChild(svgEl("polyline", { fill: "none", stroke: color, "stroke-width": 2.1, "stroke-opacity": 0.78, "stroke-linejoin": "round", points: coords.join(" ") }));
+            }
+          });
+          pts.forEach((p, i) => {
+            const cx = xAt(i);
+            const cy = yAt(p.speedup_x);
+            const meta = BACKEND_INFO[p.backendKey] ?? { label: p.backendKey, color: "#111111" };
+            const g = svgEl("g", { class: "scatter-node", tabindex: 0 });
+            g.appendChild(svgEl("circle", { cx: cx.toFixed(1), cy: cy.toFixed(1), r: p.is_champion ? 5.5 : 4, fill: meta.color, stroke: "#FFFFFF", "stroke-width": 1.4 }));
+            const showTip = () => {
+              if (!tip) return;
+              tip.innerHTML = `
+                <div class="tip-head">
+                  <span class="tip-title">${esc(p.title)}</span>
+                  <span class="tip-badges">
+                    <span class="tip-badge" style="background:${meta.color}">${esc(meta.label)}</span>
+                    ${p.is_champion ? '<span class="tip-champ">CHAMP</span>' : ""}
+                  </span>
+                </div>
+                <div class="tip-grid">
+                  <div class="tip-kv"><span>Step Gain</span><strong>${fmtSpeed(p.speedup_x)} (${esc(p.gain_label)})</strong></div>
+                  <div class="tip-kv"><span>Latency</span><strong>${fmtLat(p.latency_us)}</strong></div>
+                  <div class="tip-kv"><span>Throughput</span><strong>${esc(p.throughput)}</strong></div>
+                  <div class="tip-kv"><span>Submission</span><strong>${esc(p.id)}</strong></div>
+                </div>
+                <div class="tip-footer"><span>${esc(p.date)}</span><span>Click for algo &rarr;</span></div>
+                <div class="tip-note">${esc(p.notes)}</div>`;
+              positionTip(tip, cx, cy, W, H, meta.color);
+            };
+            g.addEventListener("mouseenter", showTip);
+            g.addEventListener("focus", showTip);
+            g.addEventListener("mouseleave", () => { if (tip) tip.hidden = true; });
+            g.addEventListener("click", () => { window.location.href = `/algo/${p.algoSlug}/`; });
+            svg.appendChild(g);
+          });
+        }
+
+        const labelCount = Math.min(5, pts.length);
+        for (let k = 0; k < labelCount; k++) {
+          const idx = labelCount === 1 ? 0 : Math.round((k / (labelCount - 1)) * (pts.length - 1));
+          const anchor = k === 0 ? "start" : k === labelCount - 1 ? "end" : "middle";
+          svg.appendChild(svgEl("text", { x: xAt(idx).toFixed(1), y: H - 12, "text-anchor": anchor, fill: "#52525B", "font-family": "monospace", "font-size": 11 }, pts[idx].date));
+        }
+      }
+
+      document.querySelectorAll<HTMLButtonElement>("[data-contrib-metric]").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          chartMetric = (btn.dataset.contribMetric || "cumulative") as "cumulative" | "speedup";
+          document.querySelectorAll<HTMLButtonElement>("[data-contrib-metric]").forEach((b) => b.setAttribute("aria-pressed", b === btn ? "true" : "false"));
+          renderChart();
+        });
+      });
+
+      document.querySelectorAll<HTMLButtonElement>("[data-contrib-backend]").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          const val = btn.dataset.contribBackend || "All";
+          backendFilter = val !== "All" && backendFilter === val ? "All" : val;
+          document.querySelectorAll<HTMLButtonElement>("[data-contrib-backend]").forEach((b) => {
+            b.setAttribute("aria-pressed", (b.dataset.contribBackend || "All") === backendFilter ? "true" : "false");
+          });
+          renderChart();
+          sortTable();
+        });
+      });
+
+      const tbody = document.querySelector<HTMLTableSectionElement>("#contrib-sub-table tbody");
+      const tableRows = Array.from(document.querySelectorAll<HTMLTableRowElement>("#contrib-sub-table tr.contrib-log-row"));
+      const sortHeaders = Array.from(document.querySelectorAll<HTMLTableCellElement>("#contrib-sub-table th.sortable"));
+      const quickBtns = Array.from(document.querySelectorAll<HTMLButtonElement>("[data-csort]"));
+      const counter = document.getElementById("contrib-table-counter");
+      let sortCol: "date" | "title" | "backend" | "latency" | "throughput" | "speedup" = "date";
+      let sortDir: "asc" | "desc" = "desc";
+
+      function sortTable() {
+        if (!tbody) return;
+        const sorted = [...tableRows].sort((a, b) => {
+          let cmp = 0;
+          if (sortCol === "date") {
+            cmp = (a.dataset.date || "").localeCompare(b.dataset.date || "");
+            if (cmp === 0) cmp = Number(a.dataset.subOrder || "0") - Number(b.dataset.subOrder || "0");
+          } else if (sortCol === "title" || sortCol === "backend") {
+            cmp = (a.dataset[sortCol] || "").localeCompare(b.dataset[sortCol] || "");
+          } else {
+            cmp = Number.parseFloat(a.dataset[sortCol] || "0") - Number.parseFloat(b.dataset[sortCol] || "0");
+          }
+          return sortDir === "asc" ? cmp : -cmp;
+        });
+        let shown = 0;
+        sorted.forEach((r) => {
+          tbody.appendChild(r);
+          const vis = backendFilter === "All" || r.dataset.backend === backendFilter;
+          r.hidden = !vis;
+          if (vis) shown += 1;
+        });
+        sortHeaders.forEach((h) => {
+          const isCur = h.dataset.sortCol === sortCol;
+          h.classList.toggle("is-sorted", isCur);
+          const base = h.textContent?.replace(/\s*[↑↓]$/, "") ?? "";
+          h.textContent = isCur ? `${base} ${sortDir === "asc" ? "↑" : "↓"}` : base;
+        });
+        quickBtns.forEach((b) => {
+          const c = b.dataset.csort;
+          const active = (c === "date" && sortCol === "date" && sortDir === "desc")
+            || (c === "speedup" && sortCol === "speedup" && sortDir === "desc")
+            || (c === "latency" && sortCol === "latency" && sortDir === "asc");
+          b.setAttribute("aria-pressed", active ? "true" : "false");
+        });
+        if (counter) counter.textContent = `Showing ${shown} verified runs`;
+      }
+
+      sortHeaders.forEach((th) => {
+        th.addEventListener("click", () => {
+          const col = (th.dataset.sortCol || "date") as typeof sortCol;
+          if (sortCol === col) sortDir = sortDir === "desc" ? "asc" : "desc";
+          else {
+            sortCol = col;
+            sortDir = col === "latency" || col === "title" || col === "backend" ? "asc" : "desc";
+          }
+          sortTable();
+        });
+      });
+
+      quickBtns.forEach((btn) => {
+        btn.addEventListener("click", () => {
+          const c = (btn.dataset.csort || "date") as "date" | "speedup" | "latency";
+          sortCol = c;
+          sortDir = c === "latency" ? "asc" : "desc";
+          sortTable();
+        });
+      });
+
+      renderChart();
+      sortTable();
+    </script>
+  </body>
+</html>

@@ -155,6 +155,7 @@ const scalingPayload = JSON.stringify({
         role="img"
         aria-label="Live single-stream speculative drafter throughput comparison"
       ></svg>
+      <div id="scaling-drafting-tip" class="chart-floating-tip" hidden></div>
     </div>
   </div>
 
@@ -232,6 +233,25 @@ const scalingPayload = JSON.stringify({
       .replaceAll("<", "&lt;")
       .replaceAll(">", "&gt;")
       .replaceAll('"', "&quot;");
+  }
+
+  function positionScalingTip(tip: HTMLElement, cx: number, cy: number, W: number, H: number, accent: string) {
+    tip.style.setProperty("--tip-accent", accent);
+    tip.hidden = false;
+    const xPct = (cx / W) * 100;
+    const yPct = (cy / H) * 100;
+    if (xPct > 58) {
+      tip.style.left = "auto";
+      tip.style.right = `${Math.max(2, 100 - xPct + 2)}%`;
+    } else {
+      tip.style.right = "auto";
+      tip.style.left = `${Math.max(2, xPct + 2)}%`;
+    }
+    if (yPct < 38) {
+      tip.style.top = `${Math.min(68, yPct + 6)}%`;
+    } else {
+      tip.style.top = `${Math.max(4, yPct - 34)}%`;
+    }
   }
 
   function renderKernelScaling() {
@@ -373,13 +393,22 @@ const scalingPayload = JSON.stringify({
         );
         const showTip = () => {
           if (!tip) return;
-          tip.hidden = false;
           const ctxTag = CTX_LABELS[item.pt.ctx] ?? String(item.pt.ctx);
           const latStr = item.pt.latency_us !== null ? `${item.pt.latency_us.toFixed(2)} µs` : "—";
           const bwStr = item.pt.gbps !== null ? `${item.pt.gbps.toFixed(1)} GB/s` : "—";
-          tip.innerHTML = `<strong>${esc(series.label)}</strong> <span class="tip-badge">${esc(ctxTag)}</span><br/><span class="tnum">${esc(latStr)} · ${esc(bwStr)} · 0 spills</span>`;
-          tip.style.left = `${Math.min(62, Math.max(4, (cx / W) * 100))}%`;
-          tip.style.top = `${Math.max(4, (cy / H) * 100 - 18)}%`;
+          tip.innerHTML = `
+            <div class="tip-head">
+              <span class="tip-title">${esc(series.label)}</span>
+              <span class="tip-badge" style="background:${series.color}">${esc(ctxTag)} ctx</span>
+            </div>
+            <div class="tip-grid">
+              <div class="tip-kv"><span>Context</span><strong>${item.pt.ctx.toLocaleString()} tok</strong></div>
+              <div class="tip-kv"><span>Latency</span><strong>${esc(latStr)}</strong></div>
+              <div class="tip-kv"><span>Bandwidth</span><strong>${esc(bwStr)}</strong></div>
+              <div class="tip-kv"><span>PTX Spills</span><strong>0 bytes</strong></div>
+            </div>
+            <div class="tip-footer"><span>SM121 (GB10)</span><span>Click for algo &rarr;</span></div>`;
+          positionScalingTip(tip, cx, cy, W, H, series.color);
         };
         g.addEventListener("mouseenter", showTip);
         g.addEventListener("focus", showTip);
@@ -491,16 +520,25 @@ const scalingPayload = JSON.stringify({
 
       const showTip = () => {
         if (!tip) return;
-        tip.hidden = false;
         const decNote =
           r.completion_tokens !== undefined && r.completion_tokens < 8
             ? `early stop (${r.completion_tokens} tok)`
             : r.decode_tok_s !== undefined
               ? `${r.decode_tok_s.toFixed(2)} tok/s decode`
               : "—";
-        tip.innerHTML = `<strong>Context ${esc(r.target)}</strong> (${r.prompt_tokens?.toLocaleString() ?? "?"} tok)<br/><span class="tnum">TTFT: ${(r.cold_ttft_s ?? 0).toFixed(3)}s · Prefill: ${Math.round(r.prefill_tok_s ?? 0)} tok/s · ${esc(decNote)}</span>`;
-        tip.style.left = `${Math.min(58, Math.max(4, (cx / W) * 100))}%`;
-        tip.style.top = "8%";
+        tip.innerHTML = `
+          <div class="tip-head">
+            <span class="tip-title">Context ${esc(r.target)}</span>
+            <span class="tip-badge" style="background:#FF4D00">${r.prompt_tokens?.toLocaleString() ?? "?"} tok</span>
+          </div>
+          <div class="tip-grid">
+            <div class="tip-kv"><span>Cold TTFT</span><strong>${(r.cold_ttft_s ?? 0).toFixed(3)}s</strong></div>
+            <div class="tip-kv"><span>Prefill</span><strong>${Math.round(r.prefill_tok_s ?? 0)} tok/s</strong></div>
+            <div class="tip-kv"><span>Decode</span><strong>${esc(decNote)}</strong></div>
+            <div class="tip-kv"><span>Prefix Reuse</span><strong>0 (cold)</strong></div>
+          </div>
+          <div class="tip-footer"><span>OptOverlay2 · C=1</span><span>NVIDIA GB10</span></div>`;
+        positionScalingTip(tip, cx, py, W, H, "#FF4D00");
       };
       g.addEventListener("mouseenter", showTip);
       g.addEventListener("focus", showTip);
@@ -517,8 +555,10 @@ const scalingPayload = JSON.stringify({
 
   function renderDraftingChart() {
     const svg = document.getElementById("scaling-drafting-svg") as SVGSVGElement | null;
+    const tip = document.getElementById("scaling-drafting-tip");
     if (!svg || draftingAb.length === 0) return;
     svg.innerHTML = "";
+    if (tip) tip.hidden = true;
 
     const W = 1120;
     const H = 175;
@@ -563,23 +603,44 @@ const scalingPayload = JSON.stringify({
       const bh = 22;
       const bw = Math.max(6, xPos(d.mean_decode_tok_s) - PAD_L);
       const color = i === 0 ? "#FF4D00" : "#2563EB";
+      const g = sSvgEl("g", { class: "scatter-node", tabindex: 0 });
 
-      svg.appendChild(
+      g.appendChild(
         sSvgEl("text", { x: PAD_L - 12, y: cy + 4, "text-anchor": "end", fill: "#111111", "font-size": 12.5, "font-weight": 700 }, d.label)
       );
-      svg.appendChild(
+      g.appendChild(
         sSvgEl("rect", { x: PAD_L, y: cy - bh / 2, width: PW, height: bh, rx: 6, fill: "#F4F4F5" })
       );
-      svg.appendChild(
+      g.appendChild(
         sSvgEl("rect", { x: PAD_L, y: cy - bh / 2, width: bw.toFixed(1), height: bh, rx: 6, fill: color })
       );
-      svg.appendChild(
+      g.appendChild(
         sSvgEl(
           "text",
           { x: (PAD_L + bw + 10).toFixed(1), y: cy + 4, fill: "#111111", "font-family": "monospace", "font-size": 12, "font-weight": 800 },
           `${d.mean_decode_tok_s.toFixed(2)} tok/s · TTFT ${d.mean_ttft_ms.toFixed(1)} ms`
         )
       );
+      const showTip = () => {
+        if (!tip) return;
+        tip.innerHTML = `
+          <div class="tip-head">
+            <span class="tip-title">${esc(d.label)}</span>
+            <span class="tip-badge" style="background:${color}">C=1 Live</span>
+          </div>
+          <div class="tip-grid">
+            <div class="tip-kv"><span>Mean Decode</span><strong>${d.mean_decode_tok_s.toFixed(2)} tok/s</strong></div>
+            <div class="tip-kv"><span>Mean TTFT</span><strong>${d.mean_ttft_ms.toFixed(1)} ms</strong></div>
+            <div class="tip-kv"><span>Prompts</span><strong>${d.passed}/${d.total} passed</strong></div>
+            <div class="tip-kv"><span>Target Gap</span><strong>${(d.mean_decode_tok_s - 100 >= 0 ? "+" : "") + (d.mean_decode_tok_s - 100).toFixed(2)} vs 100</strong></div>
+          </div>
+          <div class="tip-footer"><span>temperature = 0.0</span><span>NVIDIA GB10</span></div>`;
+        positionScalingTip(tip, PAD_L + bw * 0.5, cy, W, H, color);
+      };
+      g.addEventListener("mouseenter", showTip);
+      g.addEventListener("focus", showTip);
+      g.addEventListener("mouseleave", () => { if (tip) tip.hidden = true; });
+      svg.appendChild(g);
     });
   }
 

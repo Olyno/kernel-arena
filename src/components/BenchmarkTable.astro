@@ -56,6 +56,19 @@ const BACKEND_LABEL: Record<string, string> = {
   cpu: "CPU",
 };
 
+const normalizeUser = (raw: string) => {
+  const c = (raw || "Olyno").trim();
+  if (c === "@engine-champion" || c === "@Olyno" || c === "Olyno") return "Olyno";
+  return c.replace(/^@+/, "");
+};
+
+const subOrderNum = (id: string) => {
+  const m = String(id || "").match(/(\d+)/);
+  return m ? Number.parseInt(m[1], 10) : 0;
+};
+
+const AUTHOR_OPTIONS = Array.from(new Set(submissions.map((s) => normalizeUser(s.contributor)))).sort();
+
 const challengeMap = new Map(challenges.map((c) => [c.id, c]));
 
 // Precompute per-challenge backend champion summary and contributor count for expandable detail drawer
@@ -163,6 +176,16 @@ function formatLat(us: number): string {
             </select>
           </label>
 
+          <label class="filter-select-wrap">
+            <span>Author</span>
+            <select class="filter-select" data-author-select aria-label="Filter leaderboard by GitHub contributor">
+              <option value="All">All Contributors</option>
+              {AUTHOR_OPTIONS.map((u) => (
+                <option value={u}>@{u}</option>
+              ))}
+            </select>
+          </label>
+
           <button type="button" class="prio-toggle" data-sm121-toggle aria-pressed="false">
             <span class="dot" style="background: #FF4D00;"></span>
             SM121 Priority Only
@@ -182,7 +205,11 @@ function formatLat(us: number): string {
 
       <div class="table-meta-bar">
         <span id="table-row-counter" class="tnum">Showing {challenges.length} primary SM121 champions</span>
-        <span class="table-hint">Click title for subpage &amp; history · Click row for inline specs · Click column headers to sort</span>
+        <div class="quick-sort-bar" role="group" aria-label="Quick sort leaderboard">
+          <button type="button" class="sort-pill" data-table-preset="speedup" aria-pressed="true">Top Improvement</button>
+          <button type="button" class="sort-pill" data-table-preset="latest" aria-pressed="false">Latest Work</button>
+          <button type="button" class="sort-pill" data-table-preset="latency" aria-pressed="false">Lowest Latency</button>
+        </div>
       </div>
 
       <div class="table-scroll">
@@ -193,6 +220,8 @@ function formatLat(us: number): string {
               <th class="sortable" data-sort-key="title">Algorithm</th>
               <th class="sortable" data-sort-key="category">Category</th>
               <th>Backend</th>
+              <th class="sortable" data-sort-key="author">Author</th>
+              <th class="sortable" data-sort-key="date">Date</th>
               <th class="sortable num-col" data-sort-key="latency">Latency</th>
               <th class="sortable num-col" data-sort-key="throughput">Throughput</th>
               <th class="sortable num-col is-sorted" data-sort-key="speedup">Speedup ↓</th>
@@ -205,6 +234,8 @@ function formatLat(us: number): string {
               const bKey = row.backend.toLowerCase();
               const catKey = (row.category || ch?.category || "general").toLowerCase();
               const prioKey = (row.priority || ch?.priority || "general").toLowerCase();
+              const authorSlug = normalizeUser(row.contributor);
+              const subOrder = subOrderNum(row.id);
               const isPrimaryChampion = bestSm121IdByChallenge.get(row.challenge) === row.id;
               const logRatio = Math.max(0.06, Math.min(1, Math.log10(Math.max(row.speedup_x, 1.05)) / Math.max(peakLog, 0.1)));
               const bwNum = Number.parseFloat((row.throughput || "0").match(/([0-9]+(?:\.[0-9]+)?)/)?.[1] ?? "0");
@@ -224,6 +255,9 @@ function formatLat(us: number): string {
                     data-backend={bKey}
                     data-category={catKey}
                     data-priority={prioKey}
+                    data-author={authorSlug}
+                    data-date={row.date}
+                    data-sub-order={String(subOrder)}
                     data-is-champion={row.is_champion ? "true" : "false"}
                     data-is-primary={isPrimaryChampion ? "true" : "false"}
                     data-title={(ch?.title ?? row.challenge).toLowerCase()}
@@ -259,6 +293,12 @@ function formatLat(us: number): string {
                         <span class="tnum">{BACKEND_LABEL[bKey] ?? row.backend}</span>
                       </div>
                     </td>
+                    <td>
+                      <a class="author-link tnum" href={`/contributor/${authorSlug}/`} title={`View @${authorSlug}'s contributions over time`}>
+                        @{authorSlug}
+                      </a>
+                    </td>
+                    <td class="tnum" style="white-space: nowrap; font-size: 0.78rem; color: var(--ink-muted);">{row.date}</td>
                     <td class="num-col tnum">{formatLat(row.latency_us)}</td>
                     <td class="num-col tnum">{row.throughput}</td>
                     <td class="num-col">
@@ -274,7 +314,7 @@ function formatLat(us: number): string {
                     </td>
                   </tr>
                   <tr class="detail-row" data-detail-for={row.id} hidden>
-                    <td colspan="8">
+                    <td colspan="10">
                       <div class="detail-drawer">
                         <div class="detail-grid">
                           <div class="detail-block">
@@ -364,6 +404,7 @@ function formatLat(us: number): string {
 
 <script>
   const scopeButtons = Array.from(document.querySelectorAll<HTMLButtonElement>("[data-scope-mode]"));
+  const presetButtons = Array.from(document.querySelectorAll<HTMLButtonElement>("[data-table-preset]"));
   const dataRows = Array.from(document.querySelectorAll<HTMLTableRowElement>("tr.data-row"));
   const sortHeaders = Array.from(document.querySelectorAll<HTMLTableCellElement>("th.sortable"));
   const tableCounter = document.getElementById("table-row-counter");
@@ -371,9 +412,9 @@ function formatLat(us: number): string {
   const tbody = document.querySelector<HTMLTableSectionElement>("#benchmark-table tbody");
 
   let scopeMode: "champions" | "all" = "champions";
-  let sortKey: "speedup" | "latency" | "throughput" | "title" | "category" = "speedup";
+  let sortKey: "speedup" | "latency" | "throughput" | "title" | "category" | "date" | "author" = "speedup";
   let sortDir: "asc" | "desc" = "desc";
-  let tableFilter = { backend: "All", category: "All", sm121Only: false, search: "" };
+  let tableFilter = { backend: "All", category: "All", author: "All", sm121Only: false, search: "" };
 
   function closeDetail(row: HTMLTableRowElement) {
     const id = row.dataset.rowId;
@@ -405,9 +446,14 @@ function formatLat(us: number): string {
       const ra = a.row;
       const rb = b.row;
       let cmp = 0;
-      if (sortKey === "title" || sortKey === "category") {
-        const va = ra.dataset[sortKey] || "";
-        const vb = rb.dataset[sortKey] || "";
+      if (sortKey === "date") {
+        cmp = (ra.dataset.date || "").localeCompare(rb.dataset.date || "");
+        if (cmp === 0) {
+          cmp = Number(ra.dataset.subOrder || "0") - Number(rb.dataset.subOrder || "0");
+        }
+      } else if (sortKey === "title" || sortKey === "category" || sortKey === "author") {
+        const va = (ra.dataset[sortKey] || "").toLowerCase();
+        const vb = (rb.dataset[sortKey] || "").toLowerCase();
         cmp = va.localeCompare(vb);
       } else {
         const va = Number.parseFloat(ra.dataset[sortKey] || "0");
@@ -428,12 +474,13 @@ function formatLat(us: number): string {
     for (const { row, detail } of pairs) {
       const backendMatch = tableFilter.backend === "All" || row.dataset.backend === tableFilter.backend;
       const catMatch = tableFilter.category === "All" || row.dataset.category === tableFilter.category;
+      const authorMatch = tableFilter.author === "All" || row.dataset.author === tableFilter.author;
       const prioMatch = !tableFilter.sm121Only || row.dataset.priority === "sm121_priority";
 
       let searchMatch = true;
       if (tableFilter.search) {
         const q = tableFilter.search.toLowerCase();
-        const hay = `${row.dataset.title || ""} ${row.dataset.algo || ""} ${row.dataset.category || ""} ${row.dataset.backend || ""}`;
+        const hay = `${row.dataset.title || ""} ${row.dataset.algo || ""} ${row.dataset.category || ""} ${row.dataset.backend || ""} ${row.dataset.author || ""}`.toLowerCase();
         searchMatch = hay.includes(q);
       }
 
@@ -447,7 +494,7 @@ function formatLat(us: number): string {
         }
       }
 
-      const show = backendMatch && catMatch && prioMatch && searchMatch && scopeMatch;
+      const show = backendMatch && catMatch && authorMatch && prioMatch && searchMatch && scopeMatch;
       row.hidden = !show;
       if (show) {
         visibleCount += 1;
@@ -474,10 +521,47 @@ function formatLat(us: number): string {
     }
   }
 
+  function syncTableSortUI() {
+    sortHeaders.forEach((h) => {
+      const isCur = h.dataset.sortKey === sortKey;
+      h.classList.toggle("is-sorted", isCur);
+      const base = h.textContent?.replace(/\s*[↑↓]$/, "") ?? "";
+      h.textContent = isCur ? `${base} ${sortDir === "asc" ? "↑" : "↓"}` : base;
+    });
+    scopeButtons.forEach((b) => b.setAttribute("aria-pressed", (b.dataset.scopeMode || "champions") === scopeMode ? "true" : "false"));
+    presetButtons.forEach((p) => {
+      const preset = p.dataset.tablePreset;
+      const active =
+        (preset === "latest" && sortKey === "date" && sortDir === "desc") ||
+        (preset === "speedup" && sortKey === "speedup" && sortDir === "desc") ||
+        (preset === "latency" && sortKey === "latency" && sortDir === "asc");
+      p.setAttribute("aria-pressed", active ? "true" : "false");
+    });
+  }
+
   scopeButtons.forEach((btn) => {
     btn.addEventListener("click", () => {
       scopeMode = (btn.dataset.scopeMode || "champions") as "champions" | "all";
-      scopeButtons.forEach((b) => b.setAttribute("aria-pressed", b === btn ? "true" : "false"));
+      syncTableSortUI();
+      sortAndRenderTable();
+    });
+  });
+
+  presetButtons.forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const preset = btn.dataset.tablePreset;
+      if (preset === "latest") {
+        scopeMode = "all";
+        sortKey = "date";
+        sortDir = "desc";
+      } else if (preset === "speedup") {
+        sortKey = "speedup";
+        sortDir = "desc";
+      } else if (preset === "latency") {
+        sortKey = "latency";
+        sortDir = "asc";
+      }
+      syncTableSortUI();
       sortAndRenderTable();
     });
   });
@@ -489,14 +573,9 @@ function formatLat(us: number): string {
         sortDir = sortDir === "desc" ? "asc" : "desc";
       } else {
         sortKey = key;
-        sortDir = key === "latency" || key === "title" || key === "category" ? "asc" : "desc";
+        sortDir = key === "latency" || key === "title" || key === "category" || key === "author" ? "asc" : "desc";
       }
-      sortHeaders.forEach((h) => {
-        h.classList.remove("is-sorted");
-        const base = h.textContent?.replace(/\s*[↑↓]$/, "") ?? "";
-        h.textContent = h === th ? `${base} ${sortDir === "asc" ? "↑" : "↓"}` : base;
-      });
-      th.classList.add("is-sorted");
+      syncTableSortUI();
       sortAndRenderTable();
     });
   });
