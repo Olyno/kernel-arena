@@ -3481,9 +3481,8 @@
     "gain_label": "+69.9% faster",
     "max_abs_err": 4.133e-05,
     "rel_l2": 0.00026277,
-    "is_champion": true,
+    "is_champion": false,
     "badges": [
-      "CHAMPION",
       "SM121-PRIORITY",
       "ZERO-SPILL"
     ],
@@ -3819,6 +3818,34 @@
     ],
     "date": "2026-12-14",
     "notes": "Exact 48-CTA single-wave split=12 (1 CTA/SM across 48 SMs, removing 64-CTA 2nd-wave tail) + 16-token balanced partition + cp.async.ca L1/L2 caching + launch_bounds(32) combine (17.66->13.70 us Run 1, 17.79->13.76 us Run 2, 0 spills)",
+    "origin": "internal"
+  },
+  {
+    "id": "sub-143",
+    "algo": "attention/qsa_verify_sparse",
+    "challenge": "qsa_verify_sparse",
+    "category": "attention",
+    "priority": "sm121_priority",
+    "backend": "cuda_sm121",
+    "hardware": "SM121 (DGX Spark GB10)",
+    "kernel_file": "algorithms/attention/qsa_verify_sparse/backends/cuda_sm121/champion.cu",
+    "contributor": "Olyno",
+    "pr_number": 0,
+    "pr_url": "https://github.com/Olyno/kernel-arena/blob/main/algorithms/attention/qsa_verify_sparse/backends/cuda_sm121/champion.cu",
+    "latency_us": 14.848,
+    "throughput": "1129.9 GB/s",
+    "speedup_x": 1.2,
+    "gain_label": "+20.0% faster",
+    "max_abs_err": 4.133e-05,
+    "rel_l2": 0.00026277,
+    "is_champion": true,
+    "badges": [
+      "CHAMPION",
+      "SM121-PRIORITY",
+      "ZERO-SPILL"
+    ],
+    "date": "2026-12-14",
+    "notes": "Hoisted float4 __ldg fetch_kv(g_tile+1) before QK^T/softmax/PV MMA to genuinely overlap double-buffered sK[2]/sV[2] loads with Tensor Core execution + balanced 12-split 48-CTA tile partition + cached per-KV-head sel_pages ptr (17.98->15.65 us Run 1, 17.82->14.85 us Run 2, 0 spills)",
     "origin": "internal"
   }
 ]

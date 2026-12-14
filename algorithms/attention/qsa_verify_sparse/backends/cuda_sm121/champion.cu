@@ -1,8 +1,7 @@
-// SM121 Challenger (`qsa_verify_direct_fp16_split12`) for attention/qsa_verify_sparse:
-// Eliminates 32 KiB rawK/rawV FP32 SMEM staging and its extra __syncthreads() per tile:
-// overlaps direct float4 __ldg prefetch of next KV tile with current MMA, packs directly
-// to double-buffered XOR-swizzled FP16 sK[2]/sV[2] (16 KiB SMEM), splits across
-// tile-level 12*KV_heads (48 CTAs = 1 balanced wave), and combines with 4-warp float4 CTAs.
+// SM121 Challenger (`qsa_verify_pipe_overlap`) for attention/qsa_verify_sparse:
+// Fixes the prefetch timing bug in double-buffered sK[2]/sV[2]: hoists fetch_kv(g_tile + 1)
+// BEFORE QK^T/softmax/PV MMA so global float4 __ldg loads overlap Tensor Core execution,
+// keeping store_kv + single barrier at loop bottom. Also caches per-page sel_pages lookup.
 #include <cuda_fp16.h>
 #include <cuda_runtime.h>
 #include <math.h>
@@ -24,13 +23,9 @@ __device__ __forceinline__ unsigned vs_pack_h2(float a, float b) {
 }
 
 __device__ __forceinline__ float vs_ex2(float x) {
-#if defined(__CUDA_ARCH__)
     float y;
     asm("ex2.approx.ftz.f32 %0, %1;\n" : "=f"(y) : "f"(x));
     return y;
-#else
-    return exp2f(x);
-#endif
 }
 
 template <int D>
@@ -42,25 +37,17 @@ __device__ __forceinline__ int vs_swz(int row, int col8) {
 __device__ __forceinline__ void vs_ldmatrix_x4(
     const __half* smem_ptr, unsigned& r0, unsigned& r1, unsigned& r2, unsigned& r3
 ) {
-#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 800
     const unsigned sa = static_cast<unsigned>(__cvta_generic_to_shared(smem_ptr));
     asm volatile("ldmatrix.sync.aligned.m8n8.x4.shared.b16 {%0, %1, %2, %3}, [%4];\n"
                  : "=r"(r0), "=r"(r1), "=r"(r2), "=r"(r3) : "r"(sa));
-#else
-    (void)smem_ptr; r0 = r1 = r2 = r3 = 0u;
-#endif
 }
 
 __device__ __forceinline__ void vs_ldmatrix_x4_trans(
     const __half* smem_ptr, unsigned& r0, unsigned& r1, unsigned& r2, unsigned& r3
 ) {
-#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 800
     const unsigned sa = static_cast<unsigned>(__cvta_generic_to_shared(smem_ptr));
     asm volatile("ldmatrix.sync.aligned.m8n8.x4.trans.shared.b16 {%0, %1, %2, %3}, [%4];\n"
                  : "=r"(r0), "=r"(r1), "=r"(r2), "=r"(r3) : "r"(sa));
-#else
-    (void)smem_ptr; r0 = r1 = r2 = r3 = 0u;
-#endif
 }
 
 __device__ __forceinline__ void vs_mma_m16n8k16_f16(
@@ -68,20 +55,15 @@ __device__ __forceinline__ void vs_mma_m16n8k16_f16(
     unsigned a0, unsigned a1, unsigned a2, unsigned a3,
     unsigned b0, unsigned b1
 ) {
-#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 800
     asm volatile(
         "mma.sync.aligned.m16n8k16.row.col.f32.f16.f16.f32 "
         "{%0, %1, %2, %3}, {%4, %5, %6, %7}, {%8, %9}, {%0, %1, %2, %3};\n"
         : "+f"(d0), "+f"(d1), "+f"(d2), "+f"(d3)
         : "r"(a0), "r"(a1), "r"(a2), "r"(a3), "r"(b0), "r"(b1));
-#else
-    (void)d0; (void)d1; (void)d2; (void)d3;
-    (void)a0; (void)a1; (void)a2; (void)a3; (void)b0; (void)b1;
-#endif
 }
 
 template <int D>
-__global__ void __launch_bounds__(256) qsa_verify_mma_qt8_kernel(
+__global__ void __launch_bounds__(256) qsa_verify_mma_qt8_overlap_kernel(
     int q_tokens, int Q_heads, int KV_heads, int page_tokens, int n_sel_pages,
     int gqa, int splits,
     const float* __restrict__ q,
@@ -138,21 +120,22 @@ __global__ void __launch_bounds__(256) qsa_verify_mma_qt8_kernel(
     float l_row = 0.0f;
 
     const size_t page_kv_stride = static_cast<size_t>(KV_heads) * page_tokens * D;
+    const size_t kvh_page_off = static_cast<size_t>(kvh) * page_tokens * D;
     const int tiles_per_page = (page_tokens + BC - 1) / BC;
     const int total_all_tiles = n_sel_pages * tiles_per_page;
-    const int chunk_t = (total_all_tiles + splits - 1) / splits;
-    const int t_start = sp * chunk_t;
-    const int t_end = (t_start + chunk_t < total_all_tiles) ? (t_start + chunk_t) : total_all_tiles;
-    const int local_tiles = (t_end > t_start) ? (t_end - t_start) : 0;
+    const int q_t = total_all_tiles / splits;
+    const int r_t = total_all_tiles - q_t * splits;
+    const int t_start = sp * q_t + ((sp < r_t) ? sp : r_t);
+    const int local_tiles = q_t + ((sp < r_t) ? 1 : 0);
+    const int t_end = t_start + local_tiles;
 
-    // 256 threads loading BC*D8_PER_ROW groups of 8 floats:
-    // D=128 -> 16*16=256 groups (exact 1 group/thread!), D=32 -> 16*4=64 groups (tid_all < 64)
     constexpr int kGroups = BC * D8_PER_ROW;
     const bool has_load = (tid_all < kGroups);
     const int ld_dt = has_load ? (tid_all / D8_PER_ROW) : 0;
     const int ld_col8 = has_load ? (tid_all - ld_dt * D8_PER_ROW) : 0;
     const int ld_d8 = ld_col8 << 3;
     const int ld_swz = has_load ? vs_swz<D>(ld_dt, ld_col8) : 0;
+    const int32_t* sel_kvh = sel_pages + kvh * n_sel_pages;
 
     auto fetch_kv = [&](int g_tile, float4& k0, float4& k1, float4& v0, float4& v1) {
         if (!has_load) return;
@@ -160,9 +143,8 @@ __global__ void __launch_bounds__(256) qsa_verify_mma_qt8_kernel(
         const int pt0 = (g_tile - pi * tiles_per_page) * BC;
         const int pt = pt0 + ld_dt;
         if (pt < page_tokens) {
-            const int pg = __ldg(sel_pages + kvh * n_sel_pages + pi);
-            const size_t off = static_cast<size_t>(pg) * page_kv_stride +
-                               static_cast<size_t>(kvh) * page_tokens * D +
+            const int pg = __ldg(sel_kvh + pi);
+            const size_t off = static_cast<size_t>(pg) * page_kv_stride + kvh_page_off +
                                static_cast<size_t>(pt) * D + ld_d8;
             k0 = __ldg(reinterpret_cast<const float4*>(k_pages + off + 0));
             k1 = __ldg(reinterpret_cast<const float4*>(k_pages + off + 4));
@@ -204,6 +186,12 @@ __global__ void __launch_bounds__(256) qsa_verify_mma_qt8_kernel(
         const int pi = g_tile / tiles_per_page;
         const int pt0 = (g_tile - pi * tiles_per_page) * BC;
         const int valid = (page_tokens - pt0 < BC) ? (page_tokens - pt0) : BC;
+
+        float4 nk0, nk1, nv0, nv1;
+        const bool has_next = (i + 1 < local_tiles);
+        if (has_next) {
+            fetch_kv(g_tile + 1, nk0, nk1, nv0, nv1);
+        }
 
         if (act_w) {
             float s0 = 0.0f, s1 = 0.0f, d2_u = 0.0f, d3_u = 0.0f;
@@ -259,9 +247,7 @@ __global__ void __launch_bounds__(256) qsa_verify_mma_qt8_kernel(
             }
         }
 
-        if (i + 1 < local_tiles) {
-            float4 nk0, nk1, nv0, nv1;
-            fetch_kv(g_tile + 1, nk0, nk1, nv0, nv1);
+        if (has_next) {
             store_kv(cur ^ 1, nk0, nk1, nv0, nv1);
             __syncthreads();
         }
@@ -413,12 +399,12 @@ extern "C" void qsa_verify_sparse_cuda_launch(
         if (splits < 1) splits = 1;
         dim3 grid(splits, KV_heads);
         if (D == 128) {
-            qsa_verify_mma_qt8_kernel<128><<<grid, 256, 0, stream>>>(
+            qsa_verify_mma_qt8_overlap_kernel<128><<<grid, 256, 0, stream>>>(
                 q_tokens, Q_heads, KV_heads, page_tokens, n_sel_pages, gqa, splits,
                 q, k_pages, v_pages, sel_pages, out
             );
         } else {
-            qsa_verify_mma_qt8_kernel<32><<<grid, 256, 0, stream>>>(
+            qsa_verify_mma_qt8_overlap_kernel<32><<<grid, 256, 0, stream>>>(
                 q_tokens, Q_heads, KV_heads, page_tokens, n_sel_pages, gqa, splits,
                 q, k_pages, v_pages, sel_pages, out
             );
