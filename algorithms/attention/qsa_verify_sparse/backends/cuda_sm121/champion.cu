@@ -1,7 +1,8 @@
-// SM121 Challenger (`qsa_verify_mma_shared_qt`) for attention/qsa_verify_sparse:
-// Shares each selected KV page across ALL q_tokens (up to 8) AND all gqa Q-heads (up to 8)
-// in ONE CTA (8x fewer global KV page reads!) using cp.async 16B prefetch +
-// mma.sync.aligned.m16n8k16 FP16->FP32 Tensor Cores + exp2f, templated over D=32/64/128, 0 spills.
+// SM121 Challenger (`qsa_verify_direct_fp16_split12`) for attention/qsa_verify_sparse:
+// Eliminates 32 KiB rawK/rawV FP32 SMEM staging and its extra __syncthreads() per tile:
+// overlaps direct float4 __ldg prefetch of next KV tile with current MMA, packs directly
+// to double-buffered XOR-swizzled FP16 sK[2]/sV[2] (16 KiB SMEM), splits across
+// tile-level 12*KV_heads (48 CTAs = 1 balanced wave), and combines with 4-warp float4 CTAs.
 #include <cuda_fp16.h>
 #include <cuda_runtime.h>
 #include <math.h>
@@ -9,7 +10,7 @@
 
 namespace {
 
-static constexpr int kMaxSplits = 16;
+static constexpr int kMaxSplits = 24;
 static constexpr int kMaxQSlots = 512;
 static constexpr int kMaxD = 256;
 
@@ -31,29 +32,6 @@ __device__ __forceinline__ float vs_ex2(float x) {
     return exp2f(x);
 #endif
 }
-
-__device__ __forceinline__ void vs_cp16(void* dst, const void* src) {
-#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 800
-    asm volatile("cp.async.ca.shared.global [%0], [%1], 16;\n" ::
-                     "r"(static_cast<unsigned>(__cvta_generic_to_shared(dst))), "l"(src));
-#else
-    *reinterpret_cast<uint4*>(dst) = *reinterpret_cast<const uint4*>(src);
-#endif
-}
-
-__device__ __forceinline__ void vs_cp_commit() {
-#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 800
-    asm volatile("cp.async.commit_group;\n" ::);
-#endif
-}
-
-template <int N>
-__device__ __forceinline__ void vs_cp_wait() {
-#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 800
-    asm volatile("cp.async.wait_group %0;\n" ::"n"(N));
-#endif
-}
-
 
 template <int D>
 __device__ __forceinline__ int vs_swz(int row, int col8) {
@@ -115,7 +93,6 @@ __global__ void __launch_bounds__(256) qsa_verify_mma_qt8_kernel(
     constexpr int BC = 16;
     constexpr int K_SLICES = D >> 4;
     constexpr int T_TILES = D >> 3;
-    constexpr int D4_PER_ROW = D >> 2;
     constexpr int D8_PER_ROW = D >> 3;
     constexpr float kLog2E = 1.4426950408889634f;
     const float q_scale = rsqrtf(static_cast<float>(D)) * kLog2E;
@@ -133,10 +110,8 @@ __global__ void __launch_bounds__(256) qsa_verify_mma_qt8_kernel(
     const int qh = kvh * gqa + warp;
     const bool valid_qt = (gid < q_tokens);
 
-    __shared__ __align__(16) float rawK[2][BC][D];
-    __shared__ __align__(16) float rawV[2][BC][D];
-    __shared__ __align__(16) __half sK[BC][D];
-    __shared__ __align__(16) __half sV[BC][D];
+    __shared__ __align__(16) __half sK[2][BC][D];
+    __shared__ __align__(16) __half sV[2][BC][D];
 
     unsigned q_reg[K_SLICES][2];
     if (act_w) {
@@ -145,8 +120,8 @@ __global__ void __launch_bounds__(256) qsa_verify_mma_qt8_kernel(
         for (int ks = 0; ks < K_SLICES; ++ks) {
             const int d0 = ks * 16 + tid4 * 2;
             if (valid_qt) {
-                const float2 fa = *reinterpret_cast<const float2*>(qp + d0);
-                const float2 fb = *reinterpret_cast<const float2*>(qp + d0 + 8);
+                const float2 fa = __ldg(reinterpret_cast<const float2*>(qp + d0));
+                const float2 fb = __ldg(reinterpret_cast<const float2*>(qp + d0 + 8));
                 q_reg[ks][0] = vs_pack_h2(fa.x * q_scale, fa.y * q_scale);
                 q_reg[ks][1] = vs_pack_h2(fb.x * q_scale, fb.y * q_scale);
             } else {
@@ -162,69 +137,73 @@ __global__ void __launch_bounds__(256) qsa_verify_mma_qt8_kernel(
     float m_row = -1e30f;
     float l_row = 0.0f;
 
-    const int chunk_p = (n_sel_pages + splits - 1) / splits;
-    const int p_start = sp * chunk_p;
-    const int p_end = (p_start + chunk_p < n_sel_pages) ? (p_start + chunk_p) : n_sel_pages;
     const size_t page_kv_stride = static_cast<size_t>(KV_heads) * page_tokens * D;
     const int tiles_per_page = (page_tokens + BC - 1) / BC;
-    const int total_tiles = (p_end > p_start) ? ((p_end - p_start) * tiles_per_page) : 0;
+    const int total_all_tiles = n_sel_pages * tiles_per_page;
+    const int chunk_t = (total_all_tiles + splits - 1) / splits;
+    const int t_start = sp * chunk_t;
+    const int t_end = (t_start + chunk_t < total_all_tiles) ? (t_start + chunk_t) : total_all_tiles;
+    const int local_tiles = (t_end > t_start) ? (t_end - t_start) : 0;
 
-    auto issue_kv_tile = [&](int tile_idx, int buf) {
-        const int pi = p_start + tile_idx / tiles_per_page;
-        const int pt0 = (tile_idx % tiles_per_page) * BC;
-        const int pg = __ldg(sel_pages + kvh * n_sel_pages + pi);
-        const size_t pg_base = static_cast<size_t>(pg) * page_kv_stride + static_cast<size_t>(kvh) * page_tokens * D;
-        for (int idx4 = tid_all; idx4 < BC * D4_PER_ROW; idx4 += 256) {
-            const int dt = idx4 / D4_PER_ROW;
-            const int d4 = (idx4 - dt * D4_PER_ROW) << 2;
-            const int pt = pt0 + dt;
-            if (pt < page_tokens) {
-                const size_t off = pg_base + static_cast<size_t>(pt) * D + d4;
-                vs_cp16(&rawK[buf][dt][d4], k_pages + off);
-                vs_cp16(&rawV[buf][dt][d4], v_pages + off);
-            } else {
-                *reinterpret_cast<uint4*>(&rawK[buf][dt][d4]) = make_uint4(0u, 0u, 0u, 0u);
-                *reinterpret_cast<uint4*>(&rawV[buf][dt][d4]) = make_uint4(0u, 0u, 0u, 0u);
-            }
+    // 256 threads loading BC*D8_PER_ROW groups of 8 floats:
+    // D=128 -> 16*16=256 groups (exact 1 group/thread!), D=32 -> 16*4=64 groups (tid_all < 64)
+    constexpr int kGroups = BC * D8_PER_ROW;
+    const bool has_load = (tid_all < kGroups);
+    const int ld_dt = has_load ? (tid_all / D8_PER_ROW) : 0;
+    const int ld_col8 = has_load ? (tid_all - ld_dt * D8_PER_ROW) : 0;
+    const int ld_d8 = ld_col8 << 3;
+    const int ld_swz = has_load ? vs_swz<D>(ld_dt, ld_col8) : 0;
+
+    auto fetch_kv = [&](int g_tile, float4& k0, float4& k1, float4& v0, float4& v1) {
+        if (!has_load) return;
+        const int pi = g_tile / tiles_per_page;
+        const int pt0 = (g_tile - pi * tiles_per_page) * BC;
+        const int pt = pt0 + ld_dt;
+        if (pt < page_tokens) {
+            const int pg = __ldg(sel_pages + kvh * n_sel_pages + pi);
+            const size_t off = static_cast<size_t>(pg) * page_kv_stride +
+                               static_cast<size_t>(kvh) * page_tokens * D +
+                               static_cast<size_t>(pt) * D + ld_d8;
+            k0 = __ldg(reinterpret_cast<const float4*>(k_pages + off + 0));
+            k1 = __ldg(reinterpret_cast<const float4*>(k_pages + off + 4));
+            v0 = __ldg(reinterpret_cast<const float4*>(v_pages + off + 0));
+            v1 = __ldg(reinterpret_cast<const float4*>(v_pages + off + 4));
+        } else {
+            k0 = make_float4(0.0f, 0.0f, 0.0f, 0.0f);
+            k1 = make_float4(0.0f, 0.0f, 0.0f, 0.0f);
+            v0 = make_float4(0.0f, 0.0f, 0.0f, 0.0f);
+            v1 = make_float4(0.0f, 0.0f, 0.0f, 0.0f);
         }
-        vs_cp_commit();
     };
 
-    if (total_tiles > 0) issue_kv_tile(0, 0);
+    auto store_kv = [&](int buf, const float4& k0, const float4& k1, const float4& v0, const float4& v1) {
+        if (!has_load) return;
+        *reinterpret_cast<uint4*>(&sK[buf][ld_dt][ld_swz]) = make_uint4(
+            vs_pack_h2(k0.x, k0.y), vs_pack_h2(k0.z, k0.w),
+            vs_pack_h2(k1.x, k1.y), vs_pack_h2(k1.z, k1.w));
+        *reinterpret_cast<uint4*>(&sV[buf][ld_dt][ld_swz]) = make_uint4(
+            vs_pack_h2(v0.x, v0.y), vs_pack_h2(v0.z, v0.w),
+            vs_pack_h2(v1.x, v1.y), vs_pack_h2(v1.z, v1.w));
+    };
+
+    if (local_tiles > 0) {
+        float4 fk0, fk1, fv0, fv1;
+        fetch_kv(t_start, fk0, fk1, fv0, fv1);
+        store_kv(0, fk0, fk1, fv0, fv1);
+        __syncthreads();
+    }
+
     const int ldm_k_row = (lane & 7) + ((lane >> 4) << 3);
     const int ldm_k_col8_off = (lane >> 3) & 1;
     const int ldm_v_row = lane & 15;
     const int ldm_v_col8_off = lane >> 4;
 
-    for (int tile_idx = 0; tile_idx < total_tiles; ++tile_idx) {
-        const int cur = tile_idx & 1;
-        const int pt0 = (tile_idx % tiles_per_page) * BC;
+    for (int i = 0; i < local_tiles; ++i) {
+        const int cur = i & 1;
+        const int g_tile = t_start + i;
+        const int pi = g_tile / tiles_per_page;
+        const int pt0 = (g_tile - pi * tiles_per_page) * BC;
         const int valid = (page_tokens - pt0 < BC) ? (page_tokens - pt0) : BC;
-        if (tile_idx + 1 < total_tiles) {
-            issue_kv_tile(tile_idx + 1, cur ^ 1);
-            vs_cp_wait<1>();
-        } else {
-            vs_cp_wait<0>();
-        }
-        __syncthreads();
-
-        for (int idx8 = tid_all; idx8 < BC * D8_PER_ROW; idx8 += 256) {
-            const int dt = idx8 / D8_PER_ROW;
-            const int col8 = idx8 - dt * D8_PER_ROW;
-            const int d8 = col8 << 3;
-            const int swz = vs_swz<D>(dt, col8);
-            const float4 k0 = *reinterpret_cast<const float4*>(&rawK[cur][dt][d8 + 0]);
-            const float4 k1 = *reinterpret_cast<const float4*>(&rawK[cur][dt][d8 + 4]);
-            *reinterpret_cast<uint4*>(&sK[dt][swz]) = make_uint4(
-                vs_pack_h2(k0.x, k0.y), vs_pack_h2(k0.z, k0.w),
-                vs_pack_h2(k1.x, k1.y), vs_pack_h2(k1.z, k1.w));
-            const float4 v0 = *reinterpret_cast<const float4*>(&rawV[cur][dt][d8 + 0]);
-            const float4 v1 = *reinterpret_cast<const float4*>(&rawV[cur][dt][d8 + 4]);
-            *reinterpret_cast<uint4*>(&sV[dt][swz]) = make_uint4(
-                vs_pack_h2(v0.x, v0.y), vs_pack_h2(v0.z, v0.w),
-                vs_pack_h2(v1.x, v1.y), vs_pack_h2(v1.z, v1.w));
-        }
-        __syncthreads();
 
         if (act_w) {
             float s0 = 0.0f, s1 = 0.0f, d2_u = 0.0f, d3_u = 0.0f;
@@ -232,7 +211,7 @@ __global__ void __launch_bounds__(256) qsa_verify_mma_qt8_kernel(
 #pragma unroll
             for (int ks = 0; ks < K_SLICES; ++ks) {
                 unsigned kb0_a, kb1_a, kb0_b, kb1_b;
-                vs_ldmatrix_x4(&sK[ldm_k_row][vs_swz<D>(ldm_k_row, ks * 2 + ldm_k_col8_off)],
+                vs_ldmatrix_x4(&sK[cur][ldm_k_row][vs_swz<D>(ldm_k_row, ks * 2 + ldm_k_col8_off)],
                                kb0_a, kb1_a, kb0_b, kb1_b);
                 vs_mma_m16n8k16_f16(s0, s1, d2_u, d3_u,
                                     q_reg[ks][0], 0u, q_reg[ks][1], 0u, kb0_a, kb1_a);
@@ -269,7 +248,7 @@ __global__ void __launch_bounds__(256) qsa_verify_mma_qt8_kernel(
                 o_acc[t][0] *= alpha; o_acc[t][1] *= alpha;
                 o_acc[t + 1][0] *= alpha; o_acc[t + 1][1] *= alpha;
                 unsigned vb0, vb1, vb2, vb3;
-                vs_ldmatrix_x4_trans(&sV[ldm_v_row][vs_swz<D>(ldm_v_row, t + ldm_v_col8_off)],
+                vs_ldmatrix_x4_trans(&sV[cur][ldm_v_row][vs_swz<D>(ldm_v_row, t + ldm_v_col8_off)],
                                      vb0, vb1, vb2, vb3);
                 float tmp2 = 0.0f, tmp3 = 0.0f;
                 vs_mma_m16n8k16_f16(o_acc[t][0], o_acc[t][1], tmp2, tmp3,
@@ -279,19 +258,24 @@ __global__ void __launch_bounds__(256) qsa_verify_mma_qt8_kernel(
                                     pa0, 0u, pa2, 0u, vb2, vb3);
             }
         }
-        __syncthreads();
+
+        if (i + 1 < local_tiles) {
+            float4 nk0, nk1, nv0, nv1;
+            fetch_kv(g_tile + 1, nk0, nk1, nv0, nv1);
+            store_kv(cur ^ 1, nk0, nk1, nv0, nv1);
+            __syncthreads();
+        }
     }
 
     if (act_w && valid_qt) {
         const int bh = gid * Q_heads + qh;
         if (splits == 1) {
-            const float inv_l = (l_row > 0.0f) ? (1.0f / l_row) : 0.0f;
+            const float inv_l = (l_row > 0.0f) ? __fdividef(1.0f, l_row) : 0.0f;
             float* op = out + static_cast<size_t>(bh) * D;
 #pragma unroll
             for (int t = 0; t < T_TILES; ++t) {
                 const int d0 = t * 8 + tid4 * 2;
-                op[d0 + 0] = o_acc[t][0] * inv_l;
-                op[d0 + 1] = o_acc[t][1] * inv_l;
+                *reinterpret_cast<float2*>(op + d0) = make_float2(o_acc[t][0] * inv_l, o_acc[t][1] * inv_l);
             }
         } else {
             const int slot = bh * kMaxSplits + sp;
@@ -303,8 +287,7 @@ __global__ void __launch_bounds__(256) qsa_verify_mma_qt8_kernel(
 #pragma unroll
             for (int t = 0; t < T_TILES; ++t) {
                 const int d0 = t * 8 + tid4 * 2;
-                dst[d0 + 0] = o_acc[t][0];
-                dst[d0 + 1] = o_acc[t][1];
+                *reinterpret_cast<float2*>(dst + d0) = make_float2(o_acc[t][0], o_acc[t][1]);
             }
         }
     }
@@ -313,13 +296,36 @@ __global__ void __launch_bounds__(256) qsa_verify_mma_qt8_kernel(
 __global__ void __launch_bounds__(128) qsa_verify_combine_ex2_kernel(
     int total_slots, int D, int splits, float* __restrict__ out
 ) {
-    const int bh = static_cast<int>(blockIdx.x);
+    const int warp = static_cast<int>(threadIdx.x >> 5);
     const int lane = static_cast<int>(threadIdx.x & 31u);
+    const int bh = static_cast<int>(blockIdx.x) * 4 + warp;
     if (bh >= total_slots) return;
     float gm = -1e30f;
     for (int sp = 0; sp < splits; ++sp) {
         const float l = g_ver_l[bh * kMaxSplits + sp];
         if (l > 0.0f) gm = fmaxf(gm, g_ver_m[bh * kMaxSplits + sp]);
+    }
+    if ((D & 3) == 0 && (lane * 4) < D) {
+        float denom = 0.0f;
+        float4 o4 = make_float4(0.0f, 0.0f, 0.0f, 0.0f);
+        const int d = lane * 4;
+        for (int sp = 0; sp < splits; ++sp) {
+            const int slot = bh * kMaxSplits + sp;
+            const float l = g_ver_l[slot];
+            if (l > 0.0f) {
+                const float w = vs_ex2(g_ver_m[slot] - gm);
+                denom += l * w;
+                const float4 v4 = *reinterpret_cast<const float4*>(g_ver_o + static_cast<size_t>(slot) * kMaxD + d);
+                o4.x = fmaf(v4.x, w, o4.x);
+                o4.y = fmaf(v4.y, w, o4.y);
+                o4.z = fmaf(v4.z, w, o4.z);
+                o4.w = fmaf(v4.w, w, o4.w);
+            }
+        }
+        const float inv_d = (denom > 0.0f) ? __fdividef(1.0f, denom) : 0.0f;
+        *reinterpret_cast<float4*>(out + static_cast<size_t>(bh) * D + d) =
+            make_float4(o4.x * inv_d, o4.y * inv_d, o4.z * inv_d, o4.w * inv_d);
+        return;
     }
     const int vpl = (D + 31) >> 5;
     float denom = 0.0f;
@@ -400,7 +406,10 @@ extern "C" void qsa_verify_sparse_cuda_launch(
     const int total_slots = q_tokens * Q_heads;
     const bool aligned16 = ((((uintptr_t)q | (uintptr_t)k_pages | (uintptr_t)v_pages) & 15u) == 0u);
     if ((D == 128 || D == 32) && q_tokens <= 8 && gqa <= 8 && total_slots <= kMaxQSlots && aligned16) {
-        int splits = (n_sel_pages <= kMaxSplits) ? n_sel_pages : kMaxSplits;
+        const int tiles_per_page = (page_tokens + 15) >> 4;
+        const int total_all_tiles = n_sel_pages * tiles_per_page;
+        int splits = (total_all_tiles >= 24) ? 12 : total_all_tiles;
+        if (splits > kMaxSplits) splits = kMaxSplits;
         if (splits < 1) splits = 1;
         dim3 grid(splits, KV_heads);
         if (D == 128) {
@@ -415,7 +424,7 @@ extern "C" void qsa_verify_sparse_cuda_launch(
             );
         }
         if (splits > 1) {
-            qsa_verify_combine_ex2_kernel<<<total_slots, 32, 0, stream>>>(total_slots, D, splits, out);
+            qsa_verify_combine_ex2_kernel<<<(total_slots + 3) >> 2, 128, 0, stream>>>(total_slots, D, splits, out);
         }
     } else {
         qsa_verify_fallback_kernel<<<dim3(q_tokens, Q_heads), 32, 0, stream>>>(

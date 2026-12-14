@@ -1,8 +1,8 @@
-// SM121 Challenger (`dit_br128_direct`) for vision_media/dit_video_attn:
-// Doubles Q-tile BR=64 -> BR=128 (8 warps = 256 threads/CTA, 2 CTAs/SM -> 2x warp occupancy),
-// stages sQ[128][128] (32 KiB) + sK[32][128] (8 KiB) + sV[32][128] (8 KiB) = 48 KiB SMEM,
-// cuts global KV reads & i8/i4 unpacks by 2x, removes rawK/rawV SMEM staging + 1 barrier/tile,
-// uses branch-free __byte_perm 0x6480/0x6408 for both INT8 and INT4, and float2 output stores.
+// SM121 Challenger (`dit_uint4_prefetch`) for vision_media/dit_video_attn:
+// 1. Replaces 2-iter uint2 KV loads + integer div/mod with single 128-bit uint4 loads per thread
+//    (shift-only dt=tid>>3, col16=tid&7 for D=128, BC=32).
+// 2. Register double-buffers next-tile uint4 K/V __ldg fetches underneath QK^T & PV Tensor Core MMA.
+// 3. Hoists tile_prec is_int8 branch outside inner unpack. Zero spills.
 #include <cuda_fp16.h>
 #include <cuda_runtime.h>
 #include <math.h>
@@ -79,7 +79,7 @@ __device__ __forceinline__ int swz_d_h(int row, int col8) {
 }
 
 template <int D_CONST, int BC_CONST>
-__global__ void __launch_bounds__(256, 2) dit_br128_direct_kernel(
+__global__ void __launch_bounds__(256, 2) dit_uint4_prefetch_kernel(
     int seq_len, int heads, int tile_tokens,
     const float* __restrict__ q,
     const int8_t* __restrict__ k_q,
@@ -137,7 +137,7 @@ __global__ void __launch_bounds__(256, 2) dit_br128_direct_kernel(
     float m0 = -1e30f, l0 = 0.0f;
     float m1 = -1e30f, l1 = 0.0f;
     const int n_tiles = seq_len / tile_tokens;
-    const int kv_octs = (BC_CONST * D_CONST) >> 3;
+    constexpr bool kSingleUint4 = (BC_CONST * D_CONST == 256 * 16);
 
     const int ldm_q_row = warp * 16 + (lane & 15);
     const int ldm_q_col_off = (lane >> 4) & 1;
@@ -145,6 +145,18 @@ __global__ void __launch_bounds__(256, 2) dit_br128_direct_kernel(
     const int ldm_k_col_off = (lane >> 3) & 1;
     const int ldm_v_row = lane & 15;
     const int ldm_v_col_off = lane >> 4;
+
+    uint4 cur_k4 = make_uint4(0u, 0u, 0u, 0u);
+    uint4 cur_v4 = make_uint4(0u, 0u, 0u, 0u);
+    if constexpr (kSingleUint4) {
+        if (n_tiles > 0) {
+            const int dt = tid >> 3;
+            const int col16 = tid & 7;
+            const size_t kv_off = (static_cast<size_t>(dt) * heads + h) * D_CONST + col16 * 16;
+            cur_k4 = __ldg(reinterpret_cast<const uint4*>(k_q + kv_off));
+            cur_v4 = __ldg(reinterpret_cast<const uint4*>(v_q + kv_off));
+        }
+    }
 
     for (int tile = 0; tile < n_tiles; ++tile) {
         const size_t tile_idx = static_cast<size_t>(tile) * heads + h;
@@ -154,20 +166,69 @@ __global__ void __launch_bounds__(256, 2) dit_br128_direct_kernel(
         const float ks_eff = (is_int8 != 0u) ? ks : (16.0f * ks);
         const float vs_eff = (is_int8 != 0u) ? vs : (16.0f * vs);
 
-        for (int idx8 = tid; idx8 < kv_octs; idx8 += 256) {
-            const int dt = idx8 / (D_CONST >> 3);
-            const int col8 = idx8 % (D_CONST >> 3);
-            const int tk = tile * tile_tokens + dt;
-            const size_t kv_off = (static_cast<size_t>(tk) * heads + h) * D_CONST + col8 * 8;
-            const uint2 k2 = __ldg(reinterpret_cast<const uint2*>(k_q + kv_off));
-            const uint2 v2 = __ldg(reinterpret_cast<const uint2*>(v_q + kv_off));
-            const uint2 kh0 = (is_int8 != 0u) ? i8x4_to_h2x2(k2.x) : i4x4_to_h2x2(k2.x);
-            const uint2 kh1 = (is_int8 != 0u) ? i8x4_to_h2x2(k2.y) : i4x4_to_h2x2(k2.y);
-            const uint2 vh0 = (is_int8 != 0u) ? i8x4_to_h2x2(v2.x) : i4x4_to_h2x2(v2.x);
-            const uint2 vh1 = (is_int8 != 0u) ? i8x4_to_h2x2(v2.y) : i4x4_to_h2x2(v2.y);
-            const int swz = swz_d_h<D_CONST>(dt, col8);
-            *reinterpret_cast<uint4*>(&sK[dt][swz]) = make_uint4(kh0.x, kh0.y, kh1.x, kh1.y);
-            *reinterpret_cast<uint4*>(&sV[dt][swz]) = make_uint4(vh0.x, vh0.y, vh1.x, vh1.y);
+        uint4 next_k4 = make_uint4(0u, 0u, 0u, 0u);
+        uint4 next_v4 = make_uint4(0u, 0u, 0u, 0u);
+        if constexpr (kSingleUint4) {
+            const int dt = tid >> 3;
+            const int col16 = tid & 7;
+            const int col8_a = col16 * 2;
+            const int col8_b = col8_a + 1;
+            const int swza = swz_d_h<D_CONST>(dt, col8_a);
+            const int swzb = swz_d_h<D_CONST>(dt, col8_b);
+
+            if (tile + 1 < n_tiles) {
+                const int nxt_tk = (tile + 1) * tile_tokens + dt;
+                const size_t nxt_off = (static_cast<size_t>(nxt_tk) * heads + h) * D_CONST + col16 * 16;
+                next_k4 = __ldg(reinterpret_cast<const uint4*>(k_q + nxt_off));
+                next_v4 = __ldg(reinterpret_cast<const uint4*>(v_q + nxt_off));
+            }
+
+            if (is_int8 != 0u) {
+                const uint2 kh0 = i8x4_to_h2x2(cur_k4.x);
+                const uint2 kh1 = i8x4_to_h2x2(cur_k4.y);
+                const uint2 kh2 = i8x4_to_h2x2(cur_k4.z);
+                const uint2 kh3 = i8x4_to_h2x2(cur_k4.w);
+                const uint2 vh0 = i8x4_to_h2x2(cur_v4.x);
+                const uint2 vh1 = i8x4_to_h2x2(cur_v4.y);
+                const uint2 vh2 = i8x4_to_h2x2(cur_v4.z);
+                const uint2 vh3 = i8x4_to_h2x2(cur_v4.w);
+                *reinterpret_cast<uint4*>(&sK[dt][swza]) = make_uint4(kh0.x, kh0.y, kh1.x, kh1.y);
+                *reinterpret_cast<uint4*>(&sK[dt][swzb]) = make_uint4(kh2.x, kh2.y, kh3.x, kh3.y);
+                *reinterpret_cast<uint4*>(&sV[dt][swza]) = make_uint4(vh0.x, vh0.y, vh1.x, vh1.y);
+                *reinterpret_cast<uint4*>(&sV[dt][swzb]) = make_uint4(vh2.x, vh2.y, vh3.x, vh3.y);
+            } else {
+                const uint2 kh0 = i4x4_to_h2x2(cur_k4.x);
+                const uint2 kh1 = i4x4_to_h2x2(cur_k4.y);
+                const uint2 kh2 = i4x4_to_h2x2(cur_k4.z);
+                const uint2 kh3 = i4x4_to_h2x2(cur_k4.w);
+                const uint2 vh0 = i4x4_to_h2x2(cur_v4.x);
+                const uint2 vh1 = i4x4_to_h2x2(cur_v4.y);
+                const uint2 vh2 = i4x4_to_h2x2(cur_v4.z);
+                const uint2 vh3 = i4x4_to_h2x2(cur_v4.w);
+                *reinterpret_cast<uint4*>(&sK[dt][swza]) = make_uint4(kh0.x, kh0.y, kh1.x, kh1.y);
+                *reinterpret_cast<uint4*>(&sK[dt][swzb]) = make_uint4(kh2.x, kh2.y, kh3.x, kh3.y);
+                *reinterpret_cast<uint4*>(&sV[dt][swza]) = make_uint4(vh0.x, vh0.y, vh1.x, vh1.y);
+                *reinterpret_cast<uint4*>(&sV[dt][swzb]) = make_uint4(vh2.x, vh2.y, vh3.x, vh3.y);
+            }
+            cur_k4 = next_k4;
+            cur_v4 = next_v4;
+        } else {
+            const int kv_octs = (BC_CONST * D_CONST) >> 3;
+            for (int idx8 = tid; idx8 < kv_octs; idx8 += 256) {
+                const int dt = idx8 / (D_CONST >> 3);
+                const int col8 = idx8 % (D_CONST >> 3);
+                const int tk = tile * tile_tokens + dt;
+                const size_t kv_off = (static_cast<size_t>(tk) * heads + h) * D_CONST + col8 * 8;
+                const uint2 k2 = __ldg(reinterpret_cast<const uint2*>(k_q + kv_off));
+                const uint2 v2 = __ldg(reinterpret_cast<const uint2*>(v_q + kv_off));
+                const uint2 kh0 = (is_int8 != 0u) ? i8x4_to_h2x2(k2.x) : i4x4_to_h2x2(k2.x);
+                const uint2 kh1 = (is_int8 != 0u) ? i8x4_to_h2x2(k2.y) : i4x4_to_h2x2(k2.y);
+                const uint2 vh0 = (is_int8 != 0u) ? i8x4_to_h2x2(v2.x) : i4x4_to_h2x2(v2.x);
+                const uint2 vh1 = (is_int8 != 0u) ? i8x4_to_h2x2(v2.y) : i4x4_to_h2x2(v2.y);
+                const int swz = swz_d_h<D_CONST>(dt, col8);
+                *reinterpret_cast<uint4*>(&sK[dt][swz]) = make_uint4(kh0.x, kh0.y, kh1.x, kh1.y);
+                *reinterpret_cast<uint4*>(&sV[dt][swz]) = make_uint4(vh0.x, vh0.y, vh1.x, vh1.y);
+            }
         }
         __syncthreads();
 
@@ -336,11 +397,11 @@ extern "C" void dit_video_attn_cuda_launch(
     const bool aligned = ((((uintptr_t)q | (uintptr_t)k_q | (uintptr_t)v_q | (uintptr_t)out) & 15u) == 0u);
     if (aligned && D == 128 && tile_tokens == 32 && (seq_len % tile_tokens == 0)) {
         dim3 grid((seq_len + 127) / 128, heads);
-        dit_br128_direct_kernel<128, 32><<<grid, 256, 0, stream>>>(
+        dit_uint4_prefetch_kernel<128, 32><<<grid, 256, 0, stream>>>(
             seq_len, heads, tile_tokens, q, k_q, v_q, k_scale, v_scale, tile_prec, out);
     } else if (aligned && D == 32 && tile_tokens == 16 && (seq_len % tile_tokens == 0)) {
         dim3 grid((seq_len + 127) / 128, heads);
-        dit_br128_direct_kernel<32, 16><<<grid, 256, 0, stream>>>(
+        dit_uint4_prefetch_kernel<32, 16><<<grid, 256, 0, stream>>>(
             seq_len, heads, tile_tokens, q, k_q, v_q, k_scale, v_scale, tile_prec, out);
     } else {
         dim3 grid(seq_len, heads);

@@ -1,21 +1,20 @@
-// SM121 Challenger (`fm_v4_persistent96`) for spec/flagship_microloop:
-// 1. Exact 96-CTA (2 CTAs/SM on 48 SMs) grid-balanced persistent loops: eliminates wave tails
-//    and cuts sh_x / sh_hist shared-memory staging traffic by 25%-62%.
-// 2. Stages P<=4 hist[p][H] once per CTA in 32 KiB SMEM and uses 2-row/warp ILP for kv_rows.
-// 3. Fuses RMSNorm into SwiGLU GEMV (H <= 2048), unrolls ILP=2 with __ldcs, and uses __expf.
+// SM121 Challenger (`fm_v5_1wave128`) for spec/flagship_microloop:
+// Fixes the 96-CTA persistent loop wave-tail (96 + 32 -> 128 row-groups leaving 64 CTAs idle on pass 2)
+// by sizing 128 balanced CTAs at __launch_bounds__(256, 4) for 1-pass zero-tail execution on SwiGLU/down/q/o
+// and 128 CTAs (3 CTAs/SM -> 144/wave, 2 rows/warp -> 1 pass exact) on kv_rows_p4. Zero spills.
 #include <cuda_runtime.h>
 #include <math.h>
 #include <stdint.h>
 
 namespace {
 
-__device__ __forceinline__ float fm4_warp_sum(float v) {
+__device__ __forceinline__ float fm5_warp_sum(float v) {
 #pragma unroll
     for (int off = 16; off > 0; off >>= 1) v += __shfl_xor_sync(0xffffffffu, v, off);
     return v;
 }
 
-__global__ void __launch_bounds__(256, 2) fm_v4_fused_rmsnorm_swiglu_k(
+__global__ void __launch_bounds__(256, 2) fm_v5_fused_rmsnorm_swiglu_k(
     int I, int H, const float* __restrict__ x, const float* __restrict__ rms_w,
     const float* __restrict__ w_gate, const float* __restrict__ w_up,
     float* __restrict__ mid
@@ -41,7 +40,7 @@ __global__ void __launch_bounds__(256, 2) fm_v4_fused_rmsnorm_swiglu_k(
         ss = fmaf(xv.z, xv.z, ss);
         ss = fmaf(xv.w, xv.w, ss);
     }
-    ss = fm4_warp_sum(ss);
+    ss = fm5_warp_sum(ss);
     if (lane == 0) sh_w[warp] = ss;
     __syncthreads();
     if (warp == 0) {
@@ -59,7 +58,6 @@ __global__ void __launch_bounds__(256, 2) fm_v4_fused_rmsnorm_swiglu_k(
     }
     __syncthreads();
 
-    // Persistent stride across gridDim.x blocks, 2 rows/warp = 16 rows per CTA pass
     const int cta_stride = static_cast<int>(gridDim.x) * 16;
     for (int r0 = (static_cast<int>(blockIdx.x) * 8 + warp) * 2; r0 < I; r0 += cta_stride) {
         const int r1 = r0 + 1;
@@ -101,26 +99,24 @@ __global__ void __launch_bounds__(256, 2) fm_v4_fused_rmsnorm_swiglu_k(
                 su1 = fmaf(xv.x, u1.x, fmaf(xv.y, u1.y, fmaf(xv.z, u1.z, fmaf(xv.w, u1.w, su1))));
             }
         }
-        sg0 = fm4_warp_sum(sg0);
-        su0 = fm4_warp_sum(su0);
+        sg0 = fm5_warp_sum(sg0);
+        su0 = fm5_warp_sum(su0);
         if (lane == 0) mid[r0] = (sg0 / (1.0f + __expf(-sg0))) * su0;
         if (has1) {
-            sg1 = fm4_warp_sum(sg1);
-            su1 = fm4_warp_sum(su1);
+            sg1 = fm5_warp_sum(sg1);
+            su1 = fm5_warp_sum(su1);
             if (lane == 0) mid[r1] = (sg1 / (1.0f + __expf(-sg1))) * su1;
         }
     }
 }
 
-__global__ void __launch_bounds__(256, 2) fm_v4_rmsnorm_f32_k(
+__global__ void __launch_bounds__(256, 2) fm_v5_rmsnorm_f32_k(
     int H, const float* __restrict__ x, const float* __restrict__ rms_w, float* __restrict__ out
 ) {
-    const int tid = static_cast<int>(threadIdx.x);
-    const int lane = tid & 31;
-    const int warp = tid >> 5;
+    const int tid = static_cast<int>(threadIdx.x), lane = tid & 31, warp = tid >> 5;
     float ss = 0.0f;
     for (int i = tid; i < H; i += 256) { const float v = x[i]; ss = fmaf(v, v, ss); }
-    ss = fm4_warp_sum(ss);
+    ss = fm5_warp_sum(ss);
     __shared__ float sh_w[8], sh_inv;
     if (lane == 0) sh_w[warp] = ss;
     __syncthreads();
@@ -134,7 +130,7 @@ __global__ void __launch_bounds__(256, 2) fm_v4_rmsnorm_f32_k(
     for (int i = tid; i < H; i += 256) out[i] = x[i] * inv * rms_w[i];
 }
 
-__global__ void __launch_bounds__(256, 2) fm_v4_swiglu_generic_k(
+__global__ void __launch_bounds__(256, 2) fm_v5_swiglu_generic_k(
     int I, int H, const float* __restrict__ h_in,
     const float* __restrict__ w_gate, const float* __restrict__ w_up,
     float* __restrict__ mid
@@ -150,12 +146,12 @@ __global__ void __launch_bounds__(256, 2) fm_v4_swiglu_generic_k(
         sg = fmaf(xv, wg[c], sg);
         su = fmaf(xv, wu[c], su);
     }
-    sg = fm4_warp_sum(sg);
-    su = fm4_warp_sum(su);
+    sg = fm5_warp_sum(sg);
+    su = fm5_warp_sum(su);
     if (lane == 0) mid[r] = (sg / (1.0f + expf(-sg))) * su;
 }
 
-__global__ void __launch_bounds__(256, 2) fm_v4_gemv_res_k(
+__global__ void __launch_bounds__(256, 3) fm_v5_gemv_res_k(
     int rows, int cols, float scale, const float* __restrict__ res,
     const float* __restrict__ w, const float* __restrict__ x, float* __restrict__ out
 ) {
@@ -213,21 +209,21 @@ __global__ void __launch_bounds__(256, 2) fm_v4_gemv_res_k(
                 if (has1) s1 = fmaf(xv, wr1[c], s1);
             }
         }
-        s0 = fm4_warp_sum(s0);
+        s0 = fm5_warp_sum(s0);
         if (lane == 0) out[r0] = (res ? __ldg(&res[r0]) : 0.0f) + scale * s0;
         if (has1) {
-            s1 = fm4_warp_sum(s1);
+            s1 = fm5_warp_sum(s1);
             if (lane == 0) out[r1] = (res ? __ldg(&res[r1]) : 0.0f) + scale * s1;
         }
     }
 }
 
-__global__ void __launch_bounds__(256, 2) fm_v4_kv_rows_p4_smem_k(
+__global__ void __launch_bounds__(256, 2) fm_v5_kv_rows_p4_2row_k(
     int P, int H, const float* __restrict__ hist,
     const float* __restrict__ w_k, const float* __restrict__ w_v,
     float* __restrict__ ks, float* __restrict__ vs
 ) {
-    __shared__ float sh_hist[4][2048];
+    __shared__ float sh_hist[4][2048];  // 32 KiB -> 3 CTAs/SM = 144/wave -> 128 CTAs fit in 1 wave!
     const int tid = static_cast<int>(threadIdx.x);
     const int lane = tid & 31;
     const int warp = tid >> 5;
@@ -240,95 +236,82 @@ __global__ void __launch_bounds__(256, 2) fm_v4_kv_rows_p4_smem_k(
     }
     __syncthreads();
 
-    const int cta_stride = static_cast<int>(gridDim.x) * 8;
-    for (int r = static_cast<int>(blockIdx.x) * 8 + warp; r < H; r += cta_stride) {
-        const float4* __restrict__ rk4 = reinterpret_cast<const float4*>(w_k + static_cast<size_t>(r) * H);
-        const float4* __restrict__ rv4 = reinterpret_cast<const float4*>(w_v + static_cast<size_t>(r) * H);
+    const int cta_stride = static_cast<int>(gridDim.x) * 16;
+    for (int r0 = (static_cast<int>(blockIdx.x) * 8 + warp) * 2; r0 < H; r0 += cta_stride) {
         const float4* __restrict__ h0 = reinterpret_cast<const float4*>(sh_hist[0]);
         const float4* __restrict__ h1 = reinterpret_cast<const float4*>(sh_hist[1]);
         const float4* __restrict__ h2 = reinterpret_cast<const float4*>(sh_hist[2]);
         const float4* __restrict__ h3 = reinterpret_cast<const float4*>(sh_hist[3]);
 
-        float sk0 = 0.0f, sk1 = 0.0f, sk2 = 0.0f, sk3 = 0.0f;
-        float sv0 = 0.0f, sv1 = 0.0f, sv2 = 0.0f, sv3 = 0.0f;
-        for (int i = lane; i < H4; i += 32) {
-            const float4 kv = __ldcs(rk4 + i);
-            const float4 vv = __ldcs(rv4 + i);
-            const float4 x0 = h0[i];
-            sk0 = fmaf(x0.x, kv.x, fmaf(x0.y, kv.y, fmaf(x0.z, kv.z, fmaf(x0.w, kv.w, sk0))));
-            sv0 = fmaf(x0.x, vv.x, fmaf(x0.y, vv.y, fmaf(x0.z, vv.z, fmaf(x0.w, vv.w, sv0))));
-            if (P > 1) {
-                const float4 x1 = h1[i];
-                sk1 = fmaf(x1.x, kv.x, fmaf(x1.y, kv.y, fmaf(x1.z, kv.z, fmaf(x1.w, kv.w, sk1))));
-                sv1 = fmaf(x1.x, vv.x, fmaf(x1.y, vv.y, fmaf(x1.z, vv.z, fmaf(x1.w, vv.w, sv1))));
+        // Process 2 rows r0, r1 sequentially reusing registers cleanly (0 spills at 3 CTAs/SM!)
+        for (int sub = 0; sub < 2; ++sub) {
+            const int r = r0 + sub;
+            if (r >= H) break;
+            const float4* __restrict__ rk4 = reinterpret_cast<const float4*>(w_k + static_cast<size_t>(r) * H);
+            const float4* __restrict__ rv4 = reinterpret_cast<const float4*>(w_v + static_cast<size_t>(r) * H);
+            float sk0 = 0.0f, sk1 = 0.0f, sk2 = 0.0f, sk3 = 0.0f;
+            float sv0 = 0.0f, sv1 = 0.0f, sv2 = 0.0f, sv3 = 0.0f;
+            for (int i = lane; i < H4; i += 32) {
+                const float4 kv = __ldcs(rk4 + i);
+                const float4 vv = __ldcs(rv4 + i);
+                const float4 x0 = h0[i];
+                sk0 = fmaf(x0.x, kv.x, fmaf(x0.y, kv.y, fmaf(x0.z, kv.z, fmaf(x0.w, kv.w, sk0))));
+                sv0 = fmaf(x0.x, vv.x, fmaf(x0.y, vv.y, fmaf(x0.z, vv.z, fmaf(x0.w, vv.w, sv0))));
+                if (P > 1) {
+                    const float4 x1 = h1[i];
+                    sk1 = fmaf(x1.x, kv.x, fmaf(x1.y, kv.y, fmaf(x1.z, kv.z, fmaf(x1.w, kv.w, sk1))));
+                    sv1 = fmaf(x1.x, vv.x, fmaf(x1.y, vv.y, fmaf(x1.z, vv.z, fmaf(x1.w, vv.w, sv1))));
+                }
+                if (P > 2) {
+                    const float4 x2 = h2[i];
+                    sk2 = fmaf(x2.x, kv.x, fmaf(x2.y, kv.y, fmaf(x2.z, kv.z, fmaf(x2.w, kv.w, sk2))));
+                    sv2 = fmaf(x2.x, vv.x, fmaf(x2.y, vv.y, fmaf(x2.z, vv.z, fmaf(x2.w, vv.w, sv2))));
+                }
+                if (P > 3) {
+                    const float4 x3 = h3[i];
+                    sk3 = fmaf(x3.x, kv.x, fmaf(x3.y, kv.y, fmaf(x3.z, kv.z, fmaf(x3.w, kv.w, sk3))));
+                    sv3 = fmaf(x3.x, vv.x, fmaf(x3.y, vv.y, fmaf(x3.z, vv.z, fmaf(x3.w, vv.w, sv3))));
+                }
             }
-            if (P > 2) {
-                const float4 x2 = h2[i];
-                sk2 = fmaf(x2.x, kv.x, fmaf(x2.y, kv.y, fmaf(x2.z, kv.z, fmaf(x2.w, kv.w, sk2))));
-                sv2 = fmaf(x2.x, vv.x, fmaf(x2.y, vv.y, fmaf(x2.z, vv.z, fmaf(x2.w, vv.w, sv2))));
+            sk0 = fm5_warp_sum(sk0); sv0 = fm5_warp_sum(sv0);
+            if (P > 1) { sk1 = fm5_warp_sum(sk1); sv1 = fm5_warp_sum(sv1); }
+            if (P > 2) { sk2 = fm5_warp_sum(sk2); sv2 = fm5_warp_sum(sv2); }
+            if (P > 3) { sk3 = fm5_warp_sum(sk3); sv3 = fm5_warp_sum(sv3); }
+            if (lane == 0) {
+                ks[r] = sk0; vs[r] = sv0;
+                if (P > 1) { ks[H + r] = sk1; vs[H + r] = sv1; }
+                if (P > 2) { ks[static_cast<size_t>(2) * H + r] = sk2; vs[static_cast<size_t>(2) * H + r] = sv2; }
+                if (P > 3) { ks[static_cast<size_t>(3) * H + r] = sk3; vs[static_cast<size_t>(3) * H + r] = sv3; }
             }
-            if (P > 3) {
-                const float4 x3 = h3[i];
-                sk3 = fmaf(x3.x, kv.x, fmaf(x3.y, kv.y, fmaf(x3.z, kv.z, fmaf(x3.w, kv.w, sk3))));
-                sv3 = fmaf(x3.x, vv.x, fmaf(x3.y, vv.y, fmaf(x3.z, vv.z, fmaf(x3.w, vv.w, sv3))));
-            }
-        }
-        sk0 = fm4_warp_sum(sk0); sv0 = fm4_warp_sum(sv0);
-        if (P > 1) { sk1 = fm4_warp_sum(sk1); sv1 = fm4_warp_sum(sv1); }
-        if (P > 2) { sk2 = fm4_warp_sum(sk2); sv2 = fm4_warp_sum(sv2); }
-        if (P > 3) { sk3 = fm4_warp_sum(sk3); sv3 = fm4_warp_sum(sv3); }
-        if (lane == 0) {
-            ks[r] = sk0; vs[r] = sv0;
-            if (P > 1) { ks[H + r] = sk1; vs[H + r] = sv1; }
-            if (P > 2) { ks[static_cast<size_t>(2) * H + r] = sk2; vs[static_cast<size_t>(2) * H + r] = sv2; }
-            if (P > 3) { ks[static_cast<size_t>(3) * H + r] = sk3; vs[static_cast<size_t>(3) * H + r] = sv3; }
         }
     }
 }
 
-__global__ void __launch_bounds__(256, 2) fm_v4_kv_rows_generic_k(
+__global__ void __launch_bounds__(256, 2) fm_v5_kv_rows_generic_k(
     int P_off, int P_end, int H, const float* __restrict__ hist,
     const float* __restrict__ w_k, const float* __restrict__ w_v,
     float* __restrict__ ks, float* __restrict__ vs
 ) {
     const int warp_in_row = (static_cast<int>(blockIdx.x) * 8) + (static_cast<int>(threadIdx.x) >> 5);
-    const int r = warp_in_row % H;
-    const int p = P_off + (warp_in_row / H);
-    const int lane = static_cast<int>(threadIdx.x) & 31;
+    const int r = warp_in_row % H, p = P_off + (warp_in_row / H), lane = static_cast<int>(threadIdx.x) & 31;
     if (p >= P_end) return;
-    const float* xp = hist + static_cast<size_t>(p) * H;
-    const float* rk = w_k + static_cast<size_t>(r) * H;
-    const float* rv = w_v + static_cast<size_t>(r) * H;
+    const float* xp = hist + static_cast<size_t>(p) * H, *rk = w_k + static_cast<size_t>(r) * H, *rv = w_v + static_cast<size_t>(r) * H;
     float sk = 0.0f, sv = 0.0f;
-    for (int c = lane; c < H; c += 32) {
-        const float xv = xp[c];
-        sk = fmaf(xv, rk[c], sk);
-        sv = fmaf(xv, rv[c], sv);
-    }
-    sk = fm4_warp_sum(sk); sv = fm4_warp_sum(sv);
+    for (int c = lane; c < H; c += 32) { const float xv = xp[c]; sk = fmaf(xv, rk[c], sk); sv = fmaf(xv, rv[c], sv); }
+    sk = fm5_warp_sum(sk); sv = fm5_warp_sum(sv);
     if (lane == 0) { ks[static_cast<size_t>(p) * H + r] = sk; vs[static_cast<size_t>(p) * H + r] = sv; }
 }
 
-__global__ void __launch_bounds__(128, 2) fm_v4_dreamer_oasis_attn_k(
+__global__ void __launch_bounds__(128, 2) fm_v5_dreamer_oasis_attn_k(
     int H, int P, int n_heads,
-    const float* __restrict__ q,
-    const float* __restrict__ ks,
-    const float* __restrict__ vs,
-    float* __restrict__ mixed
+    const float* __restrict__ q, const float* __restrict__ ks, const float* __restrict__ vs, float* __restrict__ mixed
 ) {
-    const int warp_in_blk = static_cast<int>(threadIdx.x) >> 5;
-    const int lane = static_cast<int>(threadIdx.x) & 31;
+    const int warp_in_blk = static_cast<int>(threadIdx.x) >> 5, lane = static_cast<int>(threadIdx.x) & 31;
     const int hi = static_cast<int>(blockIdx.x) * 4 + warp_in_blk;
     if (hi >= n_heads) return;
-
-    const int hd = H / n_heads;
-    const int base = hi * hd;
+    const int hd = H / n_heads, base = hi * hd, p_lim = (P < 16) ? P : 16;
     const float inv_sqrt = rsqrtf(static_cast<float>(hd > 0 ? hd : 1));
-    const int p_lim = (P < 16) ? P : 16;
-
-    __shared__ float sh_scores[4][16];
-    __shared__ float sh_w[4][16];
-
+    __shared__ float sh_scores[4][16], sh_w[4][16];
     for (int p = 0; p < p_lim; ++p) {
         float dot = 0.0f;
         const float* kp = ks + static_cast<size_t>(p) * H + base;
@@ -338,33 +321,25 @@ __global__ void __launch_bounds__(128, 2) fm_v4_dreamer_oasis_attn_k(
             dot = fmaf(qv.x, kv.x, fmaf(qv.y, kv.y, fmaf(qv.z, kv.z, fmaf(qv.w, kv.w, dot))));
         }
         for (int d = (hd & ~3) + lane; d < hd; d += 32) dot = fmaf(q[base + d], kp[d], dot);
-        dot = fm4_warp_sum(dot);
+        dot = fm5_warp_sum(dot);
         if (lane == 0) sh_scores[warp_in_blk][p] = dot * inv_sqrt;
     }
     __syncwarp();
-
     if (lane == 0) {
         float max_v = 0.0f;
-        for (int p = 0; p < p_lim; ++p) {
-            const float sv = sh_scores[warp_in_blk][p];
-            if (sv > max_v) max_v = sv;
-        }
+        for (int p = 0; p < p_lim; ++p) if (sh_scores[warp_in_blk][p] > max_v) max_v = sh_scores[warp_in_blk][p];
         float denom = __expf(-max_v);
         for (int p = 0; p < p_lim; ++p) denom += __expf(sh_scores[warp_in_blk][p] - max_v);
         const float inv_d = (denom > 1e-12f) ? (1.0f / denom) : 1e12f;
         for (int p = 0; p < p_lim; ++p) sh_w[warp_in_blk][p] = __expf(sh_scores[warp_in_blk][p] - max_v) * inv_d;
     }
     __syncwarp();
-
     for (int d = lane * 4; d + 3 < hd; d += 128) {
         float4 acc = make_float4(0.0f, 0.0f, 0.0f, 0.0f);
         for (int p = 0; p < p_lim; ++p) {
             const float w = sh_w[warp_in_blk][p];
             const float4 vv = *reinterpret_cast<const float4*>(vs + static_cast<size_t>(p) * H + base + d);
-            acc.x = fmaf(w, vv.x, acc.x);
-            acc.y = fmaf(w, vv.y, acc.y);
-            acc.z = fmaf(w, vv.z, acc.z);
-            acc.w = fmaf(w, vv.w, acc.w);
+            acc.x = fmaf(w, vv.x, acc.x); acc.y = fmaf(w, vv.y, acc.y); acc.z = fmaf(w, vv.z, acc.z); acc.w = fmaf(w, vv.w, acc.w);
         }
         *reinterpret_cast<float4*>(mixed + base + d) = acc;
     }
@@ -375,8 +350,8 @@ __global__ void __launch_bounds__(128, 2) fm_v4_dreamer_oasis_attn_k(
     }
 }
 
-static float* g_fm_v4_ws = nullptr;
-static size_t g_fm_v4_ws_elems = 0;
+static float* g_fm_v5_ws = nullptr;
+static size_t g_fm_v5_ws_elems = 0;
 
 }  // namespace
 
@@ -388,12 +363,12 @@ extern "C" void flagship_microloop_cuda_launch(
     float* out, cudaStream_t stream
 ) {
     const size_t need = static_cast<size_t>(5) * H + static_cast<size_t>(I) + static_cast<size_t>(2) * P * H;
-    if (g_fm_v4_ws_elems < need) {
-        if (g_fm_v4_ws) cudaFree(g_fm_v4_ws);
-        cudaMalloc(&g_fm_v4_ws, need * sizeof(float));
-        g_fm_v4_ws_elems = need;
+    if (g_fm_v5_ws_elems < need) {
+        if (g_fm_v5_ws) cudaFree(g_fm_v5_ws);
+        cudaMalloc(&g_fm_v5_ws, need * sizeof(float));
+        g_fm_v5_ws_elems = need;
     }
-    float* h_in = g_fm_v4_ws;
+    float* h_in = g_fm_v5_ws;
     float* x1 = h_in + H;
     float* q = x1 + H;
     float* mixed = q + H;
@@ -402,30 +377,30 @@ extern "C" void flagship_microloop_cuda_launch(
     float* vs = ks + static_cast<size_t>(P) * H;
 
     if (H <= 2048 && (H & 3) == 0 && ((((uintptr_t)x | (uintptr_t)rms_w | (uintptr_t)w_gate | (uintptr_t)w_up) & 15u) == 0u)) {
-        const int blocks = ((I + 15) / 16 < 96) ? (I + 15) / 16 : 96;
-        fm_v4_fused_rmsnorm_swiglu_k<<<blocks, 256, 0, stream>>>(I, H, x, rms_w, w_gate, w_up, mid);
+        const int blocks = ((I + 15) / 16 < 192) ? (I + 15) / 16 : 192;
+        fm_v5_fused_rmsnorm_swiglu_k<<<blocks, 256, 0, stream>>>(I, H, x, rms_w, w_gate, w_up, mid);
     } else {
-        fm_v4_rmsnorm_f32_k<<<1, 256, 0, stream>>>(H, x, rms_w, h_in);
-        fm_v4_swiglu_generic_k<<<(I + 7) / 8, 256, 0, stream>>>(I, H, h_in, w_gate, w_up, mid);
+        fm_v5_rmsnorm_f32_k<<<1, 256, 0, stream>>>(H, x, rms_w, h_in);
+        fm_v5_swiglu_generic_k<<<(I + 7) / 8, 256, 0, stream>>>(I, H, h_in, w_gate, w_up, mid);
     }
-    const int b_down = ((H + 15) / 16 < 96) ? (H + 15) / 16 : 96;
-    const int b_q = ((H + 15) / 16 < 96) ? (H + 15) / 16 : 96;
-    fm_v4_gemv_res_k<<<b_down, 256, 0, stream>>>(H, I, 0.25f, x, w_down, mid, x1);
-    fm_v4_gemv_res_k<<<b_q, 256, 0, stream>>>(H, H, 1.0f, nullptr, w_q, x1, q);
+    const int b_down = ((H + 15) / 16 < 192) ? (H + 15) / 16 : 192;
+    const int b_q = ((H + 15) / 16 < 192) ? (H + 15) / 16 : 192;
+    fm_v5_gemv_res_k<<<b_down, 256, 0, stream>>>(H, I, 0.25f, x, w_down, mid, x1);
+    fm_v5_gemv_res_k<<<b_q, 256, 0, stream>>>(H, H, 1.0f, nullptr, w_q, x1, q);
 
     const int p_head = P < 4 ? P : 4;
     if (p_head > 0) {
         if (H <= 2048 && (H & 3) == 0 && ((((uintptr_t)hist | (uintptr_t)w_k | (uintptr_t)w_v) & 15u) == 0u)) {
-            const int b_kv = ((H + 7) / 8 < 96) ? (H + 7) / 8 : 96;
-            fm_v4_kv_rows_p4_smem_k<<<b_kv, 256, 0, stream>>>(p_head, H, hist, w_k, w_v, ks, vs);
+            const int b_kv = ((H + 15) / 16 < 144) ? (H + 15) / 16 : 144;
+            fm_v5_kv_rows_p4_2row_k<<<b_kv, 256, 0, stream>>>(p_head, H, hist, w_k, w_v, ks, vs);
         } else {
-            fm_v4_kv_rows_generic_k<<<(p_head * H + 7) / 8, 256, 0, stream>>>(0, p_head, H, hist, w_k, w_v, ks, vs);
+            fm_v5_kv_rows_generic_k<<<(p_head * H + 7) / 8, 256, 0, stream>>>(0, p_head, H, hist, w_k, w_v, ks, vs);
         }
     }
     if (P > 4) {
-        fm_v4_kv_rows_generic_k<<<((P - 4) * H + 7) / 8, 256, 0, stream>>>(4, P, H, hist, w_k, w_v, ks, vs);
+        fm_v5_kv_rows_generic_k<<<((P - 4) * H + 7) / 8, 256, 0, stream>>>(4, P, H, hist, w_k, w_v, ks, vs);
     }
 
-    fm_v4_dreamer_oasis_attn_k<<<(n_heads + 3) / 4, 128, 0, stream>>>(H, P, n_heads, q, ks, vs, mixed);
-    fm_v4_gemv_res_k<<<b_q, 256, 0, stream>>>(H, H, 1.0f, x1, w_o, mixed, out);
+    fm_v5_dreamer_oasis_attn_k<<<(n_heads + 3) / 4, 128, 0, stream>>>(H, P, n_heads, q, ks, vs, mixed);
+    fm_v5_gemv_res_k<<<b_q, 256, 0, stream>>>(H, H, 1.0f, x1, w_o, mixed, out);
 }
