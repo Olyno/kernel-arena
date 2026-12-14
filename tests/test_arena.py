@@ -648,5 +648,79 @@ class TestCudaRunnerAndSpillPolicy(unittest.TestCase):
         self.assertIn("float o_acc[T_TILES][4];", txt)
 
 
+class TestBenchCacheAndBatchMode(unittest.TestCase):
+    def test_c_oracle_cache_and_batch_mode(self) -> None:
+        if not (shutil.which("gcc") or shutil.which("clang")):
+            self.skipTest("No C compiler installed")
+        with tempfile.TemporaryDirectory() as tmp:
+            cache_dir = Path(tmp) / "cache"
+            batch1 = bench.run_batch_benchmark(
+                ["norms/rmsnorm_rope", "quantization/kv_quant_pack"],
+                backend="cpu",
+                warmup=1,
+                iters=2,
+                cache_dir=cache_dir,
+                jobs=2,
+            )
+            self.assertTrue(batch1["all_passed"])
+            self.assertEqual(batch1["count"], 2)
+            self.assertTrue(list((cache_dir / "oracle").glob("*.f32.bin")))
+            self.assertTrue(list((cache_dir / "cpu").glob("*.so")))
+
+            batch2 = bench.run_batch_benchmark(
+                ["norms/rmsnorm_rope", "quantization/kv_quant_pack"],
+                backend="cpu",
+                warmup=1,
+                iters=2,
+                cache_dir=cache_dir,
+                jobs=2,
+            )
+            self.assertTrue(batch2["all_passed"])
+            self.assertEqual(batch2["count"], 2)
+
+    def test_cuda_cache_still_enforces_strict_ptx_spills(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            cache_dir = Path(tmp) / "cuda_cache"
+            sub_cu = (
+                ARENA_ROOT
+                / "algorithms"
+                / "quantization"
+                / "kv_quant_pack"
+                / "backends"
+                / "cuda_sm121"
+                / "champion.cu"
+            )
+            spec = json.loads(
+                (ARENA_ROOT / "algorithms" / "quantization" / "kv_quant_pack" / "spec.json").read_text()
+            )
+            fake_k = sub_cu.read_bytes()
+            nvcc_ver = ""
+            arch_flags = ["-arch=sm_121a"]
+            import hashlib
+            k_key = hashlib.sha256(
+                f"{nvcc_ver}|cuda_sm121|{' '.join(arch_flags)}|.cu|".encode("utf-8") + fake_k
+            ).hexdigest()[:24]
+            (cache_dir / "cuda").mkdir(parents=True, exist_ok=True)
+            (cache_dir / "cuda" / f"k_{k_key}.o").write_bytes(b"fake_obj")
+            (cache_dir / "cuda" / f"k_{k_key}.meta.json").write_text(
+                json.dumps({"spills_bytes": 16, "launch_symbol": "kv_quant_pack_cuda_launch"}),
+                encoding="utf-8",
+            )
+            orig_which = shutil.which
+
+            def fake_nvcc(cmd: str) -> str | None:
+                return "/usr/bin/nvcc" if cmd == "nvcc" else orig_which(cmd)
+
+            with mock.patch("bench.shutil.which", side_effect=fake_nvcc), mock.patch.dict(
+                os.environ, {"NIE_STRICT_PTX": "1"}
+            ), mock.patch("bench._get_tool_version", return_value=""):
+                res = bench.compile_cuda_shared_runner(
+                    "kv_quant_pack", spec, "cuda_sm121", sub_cu, Path(tmp), "t", cache_dir=cache_dir
+                )
+            self.assertFalse(res["compiled"])
+            self.assertTrue(res.get("ptx_spill_rejected"))
+            self.assertIn("NIE_STRICT_PTX=1", res["reason"])
+
+
 if __name__ == "__main__":
     unittest.main()

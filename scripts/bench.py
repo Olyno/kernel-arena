@@ -11,8 +11,12 @@ Arena-First Kernel Policy:
 from __future__ import annotations
 
 import argparse
+import array
 import ast
+from concurrent.futures import ThreadPoolExecutor
 import ctypes
+import hashlib
+import inspect
 import json
 import math
 import os
@@ -26,6 +30,11 @@ import tempfile
 import time
 from pathlib import Path
 from typing import Any, Callable
+
+try:
+    import numpy as _np  # optional speedup for verify buffer comparison
+except ImportError:  # pragma: no cover
+    _np = None  # type: ignore[assignment]
 
 ARENA_ROOT = Path(__file__).resolve().parent.parent
 REPO_ROOT = ARENA_ROOT.parent
@@ -90,6 +99,80 @@ CTYPE_MAP: dict[str, Any] = {
     "int8*": ctypes.POINTER(ctypes.c_int8),
     "int32*": ctypes.POINTER(ctypes.c_int32),
 }
+
+
+DEFAULT_CACHE_DIR = ARENA_ROOT / ".bench_cache"
+_TOOL_VER_CACHE: dict[str, str] = {}
+
+
+def _get_tool_version(cmd_path: str) -> str:
+    if cmd_path in _TOOL_VER_CACHE:
+        return _TOOL_VER_CACHE[cmd_path]
+    ver = ""
+    try:
+        proc = subprocess.run([cmd_path, "--version"], capture_output=True, text=True, timeout=5)
+        if proc.returncode == 0:
+            ver = " ".join(proc.stdout.strip().splitlines()[:4])
+    except Exception:
+        ver = ""
+    _TOOL_VER_CACHE[cmd_path] = ver
+    return ver
+
+
+def _atomic_copy_file(src: Path, dst: Path) -> None:
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    tmp = dst.with_name(f".{dst.name}.tmp.{os.getpid()}.{random.randint(1000, 9999)}")
+    shutil.copy2(src, tmp)
+    os.replace(tmp, dst)
+
+
+def _atomic_write_text(dst: Path, text: str) -> None:
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    tmp = dst.with_name(f".{dst.name}.tmp.{os.getpid()}.{random.randint(1000, 9999)}")
+    tmp.write_text(text, encoding="utf-8")
+    os.replace(tmp, dst)
+
+
+def _atomic_write_bytes(dst: Path, data: bytes) -> None:
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    tmp = dst.with_name(f".{dst.name}.tmp.{os.getpid()}.{random.randint(1000, 9999)}")
+    tmp.write_bytes(data)
+    os.replace(tmp, dst)
+
+
+def _accepts_kwarg(fn: Callable[..., Any], name: str) -> bool:
+    try:
+        sig = inspect.signature(fn)
+    except (TypeError, ValueError):
+        return False
+    return name in sig.parameters or any(
+        p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values()
+    )
+
+
+def _pack_c_ptr_arg(atype: str, vals: Any) -> Any:
+    """Fast zero-unpacking ctypes array builder via `array.array` buffer copy."""
+    if atype == "float*":
+        arr = array.array("f", vals)
+        buf = (ctypes.c_float * len(arr))()
+        ctypes.memmove(buf, arr.buffer_info()[0], len(arr) * 4)
+        return buf
+    if atype == "uint8*":
+        arr_b = bytes(int(v) & 0xFF for v in vals) if not isinstance(vals, (bytes, bytearray)) else vals
+        buf = (ctypes.c_uint8 * len(arr_b))()
+        ctypes.memmove(buf, arr_b, len(arr_b))
+        return buf
+    if atype == "int8*":
+        arr = array.array("b", vals)
+        buf = (ctypes.c_int8 * len(arr))()
+        ctypes.memmove(buf, arr.buffer_info()[0], len(arr))
+        return buf
+    if atype == "int32*":
+        arr = array.array("i", vals)
+        buf = (ctypes.c_int32 * len(arr))()
+        ctypes.memmove(buf, arr.buffer_info()[0], len(arr) * 4)
+        return buf
+    raise RuntimeError(f"Unsupported c_abi arg type: {atype}")
 
 
 def normalize_backend(backend: str) -> str:
@@ -273,6 +356,7 @@ def compile_c_runner(
     c_path: Path,
     tmp_dir: Path,
     tag: str = "sub",
+    cache_dir: Path | None = None,
 ) -> tuple[Callable[[dict[str, Any]], tuple[list[Any], int]], Callable[[tuple[list[Any], int]], Any]]:
     compiler = shutil.which("gcc") or shutil.which("clang")
     if not compiler:
@@ -282,13 +366,26 @@ def compile_c_runner(
     if not c_abi:
         raise RuntimeError(f"Algorithm '{algo_id}' spec.json is missing 'c_abi' metadata.")
 
+    c_bytes = c_path.read_bytes()
+    cached_so: Path | None = None
     so_path = tmp_dir / f"{algo_id}_{tag}.so"
-    env = os.environ.copy()
-    env.setdefault("CCACHE_DISABLE", "1")
-    cmd = [compiler, "-O3", "-shared", "-fPIC", str(c_path), "-lm", "-o", str(so_path)]
-    proc = subprocess.run(cmd, capture_output=True, text=True, env=env)
-    if proc.returncode != 0:
-        raise RuntimeError(f"C compilation failed for {c_path}:\n{proc.stderr}")
+    if cache_dir is not None:
+        c_key = hashlib.sha256(
+            _get_tool_version(compiler).encode("utf-8") + b"|" + c_bytes
+        ).hexdigest()[:24]
+        cached_so = cache_dir / "cpu" / f"{algo_id}_{c_key}.so"
+        if cached_so.is_file():
+            so_path = cached_so
+
+    if so_path != cached_so:
+        env = os.environ.copy()
+        env.setdefault("CCACHE_DISABLE", "1")
+        cmd = [compiler, "-O3", "-shared", "-fPIC", str(c_path), "-lm", "-o", str(so_path)]
+        proc = subprocess.run(cmd, capture_output=True, text=True, env=env)
+        if proc.returncode != 0:
+            raise RuntimeError(f"C compilation failed for {c_path}:\n{proc.stderr}")
+        if cached_so is not None and so_path.is_file():
+            _atomic_copy_file(so_path, cached_so)
 
     lib = ctypes.CDLL(str(so_path))
     symbol = c_abi["symbol"]
@@ -314,18 +411,8 @@ def compile_c_runner(
                 call_args.append(int(inputs[name]))
             elif atype == "float":
                 call_args.append(float(inputs[name]))
-            elif atype == "float*":
-                arr = inputs[name]
-                call_args.append((ctypes.c_float * len(arr))(*arr))
-            elif atype == "uint8*":
-                arr = inputs[name]
-                call_args.append((ctypes.c_uint8 * len(arr))(*arr))
-            elif atype == "int8*":
-                arr = inputs[name]
-                call_args.append((ctypes.c_int8 * len(arr))(*arr))
-            elif atype == "int32*":
-                arr = inputs[name]
-                call_args.append((ctypes.c_int32 * len(arr))(*arr))
+            elif atype in ("float*", "uint8*", "int8*", "int32*"):
+                call_args.append(_pack_c_ptr_arg(atype, inputs[name]))
             else:
                 raise RuntimeError(f"Unsupported c_abi arg type: {atype}")
         if out_idx < 0:
@@ -335,7 +422,10 @@ def compile_c_runner(
     def run_c(prepared: tuple[list[Any], int]) -> Any:
         call_args, out_idx = prepared
         fn(*call_args)
-        return call_args[out_idx]
+        buf = call_args[out_idx]
+        arr = array.array("f")
+        arr.frombytes(bytes(buf))
+        return arr
 
     return prepare, run_c
 
@@ -780,8 +870,9 @@ def compile_cuda_shared_runner(
     kernel_path: Path,
     tmp_dir: Path,
     tag: str,
+    cache_dir: Path | None = None,
 ) -> dict[str, Any]:
-    """Compile a CUDA kernel + generated C++ GPU runner into a shared library."""
+    """Compile a CUDA kernel + generated C++ GPU runner into a shared library (with content-addressed cache)."""
     nvcc = shutil.which("nvcc")
     if not nvcc:
         return {"compiled": False, "compiler": None, "reason": "nvcc not installed on host"}
@@ -795,72 +886,146 @@ def compile_cuda_shared_runner(
         }
 
     arch_flags = ["-arch=sm_121a"] if backend == "cuda_sm121" else []
-    kernel_obj = tmp_dir / f"{tag}_kernel.o"
-    compile_kernel_cmd = [
-        nvcc,
-        "-O3",
-        "--use_fast_math",
-        "-Xcompiler",
-        "-fPIC",
-        *arch_flags,
-        "-Xptxas",
-        "-v",
-        "-c",
-    ]
-    if kernel_path.suffix.lower() == ".cuh":
-        compile_kernel_cmd.extend(["-x", "cu"])
-    compile_kernel_cmd.extend([str(kernel_path), "-o", str(kernel_obj)])
-
+    nvcc_ver = _get_tool_version(nvcc)
+    strict_ptx = os.environ.get("NIE_STRICT_PTX", "0") == "1"
     env = os.environ.copy()
     env.setdefault("CCACHE_DISABLE", "1")
-    proc_k = subprocess.run(compile_kernel_cmd, capture_output=True, text=True, env=env)
-    if proc_k.returncode != 0:
-        return {"compiled": False, "compiler": "nvcc", "reason": proc_k.stderr.strip()}
 
-    spill_match = re.findall(r"(\d+)\s+bytes\s+spill\s+(?:stores|loads)", proc_k.stderr)
-    spills = sum(int(x) for x in spill_match)
-    strict_ptx = os.environ.get("NIE_STRICT_PTX", "0") == "1"
-    if strict_ptx and spills > 0:
+    kernel_bytes = kernel_path.read_bytes()
+    k_key = hashlib.sha256(
+        f"{nvcc_ver}|{backend}|{' '.join(arch_flags)}|{kernel_path.suffix.lower()}|".encode("utf-8") + kernel_bytes
+    ).hexdigest()[:24]
+    runner_src = generate_cuda_runner_source(algo_id, spec, launch_symbol)
+    r_key = hashlib.sha256(
+        f"{nvcc_ver}|{backend}|{' '.join(arch_flags)}|".encode("utf-8") + runner_src.encode("utf-8")
+    ).hexdigest()[:24]
+    so_key = hashlib.sha256(f"{k_key}|{r_key}".encode("utf-8")).hexdigest()[:24]
+
+    cuda_cache = (cache_dir / "cuda") if cache_dir is not None else None
+    cached_k_obj = (cuda_cache / f"k_{k_key}.o") if cuda_cache else None
+    cached_k_meta = (cuda_cache / f"k_{k_key}.meta.json") if cuda_cache else None
+    cached_r_obj = (cuda_cache / f"r_{r_key}.o") if cuda_cache else None
+    cached_so = (cuda_cache / f"s_{so_key}.so") if cuda_cache else None
+
+    if (
+        cuda_cache is not None
+        and cached_so is not None
+        and cached_k_meta is not None
+        and cached_so.is_file()
+        and cached_k_meta.is_file()
+    ):
+        meta = json.loads(cached_k_meta.read_text(encoding="utf-8"))
+        spills = int(meta.get("spills_bytes", 0))
+        if strict_ptx and spills > 0:
+            return {
+                "compiled": False,
+                "compiler": "nvcc",
+                "ptx_spill_rejected": True,
+                "spills_bytes": spills,
+                "cache_hit": True,
+                "reason": f"NIE_STRICT_PTX=1 rejected kernel with {spills} spill bytes",
+            }
         return {
-            "compiled": False,
+            "compiled": True,
             "compiler": "nvcc",
-            "ptx_spill_rejected": True,
             "spills_bytes": spills,
-            "reason": f"NIE_STRICT_PTX=1 rejected kernel with {spills} spill bytes",
+            "launch_symbol": launch_symbol,
+            "so_path": str(cached_so),
+            "cache_hit": True,
+            "reason": "ok",
         }
 
-    runner_src = generate_cuda_runner_source(algo_id, spec, launch_symbol)
-    runner_cu = tmp_dir / f"{tag}_runner.cu"
-    runner_cu.write_text(runner_src, encoding="utf-8")
+    spills: int | None = None
+    kernel_obj = tmp_dir / f"{tag}_kernel.o"
+    if cached_k_obj is not None and cached_k_meta is not None and cached_k_obj.is_file() and cached_k_meta.is_file():
+        meta = json.loads(cached_k_meta.read_text(encoding="utf-8"))
+        spills = int(meta.get("spills_bytes", 0))
+        if strict_ptx and spills > 0:
+            return {
+                "compiled": False,
+                "compiler": "nvcc",
+                "ptx_spill_rejected": True,
+                "spills_bytes": spills,
+                "cache_hit": True,
+                "reason": f"NIE_STRICT_PTX=1 rejected kernel with {spills} spill bytes",
+            }
+        kernel_obj = cached_k_obj
+    else:
+        compile_kernel_cmd = [
+            nvcc,
+            "-O3",
+            "--use_fast_math",
+            "-Xcompiler",
+            "-fPIC",
+            *arch_flags,
+            "-Xptxas",
+            "-v",
+            "-c",
+        ]
+        if kernel_path.suffix.lower() == ".cuh":
+            compile_kernel_cmd.extend(["-x", "cu"])
+        compile_kernel_cmd.extend([str(kernel_path), "-o", str(kernel_obj)])
+
+        proc_k = subprocess.run(compile_kernel_cmd, capture_output=True, text=True, env=env)
+        if proc_k.returncode != 0:
+            return {"compiled": False, "compiler": "nvcc", "reason": proc_k.stderr.strip()}
+
+        spill_match = re.findall(r"(\d+)\s+bytes\s+spill\s+(?:stores|loads)", proc_k.stderr)
+        spills = sum(int(x) for x in spill_match)
+        if cached_k_obj is not None and cached_k_meta is not None and kernel_obj.is_file():
+            _atomic_copy_file(kernel_obj, cached_k_obj)
+            _atomic_write_text(
+                cached_k_meta, json.dumps({"spills_bytes": spills, "launch_symbol": launch_symbol})
+            )
+        if strict_ptx and spills > 0:
+            return {
+                "compiled": False,
+                "compiler": "nvcc",
+                "ptx_spill_rejected": True,
+                "spills_bytes": spills,
+                "reason": f"NIE_STRICT_PTX=1 rejected kernel with {spills} spill bytes",
+            }
+
     runner_obj = tmp_dir / f"{tag}_runner.o"
-    compile_runner_cmd = [
-        nvcc,
-        "-O3",
-        "--use_fast_math",
-        "-Xcompiler",
-        "-fPIC",
-        *arch_flags,
-        "-c",
-        str(runner_cu),
-        "-o",
-        str(runner_obj),
-    ]
-    proc_r = subprocess.run(compile_runner_cmd, capture_output=True, text=True, env=env)
-    if proc_r.returncode != 0:
-        return {"compiled": False, "compiler": "nvcc", "reason": proc_r.stderr.strip()}
+    if cached_r_obj is not None and cached_r_obj.is_file():
+        runner_obj = cached_r_obj
+    else:
+        runner_cu = tmp_dir / f"{tag}_runner.cu"
+        runner_cu.write_text(runner_src, encoding="utf-8")
+        compile_runner_cmd = [
+            nvcc,
+            "-O3",
+            "--use_fast_math",
+            "-Xcompiler",
+            "-fPIC",
+            *arch_flags,
+            "-c",
+            str(runner_cu),
+            "-o",
+            str(runner_obj),
+        ]
+        proc_r = subprocess.run(compile_runner_cmd, capture_output=True, text=True, env=env)
+        if proc_r.returncode != 0:
+            return {"compiled": False, "compiler": "nvcc", "reason": proc_r.stderr.strip()}
+        if cached_r_obj is not None and runner_obj.is_file():
+            _atomic_copy_file(runner_obj, cached_r_obj)
 
     so_path = tmp_dir / f"{tag}.so"
     link_cmd = [nvcc, "-shared", str(runner_obj), str(kernel_obj), "-lcudart", "-o", str(so_path)]
     proc_l = subprocess.run(link_cmd, capture_output=True, text=True, env=env)
     if proc_l.returncode != 0:
         return {"compiled": False, "compiler": "nvcc", "reason": proc_l.stderr.strip()}
+    if cached_so is not None and so_path.is_file():
+        _atomic_copy_file(so_path, cached_so)
+        so_path = cached_so
 
     return {
         "compiled": True,
         "compiler": "nvcc",
-        "spills_bytes": spills,
+        "spills_bytes": int(spills or 0),
         "launch_symbol": launch_symbol,
         "so_path": str(so_path),
+        "cache_hit": False,
         "reason": "ok",
     }
 
@@ -939,21 +1104,9 @@ def execute_cuda_runner(
             verify_call_args.append(int(verify_inputs[name]))
         elif atype == "float":
             verify_call_args.append(float(verify_inputs[name]))
-        elif atype == "float*":
+        elif atype in ("float*", "uint8*", "int8*", "int32*"):
             arr = verify_inputs[name]
-            verify_call_args.append((ctypes.c_float * len(arr))(*arr))
-            verify_counts.append(len(arr))
-        elif atype == "uint8*":
-            arr = verify_inputs[name]
-            verify_call_args.append((ctypes.c_uint8 * len(arr))(*arr))
-            verify_counts.append(len(arr))
-        elif atype == "int8*":
-            arr = verify_inputs[name]
-            verify_call_args.append((ctypes.c_int8 * len(arr))(*arr))
-            verify_counts.append(len(arr))
-        elif atype == "int32*":
-            arr = verify_inputs[name]
-            verify_call_args.append((ctypes.c_int32 * len(arr))(*arr))
+            verify_call_args.append(_pack_c_ptr_arg(atype, arr))
             verify_counts.append(len(arr))
         else:
             raise RuntimeError(f"Unsupported c_abi arg type: {atype}")
@@ -973,7 +1126,8 @@ def execute_cuda_runner(
     if rc_v != 0:
         return {"device_available": True, "ok": False, "reason": err_buf.value.decode("utf-8", errors="replace")}
 
-    out_list = [float(v) for v in out_buf]
+    out_arr = array.array("f")
+    out_arr.frombytes(bytes(out_buf))
 
     bench_fn = lib.arena_run_bench
     bench_fn.argtypes = [
@@ -1018,7 +1172,7 @@ def execute_cuda_runner(
     return {
         "device_available": True,
         "ok": True,
-        "out": out_list,
+        "out": out_arr,
         "verify_gpu_us": float(verify_us.value),
         "bench_gpu_us": float(bench_us.value),
         "bench_shape_used": active_shape,
@@ -1084,9 +1238,21 @@ def measure_median_us(
     return float(statistics.median(samples_us)), [float(v) for v in out]
 
 
-def compute_errors(candidate: list[float], reference: list[float]) -> tuple[bool, float, float, str]:
+def compute_errors(candidate: Any, reference: Any) -> tuple[bool, float, float, str]:
     if len(candidate) != len(reference):
         return False, float("inf"), float("inf"), f"Length mismatch: got {len(candidate)}, expected {len(reference)}"
+
+    if _np is not None:
+        ca = _np.asarray(candidate, dtype=_np.float64)
+        ra = _np.asarray(reference, dtype=_np.float64)
+        if not bool(_np.isfinite(ca).all() and _np.isfinite(ra).all()):
+            return False, float("inf"), float("inf"), "Non-finite value (NaN/Inf) in output"
+        diff = _np.abs(ca - ra)
+        max_abs = float(_np.max(diff)) if diff.size else 0.0
+        sq_err = float(_np.dot(diff, diff))
+        sq_ref = float(_np.dot(ra, ra))
+        rel_l2 = math.sqrt(sq_err / max(sq_ref, 1e-12))
+        return True, max_abs, rel_l2, "ok"
 
     max_abs = 0.0
     sq_err = 0.0
@@ -1112,6 +1278,81 @@ def format_positive_gain(speedup_x: float) -> str:
     return f"{speedup_x:.2f}x ({pct:.1f}% below champion)"
 
 
+def _call_compile_c_runner(
+    algo_id: str,
+    spec: dict[str, Any],
+    c_path: Path,
+    tmp_dir: Path,
+    tag: str,
+    cache_dir: Path | None,
+) -> tuple[Callable[[dict[str, Any]], tuple[list[Any], int]], Callable[[tuple[list[Any], int]], Any]]:
+    if cache_dir is not None and _accepts_kwarg(compile_c_runner, "cache_dir"):
+        return compile_c_runner(algo_id, spec, c_path, tmp_dir, tag=tag, cache_dir=cache_dir)
+    return compile_c_runner(algo_id, spec, c_path, tmp_dir, tag=tag)
+
+
+def _call_compile_cuda_shared_runner(
+    algo_id: str,
+    spec: dict[str, Any],
+    backend: str,
+    kernel_path: Path,
+    tmp_dir: Path,
+    tag: str,
+    cache_dir: Path | None,
+) -> dict[str, Any]:
+    if cache_dir is not None and _accepts_kwarg(compile_cuda_shared_runner, "cache_dir"):
+        return compile_cuda_shared_runner(
+            algo_id, spec, backend, kernel_path, tmp_dir, tag=tag, cache_dir=cache_dir
+        )
+    return compile_cuda_shared_runner(algo_id, spec, backend, kernel_path, tmp_dir, tag=tag)
+
+
+def _load_or_run_oracle(
+    resolved_id: str,
+    spec: dict[str, Any],
+    oracle_c_path: Path,
+    inputs: dict[str, Any],
+    tmp_dir: Path,
+    *,
+    warmup: int,
+    iters: int,
+    cache_dir: Path | None,
+) -> tuple[float, Any]:
+    oracle_cache_json: Path | None = None
+    oracle_cache_bin: Path | None = None
+    if cache_dir is not None:
+        key_payload = (
+            oracle_c_path.read_bytes()
+            + b"|"
+            + json.dumps(
+                {"verify": spec.get("shapes", {}).get("verify", {}), "seed": spec.get("seed", 4201)},
+                sort_keys=True,
+            ).encode("utf-8")
+        )
+        ref_key = hashlib.sha256(key_payload).hexdigest()[:24]
+        oracle_cache_dir = cache_dir / "oracle"
+        oracle_cache_json = oracle_cache_dir / f"{resolved_id}_{ref_key}.json"
+        oracle_cache_bin = oracle_cache_dir / f"{resolved_id}_{ref_key}.f32.bin"
+        if oracle_cache_json.is_file() and oracle_cache_bin.is_file():
+            meta = json.loads(oracle_cache_json.read_text(encoding="utf-8"))
+            ref_arr = array.array("f")
+            with oracle_cache_bin.open("rb") as f:
+                ref_arr.frombytes(f.read())
+            return float(meta["oracle_us"]), ref_arr
+
+    oracle_prep, oracle_run = _call_compile_c_runner(
+        resolved_id, spec, oracle_c_path, tmp_dir, tag="oracle", cache_dir=cache_dir
+    )
+    oracle_in = oracle_prep(inputs)
+    oracle_us, ref_out = measure_median_us(oracle_run, oracle_in, warmup=warmup, iters=iters)
+    if oracle_cache_json is not None and oracle_cache_bin is not None:
+        ref_arr = array.array("f", ref_out) if not isinstance(ref_out, array.array) else ref_out
+        _atomic_write_bytes(oracle_cache_bin, ref_arr.tobytes())
+        _atomic_write_text(oracle_cache_json, json.dumps({"oracle_us": float(oracle_us)}))
+        return float(oracle_us), ref_arr
+    return float(oracle_us), ref_out
+
+
 def run_benchmark(
     algo_id: str | None = None,
     submission_path: Path | None = None,
@@ -1122,6 +1363,8 @@ def run_benchmark(
     iters: int = 11,
     challenge_id: str | None = None,
     min_speedup: float = MIN_GPU_CHAMPION_SPEEDUP,
+    cache_dir: Path | None = None,
+    jobs: int = 1,
 ) -> dict[str, Any]:
     target_algo = algo_id or challenge_id
     if not target_algo:
@@ -1148,15 +1391,71 @@ def run_benchmark(
 
     with tempfile.TemporaryDirectory() as tmp:
         tmp_dir = Path(tmp)
-        oracle_prep, oracle_run = compile_c_runner(resolved_id, spec, oracle_c_path, tmp_dir, tag="oracle")
-        oracle_in = oracle_prep(inputs)
-        oracle_us, ref_out = measure_median_us(oracle_run, oracle_in, warmup=warmup, iters=iters)
-
         cuda_real_mode = False
         champ_gpu_us: float | None = None
         cand_gpu_us: float | None = None
         champ_compile: dict[str, Any] | None = None
         bench_shape_used: dict[str, Any] | None = None
+
+        if suffix in (".cu", ".cuh") and norm_backend in ("cuda_sm121", "cuda") and jobs > 1:
+            # Compile C oracle + CUDA candidate + CUDA champion concurrently across CPU cores
+            is_self = champion_path.exists() and (submission_path.resolve() == champion_path.resolve())
+            with ThreadPoolExecutor(max_workers=min(4, max(1, jobs))) as pool:
+                oracle_fut = pool.submit(
+                    _load_or_run_oracle,
+                    resolved_id,
+                    spec,
+                    oracle_c_path,
+                    inputs,
+                    tmp_dir,
+                    warmup=warmup,
+                    iters=iters,
+                    cache_dir=cache_dir,
+                )
+                if shutil.which("nvcc"):
+                    cand_fut = pool.submit(
+                        _call_compile_cuda_shared_runner,
+                        resolved_id,
+                        spec,
+                        norm_backend,
+                        submission_path,
+                        tmp_dir,
+                        "cand_gpu",
+                        cache_dir,
+                    )
+                    champ_fut = (
+                        pool.submit(
+                            _call_compile_cuda_shared_runner,
+                            resolved_id,
+                            spec,
+                            norm_backend,
+                            champion_path,
+                            tmp_dir,
+                            "champ_gpu",
+                            cache_dir,
+                        )
+                        if (champion_path.exists() and not is_self)
+                        else None
+                    )
+                else:
+                    cand_fut = None
+                    champ_fut = None
+                oracle_us, ref_out = oracle_fut.result()
+                prefetched_compile = cand_fut.result() if cand_fut is not None else None
+                prefetched_champ_compile = champ_fut.result() if champ_fut is not None else None
+        else:
+            oracle_us, ref_out = _load_or_run_oracle(
+                resolved_id,
+                spec,
+                oracle_c_path,
+                inputs,
+                tmp_dir,
+                warmup=warmup,
+                iters=iters,
+                cache_dir=cache_dir,
+            )
+            prefetched_compile = None
+            prefetched_champ_compile = None
 
         if suffix == ".c":
             if submission_path.resolve() == oracle_c_path.resolve():
@@ -1164,7 +1463,9 @@ def run_benchmark(
                 cand_out = list(ref_out)
                 champ_us = oracle_us
             else:
-                cand_prep, cand_run = compile_c_runner(resolved_id, spec, submission_path, tmp_dir, tag="cand")
+                cand_prep, cand_run = _call_compile_c_runner(
+                    resolved_id, spec, submission_path, tmp_dir, tag="cand", cache_dir=cache_dir
+                )
                 cand_in = cand_prep(inputs)
                 cand_us, cand_out = measure_median_us(cand_run, cand_in, warmup=warmup, iters=iters)
                 champ_us = oracle_us
@@ -1197,14 +1498,22 @@ def run_benchmark(
                 }
 
             is_self = champion_path.exists() and (submission_path.resolve() == champion_path.resolve())
-            compile_info = compile_cuda_shared_runner(
-                resolved_id, spec, norm_backend, submission_path, tmp_dir, tag="cand_gpu"
+            compile_info = (
+                prefetched_compile
+                if prefetched_compile is not None
+                else _call_compile_cuda_shared_runner(
+                    resolved_id, spec, norm_backend, submission_path, tmp_dir, "cand_gpu", cache_dir
+                )
             )
             if is_self:
                 champ_compile = dict(compile_info)
             elif champion_path.exists():
-                champ_compile = compile_cuda_shared_runner(
-                    resolved_id, spec, norm_backend, champion_path, tmp_dir, tag="champ_gpu"
+                champ_compile = (
+                    prefetched_champ_compile
+                    if prefetched_champ_compile is not None
+                    else _call_compile_cuda_shared_runner(
+                        resolved_id, spec, norm_backend, champion_path, tmp_dir, "champ_gpu", cache_dir
+                    )
                 )
             else:
                 champ_compile = {"compiled": False, "reason": "no existing champion on backend"}
@@ -1480,6 +1789,83 @@ def run_sync_check(arena_root: Path = ARENA_ROOT, repo_root: Path = REPO_ROOT) -
     }
 
 
+def run_batch_benchmark(
+    algo_ids: list[str],
+    *,
+    backend: str = "cpu",
+    hardware: str | None = None,
+    arena_root: Path = ARENA_ROOT,
+    warmup: int = 3,
+    iters: int = 11,
+    min_speedup: float = MIN_GPU_CHAMPION_SPEEDUP,
+    cache_dir: Path | None = None,
+    jobs: int = 4,
+) -> dict[str, Any]:
+    """Benchmark multiple algorithms sequentially on GPU using shared compilation cache & parallel builds."""
+    t0 = time.perf_counter()
+    norm_backend = normalize_backend(backend)
+    champ_filename = BACKEND_CHAMPION_FILE.get(norm_backend, "champion.c")
+    results: list[dict[str, Any]] = []
+    for aid in algo_ids:
+        category, resolved_id, algo_dir, _spec = resolve_algorithm(aid, arena_root=arena_root)
+        champ_path = algo_dir / "backends" / norm_backend / champ_filename
+        res = run_benchmark(
+            algo_id=f"{category}/{resolved_id}",
+            submission_path=champ_path,
+            backend=norm_backend,
+            hardware=hardware,
+            arena_root=arena_root,
+            warmup=warmup,
+            iters=iters,
+            min_speedup=min_speedup,
+            cache_dir=cache_dir,
+            jobs=jobs,
+        )
+        results.append(res)
+    elapsed_s = round(time.perf_counter() - t0, 3)
+    return {
+        "backend": norm_backend,
+        "count": len(results),
+        "all_passed": all(bool(r.get("passed")) for r in results),
+        "elapsed_s": elapsed_s,
+        "results": results,
+    }
+
+
+def _run_remote_benchmark(
+    host: str,
+    argv_forward: list[str],
+    *,
+    remote_dir: str,
+    remote_lock: str = "",
+) -> int:
+    rsync_cmd = [
+        "rsync",
+        "-az",
+        "--exclude",
+        ".bench_cache",
+        "--exclude",
+        ".astro",
+        "--exclude",
+        "dist",
+        "--exclude",
+        "node_modules",
+        f"{ARENA_ROOT}/",
+        f"{host}:{remote_dir}/",
+    ]
+    proc_sync = subprocess.run(rsync_cmd, check=False)
+    if proc_sync.returncode != 0:
+        return proc_sync.returncode
+    strict_val = os.environ.get("NIE_STRICT_PTX", "1")
+    quoted = " ".join(
+        subprocess.list2cmdline([a]) if " " in a or "'" in a else a for a in argv_forward
+    )
+    inner = f"cd {remote_dir} && NIE_STRICT_PTX={strict_val} python3 scripts/bench.py {quoted}"
+    remote_cmd = f"flock -x {remote_lock} bash -lc \"{inner}\"" if remote_lock else inner
+    proc_run = subprocess.run(["ssh", host, remote_cmd], check=False)
+    return proc_run.returncode
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Kernel Arena head-to-head benchmark & verifier")
     parser.add_argument("--list", action="store_true", help="List all registered engine algorithms and backends")
@@ -1491,6 +1877,12 @@ def main(argv: list[str] | None = None) -> int:
         default=None,
         help="Algorithm path (<category>/<algo_id>) or unique <algo_id>",
     )
+    parser.add_argument(
+        "--algos",
+        default=None,
+        help="Comma-separated algorithms for fast batch verification against backend champions",
+    )
+    parser.add_argument("--all", action="store_true", help="Benchmark all algorithms matching --backend")
     parser.add_argument("--submission", default=None, type=Path, help="Kernel-language challenger file path")
     parser.add_argument(
         "--backend",
@@ -1506,6 +1898,12 @@ def main(argv: list[str] | None = None) -> int:
         default=MIN_GPU_CHAMPION_SPEEDUP,
         help=f"Minimum head-to-head GPU speedup factor to promote NEW_CHAMPION (default: {MIN_GPU_CHAMPION_SPEEDUP})",
     )
+    parser.add_argument("--cache-dir", type=Path, default=DEFAULT_CACHE_DIR, help="Content-addressed build/oracle cache directory")
+    parser.add_argument("--no-cache", action="store_true", help="Disable compilation and oracle result cache")
+    parser.add_argument("--jobs", type=int, default=min(4, os.cpu_count() or 1), help="Parallel compile worker threads")
+    parser.add_argument("--remote", default=None, help="Optional SSH host to sync & execute remotely")
+    parser.add_argument("--remote-dir", default=os.environ.get("ARENA_REMOTE_DIR", "~/kernel-arena"), help="Remote workspace directory for --remote")
+    parser.add_argument("--remote-lock", default=os.environ.get("ARENA_REMOTE_LOCK", ""), help="Optional remote flock path for serialized GPU runs")
     parser.add_argument("--output", type=Path, default=None, help="Optional JSON output file path")
     parser.add_argument("--strict", action="store_true", help="Exit non-zero if verification fails")
     parser.add_argument(
@@ -1514,6 +1912,27 @@ def main(argv: list[str] | None = None) -> int:
         help="Enforce strict kernel-language extension check (always enabled)",
     )
     args = parser.parse_args(argv)
+
+    if args.remote:
+        fwd: list[str] = []
+        raw_argv = list(sys.argv[1:] if argv is None else argv)
+        skip_next = False
+        for item in raw_argv:
+            if skip_next:
+                skip_next = False
+                continue
+            if item in ("--remote", "--remote-dir", "--remote-lock"):
+                skip_next = True
+                continue
+            if item.startswith(("--remote=", "--remote-dir=", "--remote-lock=")):
+                continue
+            fwd.append(item)
+        return _run_remote_benchmark(
+            str(args.remote),
+            fwd,
+            remote_dir=str(args.remote_dir),
+            remote_lock=str(args.remote_lock),
+        )
 
     if args.list:
         algos = [
@@ -1533,8 +1952,39 @@ def main(argv: list[str] | None = None) -> int:
         print(json.dumps(report, indent=2))
         return 0 if report["ok"] else 1
 
+    cache_dir = None if args.no_cache else Path(args.cache_dir).resolve()
+
+    if args.algos or args.all:
+        norm_backend = normalize_backend(args.backend)
+        if args.all:
+            algo_list = [
+                e["algo"]
+                for e in discover_algorithms(ARENA_ROOT)
+                if norm_backend in e["spec"].get("target_backends", [])
+            ]
+        else:
+            algo_list = [a.strip() for a in str(args.algos).split(",") if a.strip()]
+        batch_report = run_batch_benchmark(
+            algo_list,
+            backend=args.backend,
+            hardware=args.hardware,
+            warmup=args.warmup,
+            iters=args.iters,
+            min_speedup=args.min_speedup,
+            cache_dir=cache_dir,
+            jobs=args.jobs,
+        )
+        payload = json.dumps(batch_report, indent=2)
+        if args.output:
+            args.output.parent.mkdir(parents=True, exist_ok=True)
+            args.output.write_text(payload + "\n", encoding="utf-8")
+        print(payload)
+        if args.strict and not batch_report["all_passed"]:
+            return 1
+        return 0
+
     if not args.algo or args.submission is None:
-        parser.error("--algo and --submission are required unless --list or --sync-check is passed")
+        parser.error("--algo and --submission are required unless --list, --sync-check, --algos, or --all is passed")
 
     result = run_benchmark(
         algo_id=args.algo,
@@ -1544,6 +1994,8 @@ def main(argv: list[str] | None = None) -> int:
         warmup=args.warmup,
         iters=args.iters,
         min_speedup=args.min_speedup,
+        cache_dir=cache_dir,
+        jobs=args.jobs,
     )
 
     payload = json.dumps(result, indent=2)
