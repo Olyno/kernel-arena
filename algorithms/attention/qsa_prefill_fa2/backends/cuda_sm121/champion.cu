@@ -116,22 +116,28 @@ __global__ void __launch_bounds__(256, 4) fa2_cast_kv_fp16_kernel(
     __half* __restrict__ k_h,
     __half* __restrict__ v_h
 ) {
-    const int warp = static_cast<int>(threadIdx.x >> 5);
-    const int lane = static_cast<int>(threadIdx.x & 31);
-    const int tk = static_cast<int>(blockIdx.x) * 8 + warp;
+    // 16 threads per token (D=128 -> 8 elems = 16B uint4 store per thread) -> 16 tokens per 256-thread CTA.
+    const int tid = static_cast<int>(threadIdx.x);
+    const int tk = static_cast<int>(blockIdx.x) * 16 + (tid >> 4);
     const int kvh = static_cast<int>(blockIdx.y);
     if (tk >= seq_len || kvh >= KV_heads) return;
 
-    const size_t in_base = (static_cast<size_t>(tk) * KV_heads + kvh) * D;
+    const int d0 = (tid & 15) << 3;
+    const size_t in_base = (static_cast<size_t>(tk) * KV_heads + kvh) * D + d0;
     const size_t out_base = (static_cast<size_t>(kvh) * seq_len + tk) * D;
-    const int d0 = lane * 4;
-    const int swz = ((d0 & ~7) ^ ((tk & 7) << 3)) | (d0 & 4);
-    const float4 k4 = __ldg(reinterpret_cast<const float4*>(k + in_base + d0));
-    const float4 v4 = __ldg(reinterpret_cast<const float4*>(v + in_base + d0));
-    *reinterpret_cast<uint2*>(k_h + out_base + swz) = make_uint2(
-        fa2_pack_fp16x2(k4.x, k4.y), fa2_pack_fp16x2(k4.z, k4.w));
-    *reinterpret_cast<uint2*>(v_h + out_base + swz) = make_uint2(
-        fa2_pack_fp16x2(v4.x, v4.y), fa2_pack_fp16x2(v4.z, v4.w));
+    const int swz = d0 ^ ((tk & 7) << 3);
+
+    const float4 k4a = __ldg(reinterpret_cast<const float4*>(k + in_base));
+    const float4 k4b = __ldg(reinterpret_cast<const float4*>(k + in_base + 4));
+    const float4 v4a = __ldg(reinterpret_cast<const float4*>(v + in_base));
+    const float4 v4b = __ldg(reinterpret_cast<const float4*>(v + in_base + 4));
+
+    *reinterpret_cast<uint4*>(k_h + out_base + swz) = make_uint4(
+        fa2_pack_fp16x2(k4a.x, k4a.y), fa2_pack_fp16x2(k4a.z, k4a.w),
+        fa2_pack_fp16x2(k4b.x, k4b.y), fa2_pack_fp16x2(k4b.z, k4b.w));
+    *reinterpret_cast<uint4*>(v_h + out_base + swz) = make_uint4(
+        fa2_pack_fp16x2(v4a.x, v4a.y), fa2_pack_fp16x2(v4a.z, v4a.w),
+        fa2_pack_fp16x2(v4b.x, v4b.y), fa2_pack_fp16x2(v4b.z, v4b.w));
 }
 
 template <int HEAD_DIM>
@@ -237,26 +243,46 @@ fa2_sq48_min2_opt_kernel(
     const int k_sub0 = ((m_id & 1) << 3) + (lane & 7);
     const int d_off_m = (m_id >> 1) << 3;
 
-    for (int tile = 0; tile < n_tiles; ++tile) {
-        const int t0 = tile * BC;
-        const int tile_len = (t0 + BC <= max_pos + 1) ? BC : (max_pos + 1 - t0);
-        const size_t kv_head_off = static_cast<size_t>(kvh) * seq_len * HEAD_DIM;
-
+    const size_t kv_head_off = static_cast<size_t>(kvh) * seq_len * HEAD_DIM;
+    auto load_k_tile = [&](int t_idx) {
+        const int t0_l = t_idx * BC;
         for (int idx8 = tid_all; idx8 < total_chunks8; idx8 += 256) {
             const int b = idx8 >> 4;
             const int c8 = (idx8 & 15) << 3;
-            const int tk = t0 + b;
+            const int tk = t0_l + b;
             const bool pred = (tk <= max_pos);
             const size_t off = kv_head_off + static_cast<size_t>(pred ? tk : 0) * HEAD_DIM + c8;
             fa2_cp16_ca_z(&sK[b][c8], k_h + off, pred);
+        }
+        fa2_kv_commit();
+    };
+    auto load_v_tile = [&](int t_idx) {
+        const int t0_l = t_idx * BC;
+        for (int idx8 = tid_all; idx8 < total_chunks8; idx8 += 256) {
+            const int b = idx8 >> 4;
+            const int c8 = (idx8 & 15) << 3;
+            const int tk = t0_l + b;
+            const bool pred = (tk <= max_pos);
+            const size_t off = kv_head_off + static_cast<size_t>(pred ? tk : 0) * HEAD_DIM + c8;
             fa2_cp16_ca_z(&sV[b][c8], v_h + off, pred);
         }
         fa2_kv_commit();
-        fa2_kv_wait<0>();
+    };
+
+    if (n_tiles > 0) {
+        load_k_tile(0);
+        load_v_tile(0);
+    }
+
+    for (int tile = 0; tile < n_tiles; ++tile) {
+        const int t0 = tile * BC;
+        const int tile_len = (t0 + BC <= max_pos + 1) ? BC : (max_pos + 1 - t0);
+
+        fa2_kv_wait<1>();
         __syncthreads();
 
+        float s_acc[4][4] = {};
         if (valid_w) {
-            float s_acc[4][4] = {};
 #pragma unroll
             for (int ks = 0; ks < K_SLICES; ++ks) {
                 unsigned q0, q1, q2, q3;
@@ -274,7 +300,16 @@ fa2_sq48_min2_opt_kernel(
                                           b2, b3);
                 }
             }
+        }
 
+        // Overlap sK[tile + 1] prefetch with softmax/PV after sV[tile] arrives and warps finish reading sK[tile].
+        fa2_kv_wait<0>();
+        __syncthreads();
+        if (tile + 1 < n_tiles) {
+            load_k_tile(tile + 1);
+        }
+
+        if (valid_w) {
             const bool full_tile = (q_row0 + 15 < seq_len) && (tile_len == BC) && (t0 + BC - 1 <= q_row0);
             unsigned pa[2][4];
             if (full_tile) {
@@ -400,6 +435,9 @@ fa2_sq48_min2_opt_kernel(
             }
         }
         __syncthreads();
+        if (tile + 1 < n_tiles) {
+            load_v_tile(tile + 1);
+        }
     }
 
     float* smem_out_base = reinterpret_cast<float*>(&sQ[0][0][0]);
@@ -774,7 +812,7 @@ extern "C" void qsa_prefill_fa2_cuda_launch(
         return;
     }
     if (aligned16 && D == 128 && fa2_ensure_kv_half(static_cast<size_t>(seq_len) * KV_heads * D)) {
-        dim3 cast_grid(static_cast<unsigned>((seq_len + 7) / 8), static_cast<unsigned>(KV_heads));
+        dim3 cast_grid(static_cast<unsigned>((seq_len + 15) / 16), static_cast<unsigned>(KV_heads));
         fa2_cast_kv_fp16_kernel<<<cast_grid, 256, 0, stream>>>(
             seq_len, KV_heads, D, k, v, g_fa2_kh, g_fa2_vh);
         dim3 grid(static_cast<unsigned>((seq_len + 15) / 16), static_cast<unsigned>(KV_heads),

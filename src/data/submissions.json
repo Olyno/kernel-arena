@@ -3541,9 +3541,8 @@
     "gain_label": "+0.9% faster",
     "max_abs_err": 0.00016453,
     "rel_l2": 0.00024137,
-    "is_champion": true,
+    "is_champion": false,
     "badges": [
-      "CHAMPION",
       "SM121-PRIORITY",
       "ZERO-SPILL"
     ],
@@ -3632,6 +3631,34 @@
     ],
     "date": "2026-12-14",
     "notes": "Bank-conflict-free +4-float padded SMEM + hardware SM121 cvt.rn.f16x2.e2m1x2 decode + float4 vectorized SMEM loads & out stores (553.06->550.08 us Run 1, 564.35->551.42 us Run 2, 0 spills)",
+    "origin": "internal"
+  },
+  {
+    "id": "sub-136",
+    "algo": "attention/qsa_prefill_fa2",
+    "challenge": "qsa_prefill_fa2",
+    "category": "attention",
+    "priority": "sm121_priority",
+    "backend": "cuda_sm121",
+    "hardware": "SM121 (DGX Spark GB10)",
+    "kernel_file": "algorithms/attention/qsa_prefill_fa2/backends/cuda_sm121/champion.cu",
+    "contributor": "Olyno",
+    "pr_number": 0,
+    "pr_url": "https://github.com/Olyno/kernel-arena/blob/main/algorithms/attention/qsa_prefill_fa2/backends/cuda_sm121/champion.cu",
+    "latency_us": 637.024,
+    "throughput": "210.7 GB/s",
+    "speedup_x": 1.01,
+    "gain_label": "+1.1% faster",
+    "max_abs_err": 0.00016453,
+    "rel_l2": 0.00024137,
+    "is_champion": true,
+    "badges": [
+      "CHAMPION",
+      "SM121-PRIORITY",
+      "ZERO-SPILL"
+    ],
+    "date": "2026-12-14",
+    "notes": "Split-stage sK/sV cp.async overlap inside 48.0 KiB SMEM + 16B uint4 KV pre-cast stores (651.84->643.36 us Run 1, 644.13->637.02 us Run 2, 0 spills)",
     "origin": "internal"
   }
 ]
