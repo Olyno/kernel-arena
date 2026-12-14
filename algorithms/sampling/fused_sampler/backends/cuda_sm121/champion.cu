@@ -160,6 +160,7 @@ __global__ void __launch_bounds__(256) fused_sampler_stage1_kernel(
         sh_prefix = 0u;
         sh_rem_k = static_cast<uint32_t>(k_cap);
     }
+    sh_hist[tid] = 0u;
 
 #pragma unroll
     for (int off = 16; off > 0; off >>= 1) {
@@ -206,9 +207,6 @@ __global__ void __launch_bounds__(256) fused_sampler_stage1_kernel(
     for (int pass = 0; pass < 4; ++pass) {
         const int shift = 24 - pass * 8;
         const uint32_t hi_mask = (pass == 0) ? 0u : (0xFFFFFFFFu << (32 - pass * 8));
-        sh_hist[tid] = 0u;
-        __syncthreads();
-
         const uint32_t prefix = sh_prefix;
 #pragma unroll
         for (int i = 0; i < kMaxRegElems; ++i) {
@@ -222,6 +220,7 @@ __global__ void __launch_bounds__(256) fused_sampler_stage1_kernel(
         __syncthreads();
 
         const uint32_t cnt = sh_hist[bin_desc];
+        sh_hist[bin_desc] = 0u;
         const uint32_t excl = block_exclusive_desc_scan_256(tid, cnt, sh_warp_totals);
         const uint32_t rem = sh_rem_k;
         if (rem > 0u && excl < rem && excl + cnt >= rem) {
@@ -244,11 +243,10 @@ __global__ void __launch_bounds__(256) fused_sampler_stage1_kernel(
         }
     }
 
-    const uint32_t off_gt = block_exclusive_scan_u32_256(tid, n_gt, sh_warp_totals);
-    const uint32_t off_eq = block_exclusive_scan_u32_256(tid, n_eq, sh_warp_totals);
-
-    uint32_t p_gt = off_gt;
-    uint32_t p_eq = off_eq;
+    const uint32_t packed_off = block_exclusive_scan_u32_256(tid, n_gt | (n_eq << 16), sh_warp_totals);
+    uint32_t p_gt = packed_off & 0xFFFFu;
+    uint32_t p_eq = packed_off >> 16;
+    const int total_gt = k_cap - static_cast<int>(tie_take);
 #pragma unroll
     for (int i = 0; i < kMaxRegElems; ++i) {
         if (i < n_reg) {
@@ -256,7 +254,6 @@ __global__ void __launch_bounds__(256) fused_sampler_stage1_kernel(
             if (o > cutoff_ord) {
                 dst[p_gt++] = fs_ord_to_float(o);
             } else if (o == cutoff_ord && p_eq < tie_take) {
-                const int total_gt = k_cap - static_cast<int>(tie_take);
                 dst[total_gt + p_eq] = fs_ord_to_float(o);
                 ++p_eq;
             }
@@ -293,6 +290,7 @@ __global__ void __launch_bounds__(256) fused_sampler_stage2_kernel(
         sh_prefix = 0u;
         sh_rem_k = static_cast<uint32_t>(k_cap);
     }
+    sh_hist[tid] = 0u;
 
     // Reduce exact global top-1 across S splits
     float gm = (tid < kSplits) ? g_split_max_v[r * kSplits + tid] : -1e30f;
@@ -330,12 +328,16 @@ __global__ void __launch_bounds__(256) fused_sampler_stage2_kernel(
     }
     __syncthreads();
 
-    // Load S * kMaxK = 3072 candidates (12 per thread) into registers
-    const float* __restrict__ cand = g_cand_val + r * kSplits * kMaxK;
+    // Load S * kMaxK = 3072 candidates (3 float4 = 12 floats per thread) into registers
+    const float4* __restrict__ cand4 = reinterpret_cast<const float4*>(g_cand_val + r * kSplits * kMaxK);
     uint32_t c_ords[12];
 #pragma unroll
-    for (int j = 0; j < 12; ++j) {
-        c_ords[j] = fs_float_to_ord(cand[j * 256 + tid]);
+    for (int j = 0; j < 3; ++j) {
+        const float4 v4 = __ldg(cand4 + j * 256 + tid);
+        c_ords[j * 4 + 0] = fs_float_to_ord(v4.x);
+        c_ords[j * 4 + 1] = fs_float_to_ord(v4.y);
+        c_ords[j * 4 + 2] = fs_float_to_ord(v4.z);
+        c_ords[j * 4 + 3] = fs_float_to_ord(v4.w);
     }
 
     const int bin_desc = 255 - tid;
@@ -343,9 +345,6 @@ __global__ void __launch_bounds__(256) fused_sampler_stage2_kernel(
     for (int pass = 0; pass < 4; ++pass) {
         const int shift = 24 - pass * 8;
         const uint32_t hi_mask = (pass == 0) ? 0u : (0xFFFFFFFFu << (32 - pass * 8));
-        sh_hist[tid] = 0u;
-        __syncthreads();
-
         const uint32_t prefix = sh_prefix;
 #pragma unroll
         for (int j = 0; j < 12; ++j) {
@@ -357,6 +356,7 @@ __global__ void __launch_bounds__(256) fused_sampler_stage2_kernel(
         __syncthreads();
 
         const uint32_t cnt = sh_hist[bin_desc];
+        sh_hist[bin_desc] = 0u;
         const uint32_t excl = block_exclusive_desc_scan_256(tid, cnt, sh_warp_totals);
         const uint32_t rem = sh_rem_k;
         if (rem > 0u && excl < rem && excl + cnt >= rem) {
@@ -426,6 +426,7 @@ __global__ void __launch_bounds__(256) fused_sampler_radix_topk_kernel(
         sh_prefix = 0u;
         sh_rem_k = static_cast<uint32_t>(k_cap);
     }
+    sh_hist[tid] = 0u;
     __syncthreads();
 
     float local_m = -1e30f;

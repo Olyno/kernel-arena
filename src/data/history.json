@@ -1440,5 +1440,19 @@
     "contributor": "Olyno",
     "pr_number": 0,
     "origin": "internal"
+  },
+  {
+    "date": "2026-12-14",
+    "label": "SM121 (DGX Spark GB10) sampling/fused_sampler Packed Dual Scan + Barrier-Reduced Histogram + float4 Candidates",
+    "backend": "cuda_sm121",
+    "category": "sampling",
+    "priority": "general",
+    "algo": "sampling/fused_sampler",
+    "challenge": "fused_sampler",
+    "speedup_x": 1.09,
+    "gain_label": "+9.3% faster",
+    "contributor": "Olyno",
+    "pr_number": 0,
+    "origin": "internal"
   }
 ]
