@@ -1650,5 +1650,19 @@
     "contributor": "Olyno",
     "pr_number": 0,
     "origin": "internal"
+  },
+  {
+    "date": "2026-12-14",
+    "label": "SM121 (DGX Spark GB10) quantization/wht_hadamard Half-Warp float4 4-Shuffle WHT-64",
+    "backend": "cuda_sm121",
+    "category": "quantization",
+    "priority": "sm121_priority",
+    "algo": "quantization/wht_hadamard",
+    "challenge": "wht_hadamard",
+    "speedup_x": 1.03,
+    "gain_label": "+2.9% faster",
+    "contributor": "Olyno",
+    "pr_number": 0,
+    "origin": "internal"
   }
 ]

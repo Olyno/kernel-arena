@@ -2184,9 +2184,8 @@
     "gain_label": "+1.2% faster",
     "max_abs_err": 0.0,
     "rel_l2": 0.0,
-    "is_champion": true,
+    "is_champion": false,
     "badges": [
-      "CHAMPION",
       "SM121-PRIORITY",
       "ZERO-SPILL",
       "FREE-GAIN"
@@ -3900,6 +3899,34 @@
     ],
     "date": "2026-12-14",
     "notes": "Unbranched Full4 (nr==4 / nc==4) specialization across gate_up and down kernels + +4-float bank-free SMEM padding + coalesced float4 out stores (556.22->547.10 us Run 1 +1.7%, 556.58->548.29 us Run 2 +1.5%, 0 spills)",
+    "origin": "internal"
+  },
+  {
+    "id": "sub-146",
+    "algo": "quantization/wht_hadamard",
+    "challenge": "wht_hadamard",
+    "category": "quantization",
+    "priority": "sm121_priority",
+    "backend": "cuda_sm121",
+    "hardware": "SM121 (DGX Spark GB10)",
+    "kernel_file": "algorithms/quantization/wht_hadamard/backends/cuda_sm121/champion.cu",
+    "contributor": "Olyno",
+    "pr_number": 0,
+    "pr_url": "https://github.com/Olyno/kernel-arena/blob/main/algorithms/quantization/wht_hadamard/backends/cuda_sm121/champion.cu",
+    "latency_us": 4.416,
+    "throughput": "474.9 GB/s",
+    "speedup_x": 1.03,
+    "gain_label": "+2.9% faster",
+    "max_abs_err": 0.0,
+    "rel_l2": 0.0,
+    "is_champion": true,
+    "badges": [
+      "CHAMPION",
+      "SM121-PRIORITY",
+      "ZERO-SPILL"
+    ],
+    "date": "2026-12-14",
+    "notes": "16-thread half-warp coalesced float4 WHT-64 with in-register 4-point butterfly + 4 shuffle stages (4.608->4.544 us Run 1 +1.4%, 4.544->4.416 us Run 2 +2.9%, 0 spills)",
     "origin": "internal"
   }
 ]
