@@ -2387,9 +2387,8 @@
     "gain_label": "+0.0% faster",
     "max_abs_err": 6e-08,
     "rel_l2": 2e-08,
-    "is_champion": true,
+    "is_champion": false,
     "badges": [
-      "CHAMPION",
       "ENGINE-SYNC",
       "SM121-PRIORITY",
       "ZERO-SPILL"
@@ -2449,6 +2448,35 @@
     ],
     "date": "2026-12-14",
     "notes": "Native C oracle-verified run on ARM Cortex-X925 (verify shape H=64 I=64 P=3)",
+    "origin": "internal"
+  },
+  {
+    "id": "sub-092",
+    "algo": "spec/flagship_microloop",
+    "challenge": "flagship_microloop",
+    "category": "spec",
+    "priority": "sm121_priority",
+    "backend": "cuda_sm121",
+    "hardware": "SM121 (DGX Spark GB10)",
+    "kernel_file": "algorithms/spec/flagship_microloop/backends/cuda_sm121/champion.cu",
+    "contributor": "Olyno",
+    "pr_number": 0,
+    "pr_url": "https://github.com/Olyno/kernel-arena/blob/main/algorithms/spec/flagship_microloop/backends/cuda_sm121/champion.cu",
+    "latency_us": 491.776,
+    "throughput": "238.9 GB/s",
+    "speedup_x": 1.57,
+    "gain_label": "+56.9% faster",
+    "max_abs_err": 3e-08,
+    "rel_l2": 1e-08,
+    "is_champion": true,
+    "badges": [
+      "CHAMPION",
+      "ENGINE-SYNC",
+      "SM121-PRIORITY",
+      "ZERO-SPILL"
+    ],
+    "date": "2026-12-14",
+    "notes": "P-batched KV (4x fewer Wk/Wv loads) + SMEM sh_x dual-row GEMV + barrier-free warp-per-head Dreamer OASIS (771.39 -> 491.78 us, 0 spills, max_abs_err 3e-08)",
     "origin": "internal"
   }
 ]

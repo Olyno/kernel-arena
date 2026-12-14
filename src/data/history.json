@@ -894,5 +894,19 @@
     "contributor": "Olyno",
     "pr_number": 0,
     "origin": "internal"
+  },
+  {
+    "date": "2026-12-14",
+    "label": "SM121 (DGX Spark GB10) spec/flagship_microloop P-Batched KV + Dual-Row SMEM GEMV",
+    "backend": "cuda_sm121",
+    "category": "spec",
+    "priority": "sm121_priority",
+    "algo": "spec/flagship_microloop",
+    "challenge": "flagship_microloop",
+    "speedup_x": 1.57,
+    "gain_label": "+56.9% faster",
+    "contributor": "Olyno",
+    "pr_number": 0,
+    "origin": "internal"
   }
 ]
