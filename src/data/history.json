@@ -1538,5 +1538,19 @@
     "contributor": "Olyno",
     "pr_number": 0,
     "origin": "internal"
+  },
+  {
+    "date": "2026-12-14",
+    "label": "SM121 (DGX Spark GB10) sampling/fused_sampler kSplits=24 (192 CTAs) + Stage-2 Half Candidates",
+    "backend": "cuda_sm121",
+    "category": "sampling",
+    "priority": "general",
+    "algo": "sampling/fused_sampler",
+    "challenge": "fused_sampler",
+    "speedup_x": 1.35,
+    "gain_label": "+34.7% faster",
+    "contributor": "Olyno",
+    "pr_number": 0,
+    "origin": "internal"
   }
 ]

@@ -10,9 +10,9 @@
 namespace {
 
 static constexpr int kMaxRows = 64;
-static constexpr int kSplits = 48;
+static constexpr int kSplits = 24;
 static constexpr int kMaxK = 64;
-static constexpr int kMaxRegElems = 20;  // 5 float4s * 4 -> supports vocab up to 48*256*20 = 245,760
+static constexpr int kMaxRegElems = 32;  // 8 float4s * 4 -> supports vocab up to 24*256*32 = 196,608
 
 __device__ float g_cand_val[kMaxRows * kSplits * kMaxK];
 __device__ float g_split_max_v[kMaxRows * kSplits];
@@ -119,7 +119,7 @@ __global__ void __launch_bounds__(256) fused_sampler_stage1_kernel(
     // Coalesced float4 load into unrolled register slots (1 DRAM read total)
     const int stride4 = (v4_end > v4_start) ? ((v4_end - v4_start + 255) / 256) : 0;
 #pragma unroll
-    for (int it = 0; it < 5; ++it) {
+    for (int it = 0; it < 8; ++it) {
         const int idx4 = v4_start + it * 256 + tid;
         if (idx4 < v4_end) {
             const float4 v4 = __ldg(row4 + idx4);
@@ -328,16 +328,25 @@ __global__ void __launch_bounds__(256) fused_sampler_stage2_kernel(
     }
     __syncthreads();
 
-    // Load S * kMaxK = 3072 candidates (3 float4 = 12 floats per thread) into registers
+    // Load S * kMaxK = 1536 candidates (384 float4s across 256 threads) into registers
     const float4* __restrict__ cand4 = reinterpret_cast<const float4*>(g_cand_val + r * kSplits * kMaxK);
-    uint32_t c_ords[12];
-#pragma unroll
-    for (int j = 0; j < 3; ++j) {
-        const float4 v4 = __ldg(cand4 + j * 256 + tid);
-        c_ords[j * 4 + 0] = fs_float_to_ord(v4.x);
-        c_ords[j * 4 + 1] = fs_float_to_ord(v4.y);
-        c_ords[j * 4 + 2] = fs_float_to_ord(v4.z);
-        c_ords[j * 4 + 3] = fs_float_to_ord(v4.w);
+    uint32_t c_ords[8];
+    const int c_nreg = (tid < 128) ? 8 : 4;
+    {
+        const float4 v0 = __ldg(cand4 + tid);
+        c_ords[0] = fs_float_to_ord(v0.x);
+        c_ords[1] = fs_float_to_ord(v0.y);
+        c_ords[2] = fs_float_to_ord(v0.z);
+        c_ords[3] = fs_float_to_ord(v0.w);
+    }
+    if (tid < 128) {
+        const float4 v1 = __ldg(cand4 + 256 + tid);
+        c_ords[4] = fs_float_to_ord(v1.x);
+        c_ords[5] = fs_float_to_ord(v1.y);
+        c_ords[6] = fs_float_to_ord(v1.z);
+        c_ords[7] = fs_float_to_ord(v1.w);
+    } else {
+        c_ords[4] = c_ords[5] = c_ords[6] = c_ords[7] = 0u;
     }
 
     const int bin_desc = 255 - tid;
@@ -347,10 +356,12 @@ __global__ void __launch_bounds__(256) fused_sampler_stage2_kernel(
         const uint32_t hi_mask = (pass == 0) ? 0u : (0xFFFFFFFFu << (32 - pass * 8));
         const uint32_t prefix = sh_prefix;
 #pragma unroll
-        for (int j = 0; j < 12; ++j) {
-            const uint32_t o = c_ords[j];
-            if (pass == 0 || ((o & hi_mask) == prefix)) {
-                atomicAdd(&sh_hist[(o >> shift) & 0xFFu], 1u);
+        for (int j = 0; j < 8; ++j) {
+            if (j < c_nreg) {
+                const uint32_t o = c_ords[j];
+                if (pass == 0 || ((o & hi_mask) == prefix)) {
+                    atomicAdd(&sh_hist[(o >> shift) & 0xFFu], 1u);
+                }
             }
         }
         __syncthreads();
@@ -373,8 +384,8 @@ __global__ void __launch_bounds__(256) fused_sampler_stage2_kernel(
 
     float local_sum = 0.0f;
 #pragma unroll
-    for (int j = 0; j < 12; ++j) {
-        if (c_ords[j] > cutoff_ord) {
+    for (int j = 0; j < 8; ++j) {
+        if (j < c_nreg && c_ords[j] > cutoff_ord) {
             local_sum += expf((fs_ord_to_float(c_ords[j]) - top1_v) * inv_temp);
         }
     }
@@ -547,7 +558,7 @@ __global__ void __launch_bounds__(256) fused_sampler_radix_topk_kernel(
 extern "C" void fused_sampler_cuda_launch(
     int rows, int vocab, int top_k, float temp, const float* logits, float* out, cudaStream_t stream
 ) {
-    if (rows <= kMaxRows && (vocab & 3) == 0 && vocab >= 256 && vocab <= 245760) {
+    if (rows <= kMaxRows && (vocab & 3) == 0 && vocab >= 256 && vocab <= 196608) {
         fused_sampler_stage1_kernel<<<dim3(kSplits, rows), 256, 0, stream>>>(rows, vocab, top_k, logits);
         fused_sampler_stage2_kernel<<<rows, 256, 0, stream>>>(rows, vocab, top_k, temp, out);
     } else {
