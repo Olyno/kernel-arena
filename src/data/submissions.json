@@ -2590,9 +2590,8 @@
     "gain_label": "+104.7% faster",
     "max_abs_err": 0.00016453,
     "rel_l2": 0.00024137,
-    "is_champion": true,
+    "is_champion": false,
     "badges": [
-      "CHAMPION",
       "SM121-PRIORITY",
       "ZERO-SPILL"
     ],
@@ -2618,9 +2617,8 @@
     "gain_label": "+53.2% faster",
     "max_abs_err": 0.00013872,
     "rel_l2": 0.00039288,
-    "is_champion": true,
+    "is_champion": false,
     "badges": [
-      "CHAMPION",
       "SM121-PRIORITY",
       "ZERO-SPILL"
     ],
@@ -2988,6 +2986,62 @@
     ],
     "date": "2026-12-14",
     "notes": "Streaming __ldcs lm_head_w + 4-row/warp SMEM sx4 reuse + unbranched nr==4 path + 192 CTAs (5161.38 -> 5146.78 us, 0 spills)",
+    "origin": "internal"
+  },
+  {
+    "id": "sub-112",
+    "algo": "attention/qsa_prefill_fa2",
+    "challenge": "qsa_prefill_fa2",
+    "category": "attention",
+    "priority": "sm121_priority",
+    "backend": "cuda_sm121",
+    "hardware": "SM121 (DGX Spark GB10)",
+    "kernel_file": "algorithms/attention/qsa_prefill_fa2/backends/cuda_sm121/champion.cu",
+    "contributor": "Olyno",
+    "pr_number": 0,
+    "pr_url": "https://github.com/Olyno/kernel-arena/blob/main/algorithms/attention/qsa_prefill_fa2/backends/cuda_sm121/champion.cu",
+    "latency_us": 668.096,
+    "throughput": "200.9 GB/s",
+    "speedup_x": 1.21,
+    "gain_label": "+21.3% faster",
+    "max_abs_err": 0.00016453,
+    "rel_l2": 0.00024137,
+    "is_champion": true,
+    "badges": [
+      "CHAMPION",
+      "SM121-PRIORITY",
+      "ZERO-SPILL"
+    ],
+    "date": "2026-12-14",
+    "notes": "FP16 sQ[8][16][128] SMEM frees 32 regs for 2 CTAs/SM occupancy + zero rawKV staging + 2-batch output flush (810.62 -> 668.10 us, 0 spills, max_abs_err 1.65e-4)",
+    "origin": "internal"
+  },
+  {
+    "id": "sub-113",
+    "algo": "recurrence/gdn_prefill_flashqla",
+    "challenge": "gdn_prefill_flashqla",
+    "category": "recurrence",
+    "priority": "sm121_priority",
+    "backend": "cuda_sm121",
+    "hardware": "SM121 (DGX Spark GB10)",
+    "kernel_file": "algorithms/recurrence/gdn_prefill_flashqla/backends/cuda_sm121/champion.cu",
+    "contributor": "Olyno",
+    "pr_number": 0,
+    "pr_url": "https://github.com/Olyno/kernel-arena/blob/main/algorithms/recurrence/gdn_prefill_flashqla/backends/cuda_sm121/champion.cu",
+    "latency_us": 279.808,
+    "throughput": "239.8 GB/s",
+    "speedup_x": 1.17,
+    "gain_label": "+16.7% faster",
+    "max_abs_err": 0.00013872,
+    "rel_l2": 0.00039288,
+    "is_champion": true,
+    "badges": [
+      "CHAMPION",
+      "SM121-PRIORITY",
+      "ZERO-SPILL"
+    ],
+    "date": "2026-12-14",
+    "notes": "fg_swz128 XOR SMEM swizzle + ldmatrix.x4 + in-place __half2 s_ek pre-scale + ldmatrix.x4.trans + ex2.approx (326.62 -> 279.81 us, 0 spills, max_abs_err 1.39e-4)",
     "origin": "internal"
   }
 ]

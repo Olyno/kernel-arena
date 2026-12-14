@@ -1174,5 +1174,33 @@
     "contributor": "Olyno",
     "pr_number": 0,
     "origin": "internal"
+  },
+  {
+    "date": "2026-12-14",
+    "label": "SM121 (DGX Spark GB10) attention/qsa_prefill_fa2 sQ SMEM 2-CTA/SM + Direct Flush",
+    "backend": "cuda_sm121",
+    "category": "attention",
+    "priority": "sm121_priority",
+    "algo": "attention/qsa_prefill_fa2",
+    "challenge": "qsa_prefill_fa2",
+    "speedup_x": 1.21,
+    "gain_label": "+21.3% faster",
+    "contributor": "Olyno",
+    "pr_number": 0,
+    "origin": "internal"
+  },
+  {
+    "date": "2026-12-14",
+    "label": "SM121 (DGX Spark GB10) recurrence/gdn_prefill_flashqla XOR Swizzle + ldmatrix.x4.trans",
+    "backend": "cuda_sm121",
+    "category": "recurrence",
+    "priority": "sm121_priority",
+    "algo": "recurrence/gdn_prefill_flashqla",
+    "challenge": "gdn_prefill_flashqla",
+    "speedup_x": 1.17,
+    "gain_label": "+16.7% faster",
+    "contributor": "Olyno",
+    "pr_number": 0,
+    "origin": "internal"
   }
 ]
