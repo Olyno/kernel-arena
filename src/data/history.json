@@ -1454,5 +1454,19 @@
     "contributor": "Olyno",
     "pr_number": 0,
     "origin": "internal"
+  },
+  {
+    "date": "2026-12-14",
+    "label": "SM121 (DGX Spark GB10) attention/qsa_prefill_fa2 Head-Contiguous FP16 KV Cast + cp.async.ca + 48 KiB Alias",
+    "backend": "cuda_sm121",
+    "category": "attention",
+    "priority": "sm121_priority",
+    "algo": "attention/qsa_prefill_fa2",
+    "challenge": "qsa_prefill_fa2",
+    "speedup_x": 1.01,
+    "gain_label": "+0.9% faster",
+    "contributor": "Olyno",
+    "pr_number": 0,
+    "origin": "internal"
   }
 ]

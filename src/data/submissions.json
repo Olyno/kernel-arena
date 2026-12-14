@@ -3434,9 +3434,8 @@
     "gain_label": "+5.7% faster",
     "max_abs_err": 0.00016453,
     "rel_l2": 0.00024137,
-    "is_champion": true,
+    "is_champion": false,
     "badges": [
-      "CHAMPION",
       "SM121-PRIORITY",
       "ZERO-SPILL"
     ],
@@ -3525,6 +3524,34 @@
     ],
     "date": "2026-12-14",
     "notes": "In-loop sh_hist zeroing eliminating 8 CTAs/row barriers + packed (n_gt|n_eq<<16) dual exclusive scan saving 2 barriers + coalesced float4 candidate loads (23.97 -> 21.92 us across 2 runs, 0 spills)",
+    "origin": "internal"
+  },
+  {
+    "id": "sub-132",
+    "algo": "attention/qsa_prefill_fa2",
+    "challenge": "qsa_prefill_fa2",
+    "category": "attention",
+    "priority": "sm121_priority",
+    "backend": "cuda_sm121",
+    "hardware": "SM121 (DGX Spark GB10)",
+    "kernel_file": "algorithms/attention/qsa_prefill_fa2/backends/cuda_sm121/champion.cu",
+    "contributor": "Olyno",
+    "pr_number": 0,
+    "pr_url": "https://github.com/Olyno/kernel-arena/blob/main/algorithms/attention/qsa_prefill_fa2/backends/cuda_sm121/champion.cu",
+    "latency_us": 647.456,
+    "throughput": "207.3 GB/s",
+    "speedup_x": 1.01,
+    "gain_label": "+0.9% faster",
+    "max_abs_err": 0.00016453,
+    "rel_l2": 0.00024137,
+    "is_champion": true,
+    "badges": [
+      "CHAMPION",
+      "SM121-PRIORITY",
+      "ZERO-SPILL"
+    ],
+    "date": "2026-12-14",
+    "notes": "One-pass FP32->FP16 KV head-contiguous XOR-swizzled pre-cast + 48.0 KiB SMEM (sQScale aliased on sK unlocking stable 2 CTAs/SM) + cp.async.ca direct into sK/sV (653.54 -> 647.46 us across 2 runs, 0 spills)",
     "origin": "internal"
   }
 ]

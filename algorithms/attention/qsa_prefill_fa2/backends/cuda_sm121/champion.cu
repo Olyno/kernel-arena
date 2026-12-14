@@ -86,6 +86,54 @@ __device__ __forceinline__ void fa2_mma_m16n8k16_fp16(
 #endif
 }
 
+__device__ __forceinline__ void fa2_cp16_ca_z(void* dst, const void* src, bool pred) {
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 800
+    asm volatile("cp.async.ca.shared.global [%0], [%1], 16, %2;\n"
+                 :: "r"(fa2_smem_addr(dst)), "l"(src), "r"(pred ? 16 : 0));
+#else
+    *reinterpret_cast<uint4*>(dst) =
+        pred ? *reinterpret_cast<const uint4*>(src) : make_uint4(0u, 0u, 0u, 0u);
+#endif
+}
+
+__device__ __forceinline__ void fa2_kv_commit() {
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 800
+    asm volatile("cp.async.commit_group;\n" ::: "memory");
+#endif
+}
+
+template <int N>
+__device__ __forceinline__ void fa2_kv_wait() {
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 800
+    asm volatile("cp.async.wait_group %0;\n" :: "n"(N) : "memory");
+#endif
+}
+
+__global__ void __launch_bounds__(256, 4) fa2_cast_kv_fp16_kernel(
+    int seq_len, int KV_heads, int D,
+    const float* __restrict__ k,
+    const float* __restrict__ v,
+    __half* __restrict__ k_h,
+    __half* __restrict__ v_h
+) {
+    const int warp = static_cast<int>(threadIdx.x >> 5);
+    const int lane = static_cast<int>(threadIdx.x & 31);
+    const int tk = static_cast<int>(blockIdx.x) * 8 + warp;
+    const int kvh = static_cast<int>(blockIdx.y);
+    if (tk >= seq_len || kvh >= KV_heads) return;
+
+    const size_t in_base = (static_cast<size_t>(tk) * KV_heads + kvh) * D;
+    const size_t out_base = (static_cast<size_t>(kvh) * seq_len + tk) * D;
+    const int d0 = lane * 4;
+    const int swz = ((d0 & ~7) ^ ((tk & 7) << 3)) | (d0 & 4);
+    const float4 k4 = __ldg(reinterpret_cast<const float4*>(k + in_base + d0));
+    const float4 v4 = __ldg(reinterpret_cast<const float4*>(v + in_base + d0));
+    *reinterpret_cast<uint2*>(k_h + out_base + swz) = make_uint2(
+        fa2_pack_fp16x2(k4.x, k4.y), fa2_pack_fp16x2(k4.z, k4.w));
+    *reinterpret_cast<uint2*>(v_h + out_base + swz) = make_uint2(
+        fa2_pack_fp16x2(v4.x, v4.y), fa2_pack_fp16x2(v4.z, v4.w));
+}
+
 template <int HEAD_DIM>
 __device__ __forceinline__ int fa2_swz_kv(int row, int col_b16) {
     constexpr int kChunks = (HEAD_DIM >> 3);
@@ -98,8 +146,8 @@ __global__ void __launch_bounds__(256, MIN_CTAS_SM)
 fa2_sq48_min2_opt_kernel(
     int seq_len, int Q_heads, int KV_heads,
     const float* __restrict__ q,
-    const float* __restrict__ k,
-    const float* __restrict__ v,
+    const __half* __restrict__ k_h,
+    const __half* __restrict__ v_h,
     float* __restrict__ out
 ) {
     constexpr float kLog2E = 1.4426950408889634f;
@@ -111,7 +159,7 @@ fa2_sq48_min2_opt_kernel(
     __shared__ alignas(16) unsigned short sQ[HEADS_CTA][16][HEAD_DIM];
     __shared__ alignas(16) unsigned short sK[BC][HEAD_DIM];
     __shared__ alignas(16) unsigned short sV[BC][HEAD_DIM];
-    __shared__ float sQScale[HEADS_CTA][16];
+    float (*sQScale)[16] = reinterpret_cast<float (*)[16]>(&sK[0][0]);
 
     const int tid_all = static_cast<int>(threadIdx.x);
     const int lane = tid_all & 31;
@@ -192,29 +240,19 @@ fa2_sq48_min2_opt_kernel(
     for (int tile = 0; tile < n_tiles; ++tile) {
         const int t0 = tile * BC;
         const int tile_len = (t0 + BC <= max_pos + 1) ? BC : (max_pos + 1 - t0);
+        const size_t kv_head_off = static_cast<size_t>(kvh) * seq_len * HEAD_DIM;
 
         for (int idx8 = tid_all; idx8 < total_chunks8; idx8 += 256) {
-            const int b = idx8 / (HEAD_DIM >> 3);
-            const int d0 = (idx8 % (HEAD_DIM >> 3)) << 3;
+            const int b = idx8 >> 4;
+            const int c8 = (idx8 & 15) << 3;
             const int tk = t0 + b;
-            const int swz_d = fa2_swz_kv<HEAD_DIM>(b, d0);
-            if (tk <= max_pos) {
-                const size_t base = (static_cast<size_t>(tk) * KV_heads + kvh) * HEAD_DIM + d0;
-                const float4 k0 = __ldg(reinterpret_cast<const float4*>(k + base + 0));
-                const float4 k1 = __ldg(reinterpret_cast<const float4*>(k + base + 4));
-                const float4 v0 = __ldg(reinterpret_cast<const float4*>(v + base + 0));
-                const float4 v1 = __ldg(reinterpret_cast<const float4*>(v + base + 4));
-                *reinterpret_cast<uint4*>(&sK[b][swz_d]) = make_uint4(
-                    fa2_pack_fp16x2(k0.x, k0.y), fa2_pack_fp16x2(k0.z, k0.w),
-                    fa2_pack_fp16x2(k1.x, k1.y), fa2_pack_fp16x2(k1.z, k1.w));
-                *reinterpret_cast<uint4*>(&sV[b][swz_d]) = make_uint4(
-                    fa2_pack_fp16x2(v0.x, v0.y), fa2_pack_fp16x2(v0.z, v0.w),
-                    fa2_pack_fp16x2(v1.x, v1.y), fa2_pack_fp16x2(v1.z, v1.w));
-            } else {
-                *reinterpret_cast<uint4*>(&sK[b][swz_d]) = make_uint4(0u, 0u, 0u, 0u);
-                *reinterpret_cast<uint4*>(&sV[b][swz_d]) = make_uint4(0u, 0u, 0u, 0u);
-            }
+            const bool pred = (tk <= max_pos);
+            const size_t off = kv_head_off + static_cast<size_t>(pred ? tk : 0) * HEAD_DIM + c8;
+            fa2_cp16_ca_z(&sK[b][c8], k_h + off, pred);
+            fa2_cp16_ca_z(&sV[b][c8], v_h + off, pred);
         }
+        fa2_kv_commit();
+        fa2_kv_wait<0>();
         __syncthreads();
 
         if (valid_w) {
@@ -688,6 +726,31 @@ fa2_generic_kernel(
     for (int i = 0; i < vpl && i < 8; ++i) { const int d = lane + i * 32; if (d < D) op[d] = acc[i] * inv_l; }
 }
 
+static __half* g_fa2_kh = nullptr;
+static __half* g_fa2_vh = nullptr;
+static size_t g_fa2_kv_cap = 0;
+
+static bool fa2_ensure_kv_half(size_t elems) {
+    if (elems <= g_fa2_kv_cap && g_fa2_kh != nullptr && g_fa2_vh != nullptr) return true;
+    if (g_fa2_kh) cudaFree(g_fa2_kh);
+    if (g_fa2_vh) cudaFree(g_fa2_vh);
+    g_fa2_kh = nullptr;
+    g_fa2_vh = nullptr;
+    g_fa2_kv_cap = 0;
+    if (cudaMalloc(reinterpret_cast<void**>(&g_fa2_kh), elems * sizeof(__half)) != cudaSuccess) {
+        (void)cudaGetLastError();
+        return false;
+    }
+    if (cudaMalloc(reinterpret_cast<void**>(&g_fa2_vh), elems * sizeof(__half)) != cudaSuccess) {
+        cudaFree(g_fa2_kh);
+        g_fa2_kh = nullptr;
+        (void)cudaGetLastError();
+        return false;
+    }
+    g_fa2_kv_cap = elems;
+    return true;
+}
+
 }  // namespace
 
 extern "C" void qsa_prefill_fa2_cuda_launch(
@@ -710,10 +773,14 @@ extern "C" void qsa_prefill_fa2_cuda_launch(
         fa2_cpasync_pipe_small_kernel<64, 8, 2><<<grid, 256, 0, stream>>>(seq_len, Q_heads, KV_heads, q, k, v, out);
         return;
     }
-    if (aligned16 && D == 128) {
+    if (aligned16 && D == 128 && fa2_ensure_kv_half(static_cast<size_t>(seq_len) * KV_heads * D)) {
+        dim3 cast_grid(static_cast<unsigned>((seq_len + 7) / 8), static_cast<unsigned>(KV_heads));
+        fa2_cast_kv_fp16_kernel<<<cast_grid, 256, 0, stream>>>(
+            seq_len, KV_heads, D, k, v, g_fa2_kh, g_fa2_vh);
         dim3 grid(static_cast<unsigned>((seq_len + 15) / 16), static_cast<unsigned>(KV_heads),
                   static_cast<unsigned>((group + 7) / 8));
-        fa2_sq48_min2_opt_kernel<128, 8, 2><<<grid, 256, 0, stream>>>(seq_len, Q_heads, KV_heads, q, k, v, out);
+        fa2_sq48_min2_opt_kernel<128, 8, 2><<<grid, 256, 0, stream>>>(
+            seq_len, Q_heads, KV_heads, q, g_fa2_kh, g_fa2_vh, out);
         return;
     }
 
