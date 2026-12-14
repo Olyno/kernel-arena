@@ -1636,5 +1636,19 @@
     "contributor": "Olyno",
     "pr_number": 0,
     "origin": "internal"
+  },
+  {
+    "date": "2026-12-14",
+    "label": "SM121 (DGX Spark GB10) moe/grouped_moe_fp4 Unbranched Full4 Specialization",
+    "backend": "cuda_sm121",
+    "category": "moe",
+    "priority": "sm121_priority",
+    "algo": "moe/grouped_moe_fp4",
+    "challenge": "grouped_moe_fp4",
+    "speedup_x": 1.02,
+    "gain_label": "+1.5% faster",
+    "contributor": "Olyno",
+    "pr_number": 0,
+    "origin": "internal"
   }
 ]

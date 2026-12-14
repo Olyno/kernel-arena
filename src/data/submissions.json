@@ -3615,9 +3615,8 @@
     "gain_label": "+2.3% faster",
     "max_abs_err": 9.5e-07,
     "rel_l2": 1.9e-07,
-    "is_champion": true,
+    "is_champion": false,
     "badges": [
-      "CHAMPION",
       "SM121-PRIORITY",
       "ZERO-SPILL"
     ],
@@ -3873,6 +3872,34 @@
     ],
     "date": "2026-12-14",
     "notes": "Pre-populated 256-entry SMEM E2M1x2->FP16x2 LUT + __half2 sx[2048] + persistent 96-CTA warp-strided 2-row ILP with __ldcs uint4 w_packed & float2 scales (162.14->157.76 us Run 1 +2.8%, 155.81->152.86 us Run 2 +1.9%, 0 spills)",
+    "origin": "internal"
+  },
+  {
+    "id": "sub-145",
+    "algo": "moe/grouped_moe_fp4",
+    "challenge": "grouped_moe_fp4",
+    "category": "moe",
+    "priority": "sm121_priority",
+    "backend": "cuda_sm121",
+    "hardware": "SM121 (DGX Spark GB10)",
+    "kernel_file": "algorithms/moe/grouped_moe_fp4/backends/cuda_sm121/champion.cu",
+    "contributor": "Olyno",
+    "pr_number": 0,
+    "pr_url": "https://github.com/Olyno/kernel-arena/blob/main/algorithms/moe/grouped_moe_fp4/backends/cuda_sm121/champion.cu",
+    "latency_us": 548.288,
+    "throughput": "30.6 GB/s",
+    "speedup_x": 1.02,
+    "gain_label": "+1.5% faster",
+    "max_abs_err": 9.5e-07,
+    "rel_l2": 1.9e-07,
+    "is_champion": true,
+    "badges": [
+      "CHAMPION",
+      "SM121-PRIORITY",
+      "ZERO-SPILL"
+    ],
+    "date": "2026-12-14",
+    "notes": "Unbranched Full4 (nr==4 / nc==4) specialization across gate_up and down kernels + +4-float bank-free SMEM padding + coalesced float4 out stores (556.22->547.10 us Run 1 +1.7%, 556.58->548.29 us Run 2 +1.5%, 0 spills)",
     "origin": "internal"
   }
 ]
