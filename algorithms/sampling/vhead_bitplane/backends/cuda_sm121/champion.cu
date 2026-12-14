@@ -1,6 +1,7 @@
-// SM121 Challenger (`vhead_warp_f4_splitv`) for sampling/vhead_bitplane:
-// Coalesced float4 __ldg warp dot-product across dim with multi-row register reuse
-// (reads lm_head_w ONCE for up to 4 rows!) + all-SM split-vocab ordered-64b atomicMax.
+// SM121 Challenger (`vhead_contig_ilp2`) for sampling/vhead_bitplane:
+// Contiguous vocab range partitioning per CTA (eliminating 12 MB inter-step
+// warp stride jumps for DRAM row-buffer locality) + 2-vocab-row register ILP
+// across dim + preferred max-SMEM carveout for multi-CTA occupancy, 0 spills.
 #include <cuda_runtime.h>
 #include <stdint.h>
 
@@ -35,12 +36,11 @@ __global__ void vh_init_best_kernel(int rows) {
     }
 }
 
-__global__ void __launch_bounds__(256) vh_warp_f4_splitv_kernel(
+__global__ void __launch_bounds__(128) vh_contig_ilp2_kernel(
     int rows, int vocab, int dim,
     const float* __restrict__ x,
     const float* __restrict__ lm_head_w
 ) {
-    // Handles chunks of up to 4 rows in one weight sweep so DRAM reads drop 4x
     const int row_base = static_cast<int>(blockIdx.y) * 4;
     const int rem_rows = rows - row_base;
     const int nr = (rem_rows > 4) ? 4 : rem_rows;
@@ -49,74 +49,142 @@ __global__ void __launch_bounds__(256) vh_warp_f4_splitv_kernel(
     const int tid = static_cast<int>(threadIdx.x);
     const int lane = tid & 31;
     const int warp = tid >> 5;
-    const int global_warp = static_cast<int>(blockIdx.x) * 8 + warp;
-    const int total_warps = static_cast<int>(gridDim.x) * 8;
 
     extern __shared__ float sh_x[];
+    const int dim4 = dim >> 2;
+    float4* __restrict__ sx4 = reinterpret_cast<float4*>(sh_x);
     for (int r = 0; r < nr; ++r) {
-        const float* xr = x + static_cast<size_t>(row_base + r) * dim;
-        float* sr = sh_x + static_cast<size_t>(r) * dim;
-        for (int d = tid; d < dim; d += 256) {
-            sr[d] = __ldg(xr + d);
+        const float4* __restrict__ xr4 = reinterpret_cast<const float4*>(
+            x + static_cast<size_t>(row_base + r) * dim);
+        float4* __restrict__ sr4 = sx4 + static_cast<size_t>(r) * dim4;
+        for (int d4 = tid; d4 < dim4; d4 += 128) {
+            sr4[d4] = __ldg(xr4 + d4);
         }
     }
     __syncthreads();
 
+    const int n_blocks_v = static_cast<int>(gridDim.x);
+    const int chunk = (vocab + n_blocks_v - 1) / n_blocks_v;
+    const int v_start = static_cast<int>(blockIdx.x) * chunk;
+    const int v_end_raw = v_start + chunk;
+    const int v_end = (v_end_raw < vocab) ? v_end_raw : vocab;
+
     float best_v[4] = {-1e30f, -1e30f, -1e30f, -1e30f};
     int best_id[4] = {0x7fffffff, 0x7fffffff, 0x7fffffff, 0x7fffffff};
 
-    const int dim4 = dim >> 2;
-    const float4* __restrict__ sx4 = reinterpret_cast<const float4*>(sh_x);
     const float4* __restrict__ w4_base = reinterpret_cast<const float4*>(lm_head_w);
 
-    for (int v = global_warp; v < vocab; v += total_warps) {
-        const float4* __restrict__ wv4 = w4_base + static_cast<size_t>(v) * dim4;
-        float acc0 = 0.0f, acc1 = 0.0f, acc2 = 0.0f, acc3 = 0.0f;
+    int v = v_start + warp * 2;
+    const int step = 8;
+    for (; v + 1 < v_end; v += step) {
+        const float4* __restrict__ wa = w4_base + static_cast<size_t>(v) * dim4;
+        const float4* __restrict__ wb = wa + dim4;
+        float a0 = 0.0f, a1 = 0.0f, a2 = 0.0f, a3 = 0.0f;
+        float b0 = 0.0f, b1 = 0.0f, b2 = 0.0f, b3 = 0.0f;
         for (int d4 = lane; d4 < dim4; d4 += 32) {
-            const float4 wv = __ldg(wv4 + d4);
+            const float4 wva = __ldg(wa + d4);
+            const float4 wvb = __ldg(wb + d4);
             const float4 x0 = sx4[d4];
-            acc0 = fmaf(x0.x, wv.x, acc0);
-            acc0 = fmaf(x0.y, wv.y, acc0);
-            acc0 = fmaf(x0.z, wv.z, acc0);
-            acc0 = fmaf(x0.w, wv.w, acc0);
+            a0 = fmaf(x0.x, wva.x, a0); a0 = fmaf(x0.y, wva.y, a0);
+            a0 = fmaf(x0.z, wva.z, a0); a0 = fmaf(x0.w, wva.w, a0);
+            b0 = fmaf(x0.x, wvb.x, b0); b0 = fmaf(x0.y, wvb.y, b0);
+            b0 = fmaf(x0.z, wvb.z, b0); b0 = fmaf(x0.w, wvb.w, b0);
             if (nr > 1) {
                 const float4 x1 = sx4[dim4 + d4];
-                acc1 = fmaf(x1.x, wv.x, acc1);
-                acc1 = fmaf(x1.y, wv.y, acc1);
-                acc1 = fmaf(x1.z, wv.z, acc1);
-                acc1 = fmaf(x1.w, wv.w, acc1);
+                a1 = fmaf(x1.x, wva.x, a1); a1 = fmaf(x1.y, wva.y, a1);
+                a1 = fmaf(x1.z, wva.z, a1); a1 = fmaf(x1.w, wva.w, a1);
+                b1 = fmaf(x1.x, wvb.x, b1); b1 = fmaf(x1.y, wvb.y, b1);
+                b1 = fmaf(x1.z, wvb.z, b1); b1 = fmaf(x1.w, wvb.w, b1);
             }
             if (nr > 2) {
                 const float4 x2 = sx4[2 * dim4 + d4];
-                acc2 = fmaf(x2.x, wv.x, acc2);
-                acc2 = fmaf(x2.y, wv.y, acc2);
-                acc2 = fmaf(x2.z, wv.z, acc2);
-                acc2 = fmaf(x2.w, wv.w, acc2);
+                a2 = fmaf(x2.x, wva.x, a2); a2 = fmaf(x2.y, wva.y, a2);
+                a2 = fmaf(x2.z, wva.z, a2); a2 = fmaf(x2.w, wva.w, a2);
+                b2 = fmaf(x2.x, wvb.x, b2); b2 = fmaf(x2.y, wvb.y, b2);
+                b2 = fmaf(x2.z, wvb.z, b2); b2 = fmaf(x2.w, wvb.w, b2);
             }
             if (nr > 3) {
                 const float4 x3 = sx4[3 * dim4 + d4];
-                acc3 = fmaf(x3.x, wv.x, acc3);
-                acc3 = fmaf(x3.y, wv.y, acc3);
-                acc3 = fmaf(x3.z, wv.z, acc3);
-                acc3 = fmaf(x3.w, wv.w, acc3);
+                a3 = fmaf(x3.x, wva.x, a3); a3 = fmaf(x3.y, wva.y, a3);
+                a3 = fmaf(x3.z, wva.z, a3); a3 = fmaf(x3.w, wva.w, a3);
+                b3 = fmaf(x3.x, wvb.x, b3); b3 = fmaf(x3.y, wvb.y, b3);
+                b3 = fmaf(x3.z, wvb.z, b3); b3 = fmaf(x3.w, wvb.w, b3);
             }
         }
 #pragma unroll
         for (int off = 16; off > 0; off >>= 1) {
-            acc0 += __shfl_xor_sync(0xffffffffu, acc0, off);
-            if (nr > 1) acc1 += __shfl_xor_sync(0xffffffffu, acc1, off);
-            if (nr > 2) acc2 += __shfl_xor_sync(0xffffffffu, acc2, off);
-            if (nr > 3) acc3 += __shfl_xor_sync(0xffffffffu, acc3, off);
+            a0 += __shfl_xor_sync(0xffffffffu, a0, off);
+            b0 += __shfl_xor_sync(0xffffffffu, b0, off);
+            if (nr > 1) {
+                a1 += __shfl_xor_sync(0xffffffffu, a1, off);
+                b1 += __shfl_xor_sync(0xffffffffu, b1, off);
+            }
+            if (nr > 2) {
+                a2 += __shfl_xor_sync(0xffffffffu, a2, off);
+                b2 += __shfl_xor_sync(0xffffffffu, b2, off);
+            }
+            if (nr > 3) {
+                a3 += __shfl_xor_sync(0xffffffffu, a3, off);
+                b3 += __shfl_xor_sync(0xffffffffu, b3, off);
+            }
         }
         if (lane == 0) {
-            if (acc0 > best_v[0] || (acc0 == best_v[0] && v < best_id[0])) { best_v[0] = acc0; best_id[0] = v; }
-            if (nr > 1 && (acc1 > best_v[1] || (acc1 == best_v[1] && v < best_id[1]))) { best_v[1] = acc1; best_id[1] = v; }
-            if (nr > 2 && (acc2 > best_v[2] || (acc2 == best_v[2] && v < best_id[2]))) { best_v[2] = acc2; best_id[2] = v; }
-            if (nr > 3 && (acc3 > best_v[3] || (acc3 == best_v[3] && v < best_id[3]))) { best_v[3] = acc3; best_id[3] = v; }
+            if (a0 > best_v[0] || (a0 == best_v[0] && v < best_id[0])) { best_v[0] = a0; best_id[0] = v; }
+            if (b0 > best_v[0] || (b0 == best_v[0] && (v + 1) < best_id[0])) { best_v[0] = b0; best_id[0] = v + 1; }
+            if (nr > 1) {
+                if (a1 > best_v[1] || (a1 == best_v[1] && v < best_id[1])) { best_v[1] = a1; best_id[1] = v; }
+                if (b1 > best_v[1] || (b1 == best_v[1] && (v + 1) < best_id[1])) { best_v[1] = b1; best_id[1] = v + 1; }
+            }
+            if (nr > 2) {
+                if (a2 > best_v[2] || (a2 == best_v[2] && v < best_id[2])) { best_v[2] = a2; best_id[2] = v; }
+                if (b2 > best_v[2] || (b2 == best_v[2] && (v + 1) < best_id[2])) { best_v[2] = b2; best_id[2] = v + 1; }
+            }
+            if (nr > 3) {
+                if (a3 > best_v[3] || (a3 == best_v[3] && v < best_id[3])) { best_v[3] = a3; best_id[3] = v; }
+                if (b3 > best_v[3] || (b3 == best_v[3] && (v + 1) < best_id[3])) { best_v[3] = b3; best_id[3] = v + 1; }
+            }
+        }
+    }
+    if (v < v_end) {
+        const float4* __restrict__ wa = w4_base + static_cast<size_t>(v) * dim4;
+        float a0 = 0.0f, a1 = 0.0f, a2 = 0.0f, a3 = 0.0f;
+        for (int d4 = lane; d4 < dim4; d4 += 32) {
+            const float4 wva = __ldg(wa + d4);
+            const float4 x0 = sx4[d4];
+            a0 = fmaf(x0.x, wva.x, a0); a0 = fmaf(x0.y, wva.y, a0);
+            a0 = fmaf(x0.z, wva.z, a0); a0 = fmaf(x0.w, wva.w, a0);
+            if (nr > 1) {
+                const float4 x1 = sx4[dim4 + d4];
+                a1 = fmaf(x1.x, wva.x, a1); a1 = fmaf(x1.y, wva.y, a1);
+                a1 = fmaf(x1.z, wva.z, a1); a1 = fmaf(x1.w, wva.w, a1);
+            }
+            if (nr > 2) {
+                const float4 x2 = sx4[2 * dim4 + d4];
+                a2 = fmaf(x2.x, wva.x, a2); a2 = fmaf(x2.y, wva.y, a2);
+                a2 = fmaf(x2.z, wva.z, a2); a2 = fmaf(x2.w, wva.w, a2);
+            }
+            if (nr > 3) {
+                const float4 x3 = sx4[3 * dim4 + d4];
+                a3 = fmaf(x3.x, wva.x, a3); a3 = fmaf(x3.y, wva.y, a3);
+                a3 = fmaf(x3.z, wva.z, a3); a3 = fmaf(x3.w, wva.w, a3);
+            }
+        }
+#pragma unroll
+        for (int off = 16; off > 0; off >>= 1) {
+            a0 += __shfl_xor_sync(0xffffffffu, a0, off);
+            if (nr > 1) a1 += __shfl_xor_sync(0xffffffffu, a1, off);
+            if (nr > 2) a2 += __shfl_xor_sync(0xffffffffu, a2, off);
+            if (nr > 3) a3 += __shfl_xor_sync(0xffffffffu, a3, off);
+        }
+        if (lane == 0) {
+            if (a0 > best_v[0] || (a0 == best_v[0] && v < best_id[0])) { best_v[0] = a0; best_id[0] = v; }
+            if (nr > 1 && (a1 > best_v[1] || (a1 == best_v[1] && v < best_id[1]))) { best_v[1] = a1; best_id[1] = v; }
+            if (nr > 2 && (a2 > best_v[2] || (a2 == best_v[2] && v < best_id[2]))) { best_v[2] = a2; best_id[2] = v; }
+            if (nr > 3 && (a3 > best_v[3] || (a3 == best_v[3] && v < best_id[3]))) { best_v[3] = a3; best_id[3] = v; }
         }
     }
 
-    __shared__ uint64_t sh_warp_best[4][8];
+    __shared__ uint64_t sh_warp_best[4][4];
     if (lane == 0) {
         for (int r = 0; r < nr; ++r) {
             sh_warp_best[r][warp] = vh_pack_best(best_v[r], best_id[r]);
@@ -126,7 +194,7 @@ __global__ void __launch_bounds__(256) vh_warp_f4_splitv_kernel(
 
     if (warp < nr && lane == 0) {
         uint64_t blk_best = sh_warp_best[warp][0];
-        for (int w = 1; w < 8; ++w) {
+        for (int w = 1; w < 4; ++w) {
             const uint64_t cand = sh_warp_best[warp][w];
             if (cand > blk_best) blk_best = cand;
         }
@@ -197,12 +265,18 @@ __global__ void __launch_bounds__(256) vh_fallback_kernel(
 extern "C" void vhead_bitplane_cuda_launch(
     int rows, int vocab, int dim, const float* x, const float* lm_head_w, float* out, cudaStream_t stream
 ) {
-    if (rows <= kMaxBatchedRows && (dim & 3) == 0 && static_cast<size_t>(dim) * 4u <= 9216u) {
+    if (rows <= kMaxBatchedRows && (dim & 3) == 0 && static_cast<size_t>(dim) * 4u <= 12288u) {
+        static int carve_configured = 0;
+        if (!carve_configured) {
+            cudaFuncSetAttribute(vh_contig_ilp2_kernel, cudaFuncAttributePreferredSharedMemoryCarveout,
+                                 cudaSharedmemCarveoutMaxShared);
+            carve_configured = 1;
+        }
         vh_init_best_kernel<<<1, rows, 0, stream>>>(rows);
         const int row_groups = (rows + 3) / 4;
-        const int grid_v = (vocab >= 4096) ? 192 : ((vocab + 7) / 8);
+        const int grid_v = (vocab >= 4096) ? 384 : ((vocab + 7) / 8);
         const size_t smem = static_cast<size_t>((rows < 4 ? rows : 4) * dim) * sizeof(float);
-        vh_warp_f4_splitv_kernel<<<dim3(grid_v, row_groups), 256, smem, stream>>>(
+        vh_contig_ilp2_kernel<<<dim3(grid_v, row_groups), 128, smem, stream>>>(
             rows, vocab, dim, x, lm_head_w
         );
         vh_finalize_kernel<<<1, rows, 0, stream>>>(rows, out);

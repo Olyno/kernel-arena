@@ -908,5 +908,61 @@
     "contributor": "Olyno",
     "pr_number": 0,
     "origin": "internal"
+  },
+  {
+    "date": "2026-12-14",
+    "label": "SM121 (DGX Spark GB10) vision_media/dit_video_attn MMA Tensor Core + cp.async BR=128",
+    "backend": "cuda_sm121",
+    "category": "vision_media",
+    "priority": "sm121_priority",
+    "algo": "vision_media/dit_video_attn",
+    "challenge": "dit_video_attn",
+    "speedup_x": 13.13,
+    "gain_label": "+1213.1% faster",
+    "contributor": "Olyno",
+    "pr_number": 0,
+    "origin": "internal"
+  },
+  {
+    "date": "2026-12-14",
+    "label": "SM121 (DGX Spark GB10) moe/grouped_moe_fp4 uint4 32-nibble ILP4 Atomic-Free",
+    "backend": "cuda_sm121",
+    "category": "moe",
+    "priority": "sm121_priority",
+    "algo": "moe/grouped_moe_fp4",
+    "challenge": "grouped_moe_fp4",
+    "speedup_x": 2.6,
+    "gain_label": "+159.9% faster",
+    "contributor": "Olyno",
+    "pr_number": 0,
+    "origin": "internal"
+  },
+  {
+    "date": "2026-12-14",
+    "label": "SM121 (DGX Spark GB10) sampling/fused_sampler Single-Scan 48-Split Register Radix",
+    "backend": "cuda_sm121",
+    "category": "sampling",
+    "priority": "general",
+    "algo": "sampling/fused_sampler",
+    "challenge": "fused_sampler",
+    "speedup_x": 7.53,
+    "gain_label": "+652.8% faster",
+    "contributor": "Olyno",
+    "pr_number": 0,
+    "origin": "internal"
+  },
+  {
+    "date": "2026-12-14",
+    "label": "SM121 (DGX Spark GB10) sampling/vhead_bitplane Contiguous 2-Row Vocab ILP",
+    "backend": "cuda_sm121",
+    "category": "sampling",
+    "priority": "sm121_priority",
+    "algo": "sampling/vhead_bitplane",
+    "challenge": "vhead_bitplane",
+    "speedup_x": 1.01,
+    "gain_label": "+0.9% faster",
+    "contributor": "Olyno",
+    "pr_number": 0,
+    "origin": "internal"
   }
 ]
