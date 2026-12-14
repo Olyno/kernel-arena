@@ -1496,5 +1496,19 @@
     "contributor": "Olyno",
     "pr_number": 0,
     "origin": "internal"
+  },
+  {
+    "date": "2026-12-14",
+    "label": "SM121 (DGX Spark GB10) moe/grouped_moe_fp4 Bank-Free SMEM + Hardware cvt.f16x2.e2m1x2 + float4 Stores",
+    "backend": "cuda_sm121",
+    "category": "moe",
+    "priority": "sm121_priority",
+    "algo": "moe/grouped_moe_fp4",
+    "challenge": "grouped_moe_fp4",
+    "speedup_x": 1.02,
+    "gain_label": "+2.3% faster",
+    "contributor": "Olyno",
+    "pr_number": 0,
+    "origin": "internal"
   }
 ]

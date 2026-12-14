@@ -2506,9 +2506,8 @@
     "gain_label": "+159.9% faster",
     "max_abs_err": 9.5e-07,
     "rel_l2": 1.9e-07,
-    "is_champion": true,
+    "is_champion": false,
     "badges": [
-      "CHAMPION",
       "ZERO-SPILL",
       "SM121-PRIORITY"
     ],
@@ -3605,6 +3604,34 @@
     ],
     "date": "2026-12-14",
     "notes": "One-pass pre-swizzled FP32->FP16 activation cast into L2-resident buffer + cp.async.ca directly into sA (64.90->48.19 us Run 1, 62.75->46.40 us Run 2, 0 spills)",
+    "origin": "internal"
+  },
+  {
+    "id": "sub-135",
+    "algo": "moe/grouped_moe_fp4",
+    "challenge": "grouped_moe_fp4",
+    "category": "moe",
+    "priority": "sm121_priority",
+    "backend": "cuda_sm121",
+    "hardware": "SM121 (DGX Spark GB10)",
+    "kernel_file": "algorithms/moe/grouped_moe_fp4/backends/cuda_sm121/champion.cu",
+    "contributor": "Olyno",
+    "pr_number": 0,
+    "pr_url": "https://github.com/Olyno/kernel-arena/blob/main/algorithms/moe/grouped_moe_fp4/backends/cuda_sm121/champion.cu",
+    "latency_us": 551.424,
+    "throughput": "30.4 GB/s",
+    "speedup_x": 1.02,
+    "gain_label": "+2.3% faster",
+    "max_abs_err": 9.5e-07,
+    "rel_l2": 1.9e-07,
+    "is_champion": true,
+    "badges": [
+      "CHAMPION",
+      "SM121-PRIORITY",
+      "ZERO-SPILL"
+    ],
+    "date": "2026-12-14",
+    "notes": "Bank-conflict-free +4-float padded SMEM + hardware SM121 cvt.rn.f16x2.e2m1x2 decode + float4 vectorized SMEM loads & out stores (553.06->550.08 us Run 1, 564.35->551.42 us Run 2, 0 spills)",
     "origin": "internal"
   }
 ]

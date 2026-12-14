@@ -1,7 +1,8 @@
-// SM121 Challenger v5 (`grouped_moe_warp_ilp_u4`) for moe/grouped_moe_fp4:
-// Combines challenger_warp_ilp's atomic-free SMEM layout with uint4 (32 FP4
-// nibbles = 2 groups per transaction) + float2 scale loads and 4 cols/warp,
-// zero spills.
+// SM121 Challenger (`grouped_moe_hw_bankfree`) for moe/grouped_moe_fp4:
+// Eliminates 32-way SMEM bank conflicts via +4-float bank padding per 32-float chunk +
+// hardware SM121 cvt.rn.f16x2.e2m1x2 vector decode (replacing scalar 16-entry LUT lookups) +
+// vectorized float4 SMEM loads and coalesced out stores, zero spills.
+#include <cuda_fp16.h>
 #include <cuda_runtime.h>
 #include <math.h>
 #include <stdint.h>
@@ -19,32 +20,52 @@ __device__ __forceinline__ float gmoe_e2m1(uint32_t nib) {
     return kLut[nib & 0x0Fu];
 }
 
-__device__ __forceinline__ float gmoe_dot_u2_f4(
+__device__ __forceinline__ float2 gmoe_e2m1x2_f2(unsigned low8) {
+#if defined(__CUDA_ARCH__) && (__CUDA_ARCH__ >= 1200) && defined(__CUDA_ARCH_FEAT_SM121_ALL)
+    unsigned raw = 0u;
+    asm("{ .reg .b8 s; cvt.u8.u32 s, %1; cvt.rn.f16x2.e2m1x2 %0, s; }"
+        : "=r"(raw)
+        : "r"(low8));
+    return __half22float2(*reinterpret_cast<const __half2*>(&raw));
+#else
+    return make_float2(gmoe_e2m1(low8 & 0xFu), gmoe_e2m1((low8 >> 4) & 0xFu));
+#endif
+}
+
+__device__ __forceinline__ float gmoe_dot_u2_f4_hw(
     uint2 w2,
     float4 a0, float4 a1, float4 a2, float4 a3
 ) {
     const uint32_t lo = w2.x;
     const uint32_t hi = w2.y;
-    float s = gmoe_e2m1(lo) * a0.x;
-    s = fmaf(gmoe_e2m1(lo >> 4), a0.y, s);
-    s = fmaf(gmoe_e2m1(lo >> 8), a0.z, s);
-    s = fmaf(gmoe_e2m1(lo >> 12), a0.w, s);
-    s = fmaf(gmoe_e2m1(lo >> 16), a1.x, s);
-    s = fmaf(gmoe_e2m1(lo >> 20), a1.y, s);
-    s = fmaf(gmoe_e2m1(lo >> 24), a1.z, s);
-    s = fmaf(gmoe_e2m1(lo >> 28), a1.w, s);
-    s = fmaf(gmoe_e2m1(hi), a2.x, s);
-    s = fmaf(gmoe_e2m1(hi >> 4), a2.y, s);
-    s = fmaf(gmoe_e2m1(hi >> 8), a2.z, s);
-    s = fmaf(gmoe_e2m1(hi >> 12), a2.w, s);
-    s = fmaf(gmoe_e2m1(hi >> 16), a3.x, s);
-    s = fmaf(gmoe_e2m1(hi >> 20), a3.y, s);
-    s = fmaf(gmoe_e2m1(hi >> 24), a3.z, s);
-    s = fmaf(gmoe_e2m1(hi >> 28), a3.w, s);
+    const float2 w0 = gmoe_e2m1x2_f2(lo & 0xFFu);
+    const float2 w1 = gmoe_e2m1x2_f2((lo >> 8) & 0xFFu);
+    const float2 w2f = gmoe_e2m1x2_f2((lo >> 16) & 0xFFu);
+    const float2 w3 = gmoe_e2m1x2_f2((lo >> 24) & 0xFFu);
+    const float2 w4 = gmoe_e2m1x2_f2(hi & 0xFFu);
+    const float2 w5 = gmoe_e2m1x2_f2((hi >> 8) & 0xFFu);
+    const float2 w6 = gmoe_e2m1x2_f2((hi >> 16) & 0xFFu);
+    const float2 w7 = gmoe_e2m1x2_f2((hi >> 24) & 0xFFu);
+    float s = w0.x * a0.x;
+    s = fmaf(w0.y, a0.y, s);
+    s = fmaf(w1.x, a0.z, s);
+    s = fmaf(w1.y, a0.w, s);
+    s = fmaf(w2f.x, a1.x, s);
+    s = fmaf(w2f.y, a1.y, s);
+    s = fmaf(w3.x, a1.z, s);
+    s = fmaf(w3.y, a1.w, s);
+    s = fmaf(w4.x, a2.x, s);
+    s = fmaf(w4.y, a2.y, s);
+    s = fmaf(w5.x, a2.z, s);
+    s = fmaf(w5.y, a2.w, s);
+    s = fmaf(w6.x, a3.x, s);
+    s = fmaf(w6.y, a3.y, s);
+    s = fmaf(w7.x, a3.z, s);
+    s = fmaf(w7.y, a3.w, s);
     return s;
 }
 
-__global__ void __launch_bounds__(256) gmoe_gate_up_u4_kernel(
+__global__ void __launch_bounds__(256) gmoe_gate_up_u4_bf_kernel(
     int tokens, int hidden, int inter, int top_k,
     const float* __restrict__ x,
     const int32_t* __restrict__ expert_ids,
@@ -54,7 +75,6 @@ __global__ void __launch_bounds__(256) gmoe_gate_up_u4_kernel(
     const float* __restrict__ up_scales,
     float* __restrict__ act_out
 ) {
-    // 8 warps * 4 rows/warp = 32 intermediate rows per CTA
     const int tid = static_cast<int>(threadIdx.x);
     const int warp = tid >> 5;
     const int lane = tid & 31;
@@ -63,12 +83,14 @@ __global__ void __launch_bounds__(256) gmoe_gate_up_u4_kernel(
     const int t = static_cast<int>(blockIdx.z);
     if (t >= tokens || k >= top_k) return;
 
-    extern __shared__ float smem_x[];
+    // Padded SMEM: 9 float4s per 32-float chunk avoids 32-way bank conflicts across lanes.
+    extern __shared__ float4 smem_x4[];
     const float4* __restrict__ xt4 = reinterpret_cast<const float4*>(x + static_cast<size_t>(t) * hidden);
-    float4* __restrict__ sx4 = reinterpret_cast<float4*>(smem_x);
     const int hidden4 = hidden >> 2;
     for (int i = tid; i < hidden4; i += 256) {
-        sx4[i] = __ldg(xt4 + i);
+        const int g2 = i >> 3;
+        const int sub = i & 7;
+        smem_x4[g2 * 9 + sub] = __ldg(xt4 + i);
     }
     __syncthreads();
 
@@ -93,54 +115,54 @@ __global__ void __launch_bounds__(256) gmoe_gate_up_u4_kernel(
     float ga0 = 0.0f, ua0 = 0.0f, ga1 = 0.0f, ua1 = 0.0f;
     float ga2 = 0.0f, ua2 = 0.0f, ga3 = 0.0f, ua3 = 0.0f;
     for (int g2 = lane; g2 < groups_h2; g2 += 32) {
-        const float4 a0 = sx4[g2 * 8 + 0];
-        const float4 a1 = sx4[g2 * 8 + 1];
-        const float4 a2 = sx4[g2 * 8 + 2];
-        const float4 a3 = sx4[g2 * 8 + 3];
-        const float4 b0 = sx4[g2 * 8 + 4];
-        const float4 b1 = sx4[g2 * 8 + 5];
-        const float4 b2 = sx4[g2 * 8 + 6];
-        const float4 b3 = sx4[g2 * 8 + 7];
+        const float4 a0 = smem_x4[g2 * 9 + 0];
+        const float4 a1 = smem_x4[g2 * 9 + 1];
+        const float4 a2 = smem_x4[g2 * 9 + 2];
+        const float4 a3 = smem_x4[g2 * 9 + 3];
+        const float4 b0 = smem_x4[g2 * 9 + 4];
+        const float4 b1 = smem_x4[g2 * 9 + 5];
+        const float4 b2 = smem_x4[g2 * 9 + 6];
+        const float4 b3 = smem_x4[g2 * 9 + 7];
 
         {
             const uint4 gw = __ldg(gp + g2);
             const float2 gsc = __ldg(gs + g2);
             const uint4 uw = __ldg(up + g2);
             const float2 usc = __ldg(us + g2);
-            ga0 = fmaf(gmoe_dot_u2_f4(make_uint2(gw.x, gw.y), a0, a1, a2, a3), gsc.x, ga0);
-            ga0 = fmaf(gmoe_dot_u2_f4(make_uint2(gw.z, gw.w), b0, b1, b2, b3), gsc.y, ga0);
-            ua0 = fmaf(gmoe_dot_u2_f4(make_uint2(uw.x, uw.y), a0, a1, a2, a3), usc.x, ua0);
-            ua0 = fmaf(gmoe_dot_u2_f4(make_uint2(uw.z, uw.w), b0, b1, b2, b3), usc.y, ua0);
+            ga0 = fmaf(gmoe_dot_u2_f4_hw(make_uint2(gw.x, gw.y), a0, a1, a2, a3), gsc.x, ga0);
+            ga0 = fmaf(gmoe_dot_u2_f4_hw(make_uint2(gw.z, gw.w), b0, b1, b2, b3), gsc.y, ga0);
+            ua0 = fmaf(gmoe_dot_u2_f4_hw(make_uint2(uw.x, uw.y), a0, a1, a2, a3), usc.x, ua0);
+            ua0 = fmaf(gmoe_dot_u2_f4_hw(make_uint2(uw.z, uw.w), b0, b1, b2, b3), usc.y, ua0);
         }
         if (nr > 1) {
             const uint4 gw = __ldg(gp + groups_h2 + g2);
             const float2 gsc = __ldg(gs + groups_h2 + g2);
             const uint4 uw = __ldg(up + groups_h2 + g2);
             const float2 usc = __ldg(us + groups_h2 + g2);
-            ga1 = fmaf(gmoe_dot_u2_f4(make_uint2(gw.x, gw.y), a0, a1, a2, a3), gsc.x, ga1);
-            ga1 = fmaf(gmoe_dot_u2_f4(make_uint2(gw.z, gw.w), b0, b1, b2, b3), gsc.y, ga1);
-            ua1 = fmaf(gmoe_dot_u2_f4(make_uint2(uw.x, uw.y), a0, a1, a2, a3), usc.x, ua1);
-            ua1 = fmaf(gmoe_dot_u2_f4(make_uint2(uw.z, uw.w), b0, b1, b2, b3), usc.y, ua1);
+            ga1 = fmaf(gmoe_dot_u2_f4_hw(make_uint2(gw.x, gw.y), a0, a1, a2, a3), gsc.x, ga1);
+            ga1 = fmaf(gmoe_dot_u2_f4_hw(make_uint2(gw.z, gw.w), b0, b1, b2, b3), gsc.y, ga1);
+            ua1 = fmaf(gmoe_dot_u2_f4_hw(make_uint2(uw.x, uw.y), a0, a1, a2, a3), usc.x, ua1);
+            ua1 = fmaf(gmoe_dot_u2_f4_hw(make_uint2(uw.z, uw.w), b0, b1, b2, b3), usc.y, ua1);
         }
         if (nr > 2) {
             const uint4 gw = __ldg(gp + 2 * groups_h2 + g2);
             const float2 gsc = __ldg(gs + 2 * groups_h2 + g2);
             const uint4 uw = __ldg(up + 2 * groups_h2 + g2);
             const float2 usc = __ldg(us + 2 * groups_h2 + g2);
-            ga2 = fmaf(gmoe_dot_u2_f4(make_uint2(gw.x, gw.y), a0, a1, a2, a3), gsc.x, ga2);
-            ga2 = fmaf(gmoe_dot_u2_f4(make_uint2(gw.z, gw.w), b0, b1, b2, b3), gsc.y, ga2);
-            ua2 = fmaf(gmoe_dot_u2_f4(make_uint2(uw.x, uw.y), a0, a1, a2, a3), usc.x, ua2);
-            ua2 = fmaf(gmoe_dot_u2_f4(make_uint2(uw.z, uw.w), b0, b1, b2, b3), usc.y, ua2);
+            ga2 = fmaf(gmoe_dot_u2_f4_hw(make_uint2(gw.x, gw.y), a0, a1, a2, a3), gsc.x, ga2);
+            ga2 = fmaf(gmoe_dot_u2_f4_hw(make_uint2(gw.z, gw.w), b0, b1, b2, b3), gsc.y, ga2);
+            ua2 = fmaf(gmoe_dot_u2_f4_hw(make_uint2(uw.x, uw.y), a0, a1, a2, a3), usc.x, ua2);
+            ua2 = fmaf(gmoe_dot_u2_f4_hw(make_uint2(uw.z, uw.w), b0, b1, b2, b3), usc.y, ua2);
         }
         if (nr > 3) {
             const uint4 gw = __ldg(gp + 3 * groups_h2 + g2);
             const float2 gsc = __ldg(gs + 3 * groups_h2 + g2);
             const uint4 uw = __ldg(up + 3 * groups_h2 + g2);
             const float2 usc = __ldg(us + 3 * groups_h2 + g2);
-            ga3 = fmaf(gmoe_dot_u2_f4(make_uint2(gw.x, gw.y), a0, a1, a2, a3), gsc.x, ga3);
-            ga3 = fmaf(gmoe_dot_u2_f4(make_uint2(gw.z, gw.w), b0, b1, b2, b3), gsc.y, ga3);
-            ua3 = fmaf(gmoe_dot_u2_f4(make_uint2(uw.x, uw.y), a0, a1, a2, a3), usc.x, ua3);
-            ua3 = fmaf(gmoe_dot_u2_f4(make_uint2(uw.z, uw.w), b0, b1, b2, b3), usc.y, ua3);
+            ga3 = fmaf(gmoe_dot_u2_f4_hw(make_uint2(gw.x, gw.y), a0, a1, a2, a3), gsc.x, ga3);
+            ga3 = fmaf(gmoe_dot_u2_f4_hw(make_uint2(gw.z, gw.w), b0, b1, b2, b3), gsc.y, ga3);
+            ua3 = fmaf(gmoe_dot_u2_f4_hw(make_uint2(uw.x, uw.y), a0, a1, a2, a3), usc.x, ua3);
+            ua3 = fmaf(gmoe_dot_u2_f4_hw(make_uint2(uw.z, uw.w), b0, b1, b2, b3), usc.y, ua3);
         }
     }
 
@@ -164,14 +186,22 @@ __global__ void __launch_bounds__(256) gmoe_gate_up_u4_kernel(
 
     if (lane == 0) {
         const size_t base = (static_cast<size_t>(t) * top_k + k) * inter + j0;
-        act_out[base + 0] = (ga0 / (1.0f + __expf(-ga0))) * ua0;
-        if (nr > 1) act_out[base + 1] = (ga1 / (1.0f + __expf(-ga1))) * ua1;
-        if (nr > 2) act_out[base + 2] = (ga2 / (1.0f + __expf(-ga2))) * ua2;
-        if (nr > 3) act_out[base + 3] = (ga3 / (1.0f + __expf(-ga3))) * ua3;
+        if (nr == 4 && ((base & 3u) == 0u)) {
+            *reinterpret_cast<float4*>(act_out + base) = make_float4(
+                (ga0 / (1.0f + __expf(-ga0))) * ua0,
+                (ga1 / (1.0f + __expf(-ga1))) * ua1,
+                (ga2 / (1.0f + __expf(-ga2))) * ua2,
+                (ga3 / (1.0f + __expf(-ga3))) * ua3);
+        } else {
+            act_out[base + 0] = (ga0 / (1.0f + __expf(-ga0))) * ua0;
+            if (nr > 1) act_out[base + 1] = (ga1 / (1.0f + __expf(-ga1))) * ua1;
+            if (nr > 2) act_out[base + 2] = (ga2 / (1.0f + __expf(-ga2))) * ua2;
+            if (nr > 3) act_out[base + 3] = (ga3 / (1.0f + __expf(-ga3))) * ua3;
+        }
     }
 }
 
-__global__ void __launch_bounds__(256) gmoe_down_u4_kernel(
+__global__ void __launch_bounds__(256) gmoe_down_u4_bf_kernel(
     int tokens, int hidden, int inter, int top_k,
     const int32_t* __restrict__ expert_ids,
     const float* __restrict__ expert_weights,
@@ -187,13 +217,14 @@ __global__ void __launch_bounds__(256) gmoe_down_u4_kernel(
     const int t = static_cast<int>(blockIdx.y);
     if (t >= tokens) return;
 
-    extern __shared__ float smem_a[];
+    extern __shared__ float4 smem_a4[];
     const int tk_inter4 = (top_k * inter) >> 2;
     const float4* __restrict__ src_a4 = reinterpret_cast<const float4*>(
         act_in + static_cast<size_t>(t) * top_k * inter);
-    float4* __restrict__ dst_a4 = reinterpret_cast<float4*>(smem_a);
     for (int i = tid; i < tk_inter4; i += 256) {
-        dst_a4[i] = src_a4[i];
+        const int g2 = i >> 3;
+        const int sub = i & 7;
+        smem_a4[g2 * 9 + sub] = src_a4[i];
     }
     __syncthreads();
 
@@ -202,7 +233,7 @@ __global__ void __launch_bounds__(256) gmoe_down_u4_kernel(
 
     const int groups_i = inter >> 4;
     const int groups_i2 = groups_i >> 1;
-    const int inter4 = inter >> 2;
+    const int padded_stride_k = groups_i2 * 9;
     const size_t dn_bytes_e = static_cast<size_t>(hidden) * (inter >> 1);
     const size_t dn_sc_e = static_cast<size_t>(hidden) * groups_i;
 
@@ -214,41 +245,41 @@ __global__ void __launch_bounds__(256) gmoe_down_u4_kernel(
             down_w_fp4 + static_cast<size_t>(ex) * dn_bytes_e + static_cast<size_t>(c_base) * (inter >> 1));
         const float2* __restrict__ ds = reinterpret_cast<const float2*>(
             down_scales + static_cast<size_t>(ex) * dn_sc_e + static_cast<size_t>(c_base) * groups_i);
-        const float4* __restrict__ ka4 = dst_a4 + static_cast<size_t>(k) * inter4;
+        const float4* __restrict__ ka4 = smem_a4 + static_cast<size_t>(k) * padded_stride_k;
 
         float da0 = 0.0f, da1 = 0.0f, da2 = 0.0f, da3 = 0.0f;
         for (int g2 = lane; g2 < groups_i2; g2 += 32) {
-            const float4 a0 = ka4[g2 * 8 + 0];
-            const float4 a1 = ka4[g2 * 8 + 1];
-            const float4 a2 = ka4[g2 * 8 + 2];
-            const float4 a3 = ka4[g2 * 8 + 3];
-            const float4 b0 = ka4[g2 * 8 + 4];
-            const float4 b1 = ka4[g2 * 8 + 5];
-            const float4 b2 = ka4[g2 * 8 + 6];
-            const float4 b3 = ka4[g2 * 8 + 7];
+            const float4 a0 = ka4[g2 * 9 + 0];
+            const float4 a1 = ka4[g2 * 9 + 1];
+            const float4 a2 = ka4[g2 * 9 + 2];
+            const float4 a3 = ka4[g2 * 9 + 3];
+            const float4 b0 = ka4[g2 * 9 + 4];
+            const float4 b1 = ka4[g2 * 9 + 5];
+            const float4 b2 = ka4[g2 * 9 + 6];
+            const float4 b3 = ka4[g2 * 9 + 7];
             {
                 const uint4 dw = __ldg(dp + g2);
                 const float2 sc = __ldg(ds + g2);
-                da0 = fmaf(gmoe_dot_u2_f4(make_uint2(dw.x, dw.y), a0, a1, a2, a3), sc.x, da0);
-                da0 = fmaf(gmoe_dot_u2_f4(make_uint2(dw.z, dw.w), b0, b1, b2, b3), sc.y, da0);
+                da0 = fmaf(gmoe_dot_u2_f4_hw(make_uint2(dw.x, dw.y), a0, a1, a2, a3), sc.x, da0);
+                da0 = fmaf(gmoe_dot_u2_f4_hw(make_uint2(dw.z, dw.w), b0, b1, b2, b3), sc.y, da0);
             }
             if (nc > 1) {
                 const uint4 dw = __ldg(dp + groups_i2 + g2);
                 const float2 sc = __ldg(ds + groups_i2 + g2);
-                da1 = fmaf(gmoe_dot_u2_f4(make_uint2(dw.x, dw.y), a0, a1, a2, a3), sc.x, da1);
-                da1 = fmaf(gmoe_dot_u2_f4(make_uint2(dw.z, dw.w), b0, b1, b2, b3), sc.y, da1);
+                da1 = fmaf(gmoe_dot_u2_f4_hw(make_uint2(dw.x, dw.y), a0, a1, a2, a3), sc.x, da1);
+                da1 = fmaf(gmoe_dot_u2_f4_hw(make_uint2(dw.z, dw.w), b0, b1, b2, b3), sc.y, da1);
             }
             if (nc > 2) {
                 const uint4 dw = __ldg(dp + 2 * groups_i2 + g2);
                 const float2 sc = __ldg(ds + 2 * groups_i2 + g2);
-                da2 = fmaf(gmoe_dot_u2_f4(make_uint2(dw.x, dw.y), a0, a1, a2, a3), sc.x, da2);
-                da2 = fmaf(gmoe_dot_u2_f4(make_uint2(dw.z, dw.w), b0, b1, b2, b3), sc.y, da2);
+                da2 = fmaf(gmoe_dot_u2_f4_hw(make_uint2(dw.x, dw.y), a0, a1, a2, a3), sc.x, da2);
+                da2 = fmaf(gmoe_dot_u2_f4_hw(make_uint2(dw.z, dw.w), b0, b1, b2, b3), sc.y, da2);
             }
             if (nc > 3) {
                 const uint4 dw = __ldg(dp + 3 * groups_i2 + g2);
                 const float2 sc = __ldg(ds + 3 * groups_i2 + g2);
-                da3 = fmaf(gmoe_dot_u2_f4(make_uint2(dw.x, dw.y), a0, a1, a2, a3), sc.x, da3);
-                da3 = fmaf(gmoe_dot_u2_f4(make_uint2(dw.z, dw.w), b0, b1, b2, b3), sc.y, da3);
+                da3 = fmaf(gmoe_dot_u2_f4_hw(make_uint2(dw.x, dw.y), a0, a1, a2, a3), sc.x, da3);
+                da3 = fmaf(gmoe_dot_u2_f4_hw(make_uint2(dw.z, dw.w), b0, b1, b2, b3), sc.y, da3);
             }
         }
         tot0 = fmaf(wt, da0, tot0);
@@ -266,10 +297,14 @@ __global__ void __launch_bounds__(256) gmoe_down_u4_kernel(
     }
     if (lane == 0) {
         float* yt = out + static_cast<size_t>(t) * hidden + c_base;
-        yt[0] = tot0;
-        if (nc > 1) yt[1] = tot1;
-        if (nc > 2) yt[2] = tot2;
-        if (nc > 3) yt[3] = tot3;
+        if (nc == 4 && ((c_base & 3) == 0)) {
+            *reinterpret_cast<float4*>(yt) = make_float4(tot0, tot1, tot2, tot3);
+        } else {
+            yt[0] = tot0;
+            if (nc > 1) yt[1] = tot1;
+            if (nc > 2) yt[2] = tot2;
+            if (nc > 3) yt[3] = tot3;
+        }
     }
 }
 
@@ -368,18 +403,18 @@ extern "C" void grouped_moe_fp4_cuda_launch(
 ) {
     (void)n_experts;
     const size_t act_elems = static_cast<size_t>(tokens) * top_k * inter;
-    const size_t smem_gu = static_cast<size_t>(hidden) * sizeof(float);
-    const size_t smem_dn = static_cast<size_t>(top_k) * inter * sizeof(float);
+    const size_t smem_gu = static_cast<size_t>(hidden >> 5) * 9u * sizeof(float4);
+    const size_t smem_dn = static_cast<size_t>((top_k * inter) >> 5) * 9u * sizeof(float4);
     if (group_size == 16 && (hidden & 31) == 0 && (inter & 31) == 0 &&
         act_elems <= static_cast<size_t>(kMaxGmoeActFloats) &&
         smem_gu <= 49152u && smem_dn <= 49152u) {
         float* act_ptr = nullptr;
         cudaGetSymbolAddress(reinterpret_cast<void**>(&act_ptr), g_gmoe_act);
-        gmoe_gate_up_u4_kernel<<<dim3((inter + 31) / 32, top_k, tokens), 256, smem_gu, stream>>>(
+        gmoe_gate_up_u4_bf_kernel<<<dim3((inter + 31) / 32, top_k, tokens), 256, smem_gu, stream>>>(
             tokens, hidden, inter, top_k, x, expert_ids,
             gate_w_fp4, gate_scales, up_w_fp4, up_scales, act_ptr
         );
-        gmoe_down_u4_kernel<<<dim3((hidden + 31) / 32, tokens), 256, smem_dn, stream>>>(
+        gmoe_down_u4_bf_kernel<<<dim3((hidden + 31) / 32, tokens), 256, smem_dn, stream>>>(
             tokens, hidden, inter, top_k, expert_ids, expert_weights, act_ptr,
             down_w_fp4, down_scales, out
         );
