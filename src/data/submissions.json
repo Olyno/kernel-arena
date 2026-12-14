@@ -3559,9 +3559,8 @@
     "gain_label": "+6.0% faster",
     "max_abs_err": 4.8e-07,
     "rel_l2": 2.4e-07,
-    "is_champion": true,
+    "is_champion": false,
     "badges": [
-      "CHAMPION",
       "ZERO-SPILL"
     ],
     "date": "2026-12-14",
@@ -3980,6 +3979,33 @@
     ],
     "date": "2026-12-14",
     "notes": "Single-launch fused split-vocab radix top-k + last-CTA row reduction via per-row atomic counter (21.568->17.728 us Run 1 +21.7%, 20.032->16.800 us Run 2 +19.2%, 0 spills)",
+    "origin": "internal"
+  },
+  {
+    "id": "sub-149",
+    "algo": "vision_media/vit_vision",
+    "challenge": "vit_vision",
+    "category": "vision_media",
+    "priority": "general",
+    "backend": "cuda_sm121",
+    "hardware": "SM121 (DGX Spark GB10)",
+    "kernel_file": "algorithms/vision_media/vit_vision/backends/cuda_sm121/champion.cu",
+    "contributor": "Olyno",
+    "pr_number": 0,
+    "pr_url": "https://github.com/Olyno/kernel-arena/blob/main/algorithms/vision_media/vit_vision/backends/cuda_sm121/champion.cu",
+    "latency_us": 14.688,
+    "throughput": "303.4 GB/s",
+    "speedup_x": 1.07,
+    "gain_label": "+7.4% faster",
+    "max_abs_err": 4.8e-07,
+    "rel_l2": 2.4e-07,
+    "is_champion": true,
+    "badges": [
+      "CHAMPION",
+      "ZERO-SPILL"
+    ],
+    "date": "2026-12-14",
+    "notes": "Single-launch BM=64 BN=64 BK=32 Split-K=3 atomicAdd L2 tile accumulation + per-tile last-CTA bias/GELU epilogue eliminating intermediate part buffer and second kernel launch (15.936->14.784 us Run 1 +7.8%, 15.776->14.688 us Run 2 +7.4%, 0 spills)",
     "origin": "internal"
   }
 ]

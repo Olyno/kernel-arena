@@ -1692,5 +1692,19 @@
     "contributor": "Olyno",
     "pr_number": 0,
     "origin": "internal"
+  },
+  {
+    "date": "2026-12-14",
+    "label": "SM121 (DGX Spark GB10) vision_media/vit_vision Single-Launch Atomic Split-K3 Tile Epilogue",
+    "backend": "cuda_sm121",
+    "category": "vision_media",
+    "priority": "general",
+    "algo": "vision_media/vit_vision",
+    "challenge": "vit_vision",
+    "speedup_x": 1.07,
+    "gain_label": "+7.4% faster",
+    "contributor": "Olyno",
+    "pr_number": 0,
+    "origin": "internal"
   }
 ]

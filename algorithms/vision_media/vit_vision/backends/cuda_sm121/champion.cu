@@ -1,7 +1,3 @@
-// SM121 Challenger (`vit_fp16_bm64_bn64_splitk3`) for vision_media/vit_vision:
-// Upgrades BM=16,BN=64 (192 CTAs reading 4.2 MB W 4x) to BM=64,BN=64,BK=32,Split-K=3
-// (256 threads = 8 warps, 48 CTAs = 1 per SM across all 48 SMs, 4x less W traffic/convert)
-// inside 32 KiB 2-stage SMEM with 0 spills.
 #include <cuda_fp16.h>
 #include <cuda_runtime.h>
 #include <math.h>
@@ -12,19 +8,11 @@ namespace {
 constexpr float kLoScale = 2048.0f;
 constexpr float kInvLoScale = 1.0f / 2048.0f;
 constexpr int kSplitK = 3;
+constexpr int kMaxAccElems = 65536;  // 64 * 1024
+constexpr int kMaxTiles = 64;
 
-float* g_vit_part = nullptr;
-size_t g_vit_part_cap = 0;
-
-bool ensure_vit_part(size_t elems) {
-    if (elems <= g_vit_part_cap && g_vit_part != nullptr) return true;
-    if (g_vit_part) cudaFree(g_vit_part);
-    g_vit_part = nullptr;
-    g_vit_part_cap = 0;
-    if (cudaMalloc(reinterpret_cast<void**>(&g_vit_part), elems * sizeof(float)) != cudaSuccess) return false;
-    g_vit_part_cap = elems;
-    return true;
-}
+__device__ float g_vit_acc[kMaxAccElems];
+__device__ int g_vit_tile_done[kMaxTiles];
 
 __device__ __forceinline__ uint32_t cvt_smem_u32(const void* p) {
 #if defined(__CUDA_ARCH__)
@@ -88,30 +76,30 @@ __device__ __forceinline__ void split_f4_to_h2x2(float4 v, uint2& hi_out, uint2&
 }
 
 template <int SPLIT_K>
-__global__ void __launch_bounds__(256, 1) vit_fp16_bm64_bn64_kernel(
+__global__ void __launch_bounds__(256, 1) vit_fp16_bm64_bn64_atomic_kernel(
     const float* __restrict__ a,
     const float* __restrict__ w,
     const float* __restrict__ bias,
     float* __restrict__ out,
-    float* __restrict__ part,
     int m, int n, int k
 ) {
     const int m_blk = static_cast<int>(blockIdx.y) * 64;
     const int n_blk = static_cast<int>(blockIdx.x) * 64;
     const int kz = static_cast<int>(blockIdx.z);
+    const int tile_id = static_cast<int>(blockIdx.y) * static_cast<int>(gridDim.x) + static_cast<int>(blockIdx.x);
     const int tx = static_cast<int>(threadIdx.x);
     const int warp = tx >> 5;
     const int lane = tx & 31;
     const int gid = lane >> 2;
     const int tid = lane & 3;
-    const int wm = warp >> 1;   // 0..3 -> 16 rows each
-    const int wn = warp & 1;    // 0..1 -> 32 cols each
+    const int wm = warp >> 1;
+    const int wn = warp & 1;
 
-    // 2 * (64*32*2 + 64*32*2) * 2B = 32 KiB/CTA
     __shared__ __align__(16) __half sA_hi[2][64][32];
     __shared__ __align__(16) __half sA_lo[2][64][32];
     __shared__ __align__(16) __half sW_hi[2][64][32];
     __shared__ __align__(16) __half sW_lo[2][64][32];
+    __shared__ int sh_is_last;
 
     const int total_stages = k >> 5;
     const int st_start = (total_stages * kz) / SPLIT_K;
@@ -119,11 +107,10 @@ __global__ void __launch_bounds__(256, 1) vit_fp16_bm64_bn64_kernel(
     const int n_stages = st_end - st_start;
     const float4 zero4 = make_float4(0.0f, 0.0f, 0.0f, 0.0f);
 
-    // 64 rows * 8 chunks = 512 chunks across 256 threads -> 2 passes
     auto load_regs = [&](int st, float4 (&ra)[2], float4 (&rw)[2]) {
         const int k_base = st << 5;
         const int c4 = (tx & 7) << 2;
-        const int r_base = tx >> 3;  // 0..31
+        const int r_base = tx >> 3;
 #pragma unroll
         for (int p = 0; p < 2; ++p) {
             const int r = r_base + p * 32;
@@ -218,10 +205,10 @@ __global__ void __launch_bounds__(256, 1) vit_fp16_bm64_bn64_kernel(
 
     const int mr_lo = m_blk + wm * 16 + gid;
     const int mr_hi = mr_lo + 8;
+    constexpr float kInvSqrt2 = 0.7071067811865475f;
+    auto gelu = [&](float v) { return 0.5f * v * (1.0f + erff(v * kInvSqrt2)); };
 
     if constexpr (SPLIT_K == 1) {
-        constexpr float kInvSqrt2 = 0.7071067811865475f;
-        auto gelu = [&](float v) { return 0.5f * v * (1.0f + erff(v * kInvSqrt2)); };
 #pragma unroll
         for (int nt = 0; nt < 4; ++nt) {
             const int nc0 = n_blk + wn * 32 + nt * 8 + tid * 2;
@@ -237,55 +224,51 @@ __global__ void __launch_bounds__(256, 1) vit_fp16_bm64_bn64_kernel(
                 if (nc1 < n) out[static_cast<size_t>(mr_hi) * n + nc1] = gelu(fmaf(d_hl[nt][3], kInvLoScale, d_hh[nt][3]) + b1);
             }
         }
-    } else {
-        float* dst = part + static_cast<size_t>(kz) * m * n;
+        return;
+    }
+
 #pragma unroll
-        for (int nt = 0; nt < 4; ++nt) {
-            const int nc0 = n_blk + wn * 32 + nt * 8 + tid * 2;
-            const int nc1 = nc0 + 1;
-            if (mr_lo < m) {
-                if (nc0 < n) dst[static_cast<size_t>(mr_lo) * n + nc0] = fmaf(d_hl[nt][0], kInvLoScale, d_hh[nt][0]);
-                if (nc1 < n) dst[static_cast<size_t>(mr_lo) * n + nc1] = fmaf(d_hl[nt][1], kInvLoScale, d_hh[nt][1]);
-            }
-            if (mr_hi < m) {
-                if (nc0 < n) dst[static_cast<size_t>(mr_hi) * n + nc0] = fmaf(d_hl[nt][2], kInvLoScale, d_hh[nt][2]);
-                if (nc1 < n) dst[static_cast<size_t>(mr_hi) * n + nc1] = fmaf(d_hl[nt][3], kInvLoScale, d_hh[nt][3]);
-            }
+    for (int nt = 0; nt < 4; ++nt) {
+        const int nc0 = n_blk + wn * 32 + nt * 8 + tid * 2;
+        const int nc1 = nc0 + 1;
+        if (mr_lo < m) {
+            if (nc0 < n) atomicAdd(&g_vit_acc[static_cast<size_t>(mr_lo) * n + nc0], fmaf(d_hl[nt][0], kInvLoScale, d_hh[nt][0]));
+            if (nc1 < n) atomicAdd(&g_vit_acc[static_cast<size_t>(mr_lo) * n + nc1], fmaf(d_hl[nt][1], kInvLoScale, d_hh[nt][1]));
+        }
+        if (mr_hi < m) {
+            if (nc0 < n) atomicAdd(&g_vit_acc[static_cast<size_t>(mr_hi) * n + nc0], fmaf(d_hl[nt][2], kInvLoScale, d_hh[nt][2]));
+            if (nc1 < n) atomicAdd(&g_vit_acc[static_cast<size_t>(mr_hi) * n + nc1], fmaf(d_hl[nt][3], kInvLoScale, d_hh[nt][3]));
         }
     }
-}
 
-__global__ void __launch_bounds__(256) vit_splitk3_reduce_gelu_kernel(
-    const float* __restrict__ part,
-    const float* __restrict__ bias,
-    float* __restrict__ out,
-    int m, int n
-) {
-    constexpr float kInvSqrt2 = 0.7071067811865475f;
-    const size_t mn = static_cast<size_t>(m) * n;
-    const size_t idx4 = static_cast<size_t>(blockIdx.x) * blockDim.x + threadIdx.x;
-    const size_t n4 = static_cast<size_t>(n) >> 2;
-    if (idx4 >= static_cast<size_t>(m) * n4) return;
+    __syncthreads();
+    __threadfence();
+    if (tx == 0) {
+        const int done = atomicAdd(&g_vit_tile_done[tile_id], 1) + 1;
+        sh_is_last = (done == SPLIT_K) ? 1 : 0;
+    }
+    __syncthreads();
+    if (!sh_is_last) return;
 
-    const size_t r = idx4 / n4;
-    const size_t c4 = idx4 - r * n4;
-    const float4* p0 = reinterpret_cast<const float4*>(part + idx4 * 4u);
-    const float4* p1 = reinterpret_cast<const float4*>(part + mn + idx4 * 4u);
-    const float4* p2 = reinterpret_cast<const float4*>(part + 2u * mn + idx4 * 4u);
-    const float4 b = __ldg(reinterpret_cast<const float4*>(bias) + c4);
-    const float4 s0 = *p0, s1 = *p1, s2 = *p2;
+    if (tx == 0) g_vit_tile_done[tile_id] = 0;
 
-    float v0 = s0.x + s1.x + s2.x + b.x;
-    float v1 = s0.y + s1.y + s2.y + b.y;
-    float v2 = s0.z + s1.z + s2.z + b.z;
-    float v3 = s0.w + s1.w + s2.w + b.w;
-
-    v0 = 0.5f * v0 * (1.0f + erff(v0 * kInvSqrt2));
-    v1 = 0.5f * v1 * (1.0f + erff(v1 * kInvSqrt2));
-    v2 = 0.5f * v2 * (1.0f + erff(v2 * kInvSqrt2));
-    v3 = 0.5f * v3 * (1.0f + erff(v3 * kInvSqrt2));
-
-    reinterpret_cast<float4*>(out)[idx4] = make_float4(v0, v1, v2, v3);
+    // Finalize this 64x64 tile: 64 * 16 float4s = 1024 float4s across 256 threads (4 passes)
+    const int tile_m = (m - m_blk < 64) ? (m - m_blk) : 64;
+    const int tile_n = (n - n_blk < 64) ? (n - n_blk) : 64;
+    for (int idx = tx; idx < tile_m * (tile_n >> 2); idx += 256) {
+        const int lr = idx / (tile_n >> 2);
+        const int lc4 = idx - lr * (tile_n >> 2);
+        const int gr = m_blk + lr;
+        const int gc = n_blk + (lc4 << 2);
+        const size_t goff = static_cast<size_t>(gr) * n + gc;
+        float4 s = *reinterpret_cast<const float4*>(&g_vit_acc[goff]);
+        *reinterpret_cast<float4*>(&g_vit_acc[goff]) = make_float4(0.0f, 0.0f, 0.0f, 0.0f);
+        const float4 bv = __ldg(reinterpret_cast<const float4*>(bias + gc));
+        const float4 res = make_float4(
+            gelu(s.x + bv.x), gelu(s.y + bv.y), gelu(s.z + bv.z), gelu(s.w + bv.w)
+        );
+        *reinterpret_cast<float4*>(out + goff) = res;
+    }
 }
 
 __global__ void __launch_bounds__(256) vit_fallback_kernel(
@@ -308,14 +291,14 @@ extern "C" void vit_vision_cuda_launch(
 ) {
     if ((k & 31) == 0 && (n & 3) == 0 && ((((uintptr_t)a | (uintptr_t)w | (uintptr_t)bias | (uintptr_t)out) & 15u) == 0u)) {
         const int n_stages = k >> 5;
-        if (n_stages >= 6 && ensure_vit_part(static_cast<size_t>(kSplitK) * m * n)) {
-            dim3 grid((n + 63) / 64, (m + 63) / 64, kSplitK);
-            vit_fp16_bm64_bn64_kernel<kSplitK><<<grid, 256, 0, stream>>>(a, w, bias, out, g_vit_part, m, n, k);
-            const int n_vec4 = (m * n) >> 2;
-            vit_splitk3_reduce_gelu_kernel<<<(n_vec4 + 255) / 256, 256, 0, stream>>>(g_vit_part, bias, out, m, n);
+        const int tiles_x = (n + 63) / 64;
+        const int tiles_y = (m + 63) / 64;
+        if (n_stages >= 6 && static_cast<size_t>(m) * n <= kMaxAccElems && tiles_x * tiles_y <= kMaxTiles) {
+            dim3 grid(tiles_x, tiles_y, kSplitK);
+            vit_fp16_bm64_bn64_atomic_kernel<kSplitK><<<grid, 256, 0, stream>>>(a, w, bias, out, m, n, k);
         } else {
-            dim3 grid((n + 63) / 64, (m + 63) / 64, 1);
-            vit_fp16_bm64_bn64_kernel<1><<<grid, 256, 0, stream>>>(a, w, bias, out, nullptr, m, n, k);
+            dim3 grid(tiles_x, tiles_y, 1);
+            vit_fp16_bm64_bn64_atomic_kernel<1><<<grid, 256, 0, stream>>>(a, w, bias, out, m, n, k);
         }
     } else {
         dim3 block(16, 16);
