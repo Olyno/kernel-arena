@@ -25,6 +25,8 @@ interface SubmissionItem {
   hardware: string;
   kernel_file: string;
   contributor: string;
+  owner?: string;
+  model?: string;
   pr_number: number;
   pr_url: string;
   origin?: string;
@@ -67,7 +69,9 @@ const subOrderNum = (id: string) => {
   return m ? Number.parseInt(m[1], 10) : 0;
 };
 
-const AUTHOR_OPTIONS = Array.from(new Set(submissions.map((s) => normalizeUser(s.contributor)))).sort();
+const AUTHOR_OPTIONS = Array.from(new Set(submissions.map((s) => normalizeUser(s.owner || s.contributor)))).sort();
+const MODEL_OPTIONS = Array.from(new Set(submissions.map((s) => (s.model || "").trim()).filter(Boolean))).sort();
+const HAS_UNMODELED = submissions.some((s) => !(s.model || "").trim());
 
 const challengeMap = new Map(challenges.map((c) => [c.id, c]));
 
@@ -177,12 +181,23 @@ function formatLat(us: number): string {
           </label>
 
           <label class="filter-select-wrap">
-            <span>Author</span>
-            <select class="filter-select" data-author-select aria-label="Filter leaderboard by GitHub contributor">
-              <option value="All">All Contributors</option>
+            <span>Owner</span>
+            <select class="filter-select" data-author-select aria-label="Filter leaderboard by owner">
+              <option value="All">All Owners</option>
               {AUTHOR_OPTIONS.map((u) => (
                 <option value={u}>@{u}</option>
               ))}
+            </select>
+          </label>
+
+          <label class="filter-select-wrap">
+            <span>Model</span>
+            <select class="filter-select" data-model-select aria-label="Filter leaderboard by model">
+              <option value="All">All Models</option>
+              {MODEL_OPTIONS.map((m) => (
+                <option value={m}>{m}</option>
+              ))}
+              {HAS_UNMODELED && <option value="__none__">No model (Human)</option>}
             </select>
           </label>
 
@@ -220,7 +235,7 @@ function formatLat(us: number): string {
               <th class="sortable" data-sort-key="title">Algorithm</th>
               <th class="sortable" data-sort-key="category">Category</th>
               <th>Backend</th>
-              <th class="sortable" data-sort-key="author">Author</th>
+              <th class="sortable" data-sort-key="author">Owner / Model</th>
               <th class="sortable" data-sort-key="date">Date</th>
               <th class="sortable num-col" data-sort-key="latency">Latency</th>
               <th class="sortable num-col" data-sort-key="throughput">Throughput</th>
@@ -234,7 +249,8 @@ function formatLat(us: number): string {
               const bKey = row.backend.toLowerCase();
               const catKey = (row.category || ch?.category || "general").toLowerCase();
               const prioKey = (row.priority || ch?.priority || "general").toLowerCase();
-              const authorSlug = normalizeUser(row.contributor);
+              const authorSlug = normalizeUser(row.owner || row.contributor);
+              const modelName = (row.model || "").trim();
               const subOrder = subOrderNum(row.id);
               const isPrimaryChampion = bestSm121IdByChallenge.get(row.challenge) === row.id;
               const logRatio = Math.max(0.06, Math.min(1, Math.log10(Math.max(row.speedup_x, 1.05)) / Math.max(peakLog, 0.1)));
@@ -256,6 +272,7 @@ function formatLat(us: number): string {
                     data-category={catKey}
                     data-priority={prioKey}
                     data-author={authorSlug}
+                    data-model={modelName || "__none__"}
                     data-date={row.date}
                     data-sub-order={String(subOrder)}
                     data-is-champion={row.is_champion ? "true" : "false"}
@@ -294,9 +311,12 @@ function formatLat(us: number): string {
                       </div>
                     </td>
                     <td>
-                      <a class="author-link tnum" href={`/contributor/${authorSlug}/`} title={`View @${authorSlug}'s contributions over time`}>
-                        @{authorSlug}
-                      </a>
+                      <div class="author-stack">
+                        <a class="author-link tnum" href={`/contributor/${authorSlug}/`} title={`View @${authorSlug}'s contributions over time`}>
+                          @{authorSlug}
+                        </a>
+                        {modelName && <span class="tag-model">{modelName}</span>}
+                      </div>
                     </td>
                     <td class="tnum" style="white-space: nowrap; font-size: 0.78rem; color: var(--ink-muted);">{row.date}</td>
                     <td class="num-col tnum">{formatLat(row.latency_us)}</td>
@@ -347,7 +367,8 @@ function formatLat(us: number): string {
                               ))}
                             </div>
                             <div class="detail-meta-links">
-                              <span>Author: <strong>{row.contributor}</strong></span>
+                              <span>Owner: <strong>@{authorSlug}</strong></span>
+                              {modelName && <span>Model: <span class="tag-model">{modelName}</span></span>}
                               {!isInternal && row.pr_number > 0 && (
                                 <span>
                                   PR:{" "}
@@ -414,7 +435,7 @@ function formatLat(us: number): string {
   let scopeMode: "champions" | "all" = "champions";
   let sortKey: "speedup" | "latency" | "throughput" | "title" | "category" | "date" | "author" = "speedup";
   let sortDir: "asc" | "desc" = "desc";
-  let tableFilter = { backend: "All", category: "All", author: "All", sm121Only: false, search: "" };
+  let tableFilter = { backend: "All", category: "All", author: "All", model: "All", sm121Only: false, search: "" };
 
   function closeDetail(row: HTMLTableRowElement) {
     const id = row.dataset.rowId;
@@ -475,12 +496,13 @@ function formatLat(us: number): string {
       const backendMatch = tableFilter.backend === "All" || row.dataset.backend === tableFilter.backend;
       const catMatch = tableFilter.category === "All" || row.dataset.category === tableFilter.category;
       const authorMatch = tableFilter.author === "All" || row.dataset.author === tableFilter.author;
+      const modelMatch = tableFilter.model === "All" || row.dataset.model === tableFilter.model;
       const prioMatch = !tableFilter.sm121Only || row.dataset.priority === "sm121_priority";
 
       let searchMatch = true;
       if (tableFilter.search) {
         const q = tableFilter.search.toLowerCase();
-        const hay = `${row.dataset.title || ""} ${row.dataset.algo || ""} ${row.dataset.category || ""} ${row.dataset.backend || ""} ${row.dataset.author || ""}`.toLowerCase();
+        const hay = `${row.dataset.title || ""} ${row.dataset.algo || ""} ${row.dataset.category || ""} ${row.dataset.backend || ""} ${row.dataset.author || ""} ${row.dataset.model || ""}`.toLowerCase();
         searchMatch = hay.includes(q);
       }
 
@@ -494,7 +516,7 @@ function formatLat(us: number): string {
         }
       }
 
-      const show = backendMatch && catMatch && authorMatch && prioMatch && searchMatch && scopeMatch;
+      const show = backendMatch && catMatch && authorMatch && modelMatch && prioMatch && searchMatch && scopeMatch;
       row.hidden = !show;
       if (show) {
         visibleCount += 1;

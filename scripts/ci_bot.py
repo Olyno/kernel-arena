@@ -23,16 +23,30 @@ PRIORITY_LABELS = {
 }
 
 
+def _normalize_owner(owner: str | None, contributor: str) -> str:
+    raw = (owner if owner is not None else contributor).strip()
+    if raw in ("", "@engine-champion", "@Olyno", "Olyno"):
+        return "Olyno"
+    return raw.lstrip("@") or "Olyno"
+
+
 def format_pr_comment(
     results: list[dict[str, Any]],
     pr_number: int | None = None,
     contributor: str = "@contributor",
+    owner: str | None = None,
+    model: str | None = None,
 ) -> str:
     lines: list[str] = []
     pr_tag = f" (PR #{pr_number})" if pr_number else ""
+    resolved_owner = _normalize_owner(owner, contributor)
+    resolved_model = (model or "").strip()
+    meta_parts = [f"Submitted by **{contributor}**", f"Owner: **@{resolved_owner}**"]
+    if resolved_model:
+        meta_parts.append(f"Model: **{resolved_model}**")
     lines.append(f"## Kernel Arena Verification Report{pr_tag}")
     lines.append("")
-    lines.append(f"Submitted by **{contributor}**")
+    lines.append(" · ".join(meta_parts))
     lines.append("")
     lines.append(
         "| Algorithm | Category | Tier | Backend | Hardware | Verdict | Projected Latency | Throughput | Gain vs Champion | Max Abs Err | Rel L2 |"
@@ -89,10 +103,14 @@ def apply_leaderboard_update(
     pr_number: int = 0,
     pr_url: str = "",
     date_str: str | None = None,
+    owner: str | None = None,
+    model: str | None = None,
 ) -> dict[str, int]:
     submissions: list[dict[str, Any]] = json.loads(submissions_path.read_text(encoding="utf-8"))
     history: list[dict[str, Any]] = json.loads(history_path.read_text(encoding="utf-8"))
     today = date_str or dt.date.today().isoformat()
+    resolved_owner = _normalize_owner(owner, contributor)
+    resolved_model = (model or "").strip()
 
     added_submissions = 0
     added_history = 0
@@ -134,6 +152,7 @@ def apply_leaderboard_update(
             "backend": backend,
             "hardware": hardware,
             "contributor": contributor,
+            "owner": resolved_owner,
             "pr_number": pr_number,
             "pr_url": pr_url
             or (
@@ -152,24 +171,28 @@ def apply_leaderboard_update(
             "date": today,
             "notes": f"Automated CI verification ({r.get('exec_mode', 'runner')})",
         }
+        if resolved_model:
+            entry["model"] = resolved_model
         submissions.append(entry)
         added_submissions += 1
 
-        history.append(
-            {
-                "date": today,
-                "label": f"{hardware} {algo} ({verdict.replace('_', ' ').title()})",
-                "backend": backend,
-                "category": category,
-                "priority": priority,
-                "algo": algo,
-                "challenge": challenge,
-                "speedup_x": float(r["speedup_x"]),
-                "gain_label": str(r["gain_label"]),
-                "contributor": contributor,
-                "pr_number": pr_number,
-            }
-        )
+        hist_entry: dict[str, Any] = {
+            "date": today,
+            "label": f"{hardware} {algo} ({verdict.replace('_', ' ').title()})",
+            "backend": backend,
+            "category": category,
+            "priority": priority,
+            "algo": algo,
+            "challenge": challenge,
+            "speedup_x": float(r["speedup_x"]),
+            "gain_label": str(r["gain_label"]),
+            "contributor": contributor,
+            "owner": resolved_owner,
+            "pr_number": pr_number,
+        }
+        if resolved_model:
+            hist_entry["model"] = resolved_model
+        history.append(hist_entry)
         added_history += 1
 
     if added_submissions > 0:
@@ -187,6 +210,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--history", default=Path("src/data/history.json"), type=Path)
     parser.add_argument("--comment-out", default=Path("pr_comment.md"), type=Path)
     parser.add_argument("--contributor", default="@contributor")
+    parser.add_argument("--owner", default=None, help="GitHub owner handle (defaults to contributor)")
+    parser.add_argument("--model", default=None, help="Optional AI model name used for the submission")
     parser.add_argument("--pr-number", type=int, default=0)
     parser.add_argument("--pr-url", default="")
     parser.add_argument("--update-leaderboard", action="store_true")
@@ -195,7 +220,13 @@ def main(argv: list[str] | None = None) -> int:
     raw = json.loads(args.bench_json.read_text(encoding="utf-8"))
     results = raw if isinstance(raw, list) else [raw]
 
-    md = format_pr_comment(results, pr_number=args.pr_number or None, contributor=args.contributor)
+    md = format_pr_comment(
+        results,
+        pr_number=args.pr_number or None,
+        contributor=args.contributor,
+        owner=args.owner,
+        model=args.model,
+    )
     args.comment_out.parent.mkdir(parents=True, exist_ok=True)
     args.comment_out.write_text(md, encoding="utf-8")
 
@@ -207,6 +238,8 @@ def main(argv: list[str] | None = None) -> int:
             contributor=args.contributor,
             pr_number=args.pr_number,
             pr_url=args.pr_url,
+            owner=args.owner,
+            model=args.model,
         )
         print(json.dumps({"comment_path": str(args.comment_out), **summary}, indent=2))
     else:

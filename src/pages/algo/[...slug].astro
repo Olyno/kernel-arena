@@ -64,7 +64,8 @@ const algoSubs = submissions
     ...s,
     subOrder: subOrderNum(s.id),
     backendKey: s.backend.toLowerCase(),
-    authorSlug: normalizeUser(s.contributor),
+    authorSlug: normalizeUser((s as { owner?: string }).owner || s.contributor),
+    modelName: ((s as { model?: string }).model || "").trim(),
   }))
   .sort((a, b) => b.date.localeCompare(a.date) || b.subOrder - a.subOrder);
 
@@ -85,7 +86,7 @@ function parseGbps(raw: string): number {
 
 const peakBwSub = [...algoSubs].sort((a, b) => parseGbps(b.throughput) - parseGbps(a.throughput))[0];
 
-const contribMap = new Map<string, { contributor: string; count: number; champCount: number; bestSpeedup: number; latestDate: string; backends: Set<string> }>();
+const contribMap = new Map<string, { contributor: string; count: number; champCount: number; bestSpeedup: number; latestDate: string; backends: Set<string>; models: Set<string> }>();
 for (const s of algoSubs) {
   const name = s.authorSlug;
   const c = contribMap.get(name) ?? {
@@ -95,12 +96,14 @@ for (const s of algoSubs) {
     bestSpeedup: 1.0,
     latestDate: s.date,
     backends: new Set<string>(),
+    models: new Set<string>(),
   };
   c.count += 1;
   if (s.is_champion) c.champCount += 1;
   c.bestSpeedup = Math.max(c.bestSpeedup, s.speedup_x);
   if (s.date > c.latestDate) c.latestDate = s.date;
   c.backends.add(s.backendKey);
+  if (s.modelName) c.models.add(s.modelName);
   contribMap.set(name, c);
 }
 const contributors = Array.from(contribMap.values()).sort(
@@ -343,6 +346,9 @@ const defaultBenchCmd = `python3 scripts/bench.py --algo ${ch.algo} --backend ${
                       <span class="tag-history tnum">{c.count} runs</span>
                       <span class="tag-history tnum">{c.champCount} active champ</span>
                       <span class="tag-history tnum">latest {c.latestDate}</span>
+                      {Array.from(c.models).sort().map((m) => (
+                        <span class="tag-model tnum">{m}</span>
+                      ))}
                       {Array.from(c.backends).map((bk) => (
                         <span class="tag-history tnum">{BACKEND_INFO[bk]?.label ?? bk}</span>
                       ))}
@@ -414,7 +420,7 @@ const defaultBenchCmd = `python3 scripts/bench.py --algo ${ch.algo} --backend ${
                 <thead>
                   <tr>
                     <th class="sortable is-sorted" data-algo-sort="date">Date ↓</th>
-                    <th class="sortable" data-algo-sort="author">Author</th>
+                    <th class="sortable" data-algo-sort="author">Owner / Model</th>
                     <th class="sortable" data-algo-sort="backend">Backend</th>
                     <th class="sortable num-col" data-algo-sort="latency">Latency</th>
                     <th class="sortable num-col" data-algo-sort="throughput">Throughput</th>
@@ -437,7 +443,10 @@ const defaultBenchCmd = `python3 scripts/bench.py --algo ${ch.algo} --backend ${
                     >
                       <td class="tnum">{s.date}</td>
                       <td>
-                        <a class="author-link" href={`/contributor/${s.authorSlug}/`}>@{s.authorSlug}</a>
+                        <div class="author-stack">
+                          <a class="author-link" href={`/contributor/${s.authorSlug}/`}>@{s.authorSlug}</a>
+                          {s.modelName && <span class="tag-model">{s.modelName}</span>}
+                        </div>
                         <div style="font-size: 0.74rem; color: var(--ink-subtle); max-width: 34ch;">{s.notes}</div>
                       </td>
                       <td>
@@ -499,6 +508,7 @@ const defaultBenchCmd = `python3 scripts/bench.py --algo ${ch.algo} --backend ${
         max_abs_err: number;
         is_champion: boolean;
         authorSlug: string;
+        modelName?: string;
         notes: string;
       }
 
@@ -703,7 +713,7 @@ const defaultBenchCmd = `python3 scripts/bench.py --algo ${ch.algo} --backend ${
                 <div class="tip-kv"><span>Step Gain</span><strong>${fmtSpeed(p.speedup_x)} (${esc(p.gain_label)})</strong></div>
                 <div class="tip-kv"><span>Cum. vs Base</span><strong>${fmtSpeed(cumGain)}</strong></div>
               </div>
-              <div class="tip-footer"><span>@${esc(p.authorSlug)} · ${esc(p.id)}</span><span>${esc(p.date)}</span></div>
+              <div class="tip-footer"><span>@${esc(p.authorSlug)}${p.modelName ? ` (${esc(p.modelName)})` : ""} · ${esc(p.id)}</span><span>${esc(p.date)}</span></div>
               <div class="tip-note">${esc(p.notes)}</div>`;
             positionTip(tip, cx, cy, W, H, meta.color);
           };

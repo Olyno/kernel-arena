@@ -10,7 +10,9 @@ export function getStaticPaths() {
     if (c === "@engine-champion" || c === "@Olyno" || c === "Olyno") return "Olyno";
     return c.replace(/^@+/, "");
   };
-  const users = Array.from(new Set(submissions.map((s) => normalizeUser(s.contributor)))).filter(Boolean);
+  const users = Array.from(
+    new Set(submissions.map((s) => normalizeUser((s as { owner?: string }).owner || s.contributor)))
+  ).filter(Boolean);
   return users.map((user) => ({
     params: { user },
     props: { user },
@@ -27,6 +29,8 @@ interface SubItem {
   hardware: string;
   kernel_file: string;
   contributor: string;
+  owner?: string;
+  model?: string;
   pr_number: number;
   pr_url: string;
   origin?: string;
@@ -67,9 +71,10 @@ const BACKEND_INFO: Record<string, { label: string; color: string }> = {
 };
 
 const userSubs = (submissions as SubItem[])
-  .filter((s) => normalizeUser(s.contributor) === user)
+  .filter((s) => normalizeUser(s.owner || s.contributor) === user)
   .map((s) => ({
     ...s,
+    modelName: (s.model || "").trim(),
     subOrder: subOrderNum(s.id),
     backendKey: s.backend.toLowerCase(),
     algoSlug: s.algo ?? s.challenge,
@@ -78,7 +83,7 @@ const userSubs = (submissions as SubItem[])
   .sort((a, b) => b.date.localeCompare(a.date) || b.subOrder - a.subOrder);
 
 const userHistory = history
-  .filter((h) => normalizeUser(h.contributor) === user)
+  .filter((h) => normalizeUser((h as { owner?: string }).owner || h.contributor) === user)
   .sort((a, b) => a.date.localeCompare(b.date));
 
 const activeChamps = userSubs.filter((s) => s.is_champion);
@@ -287,6 +292,7 @@ const contribPayload = JSON.stringify({
                         <td class="tnum">{s.date}</td>
                         <td>
                           <a class="algo-title-link" href={`/algo/${s.algoSlug}/`}>{s.title}</a>
+                          {s.modelName && <div style="margin: 0.2rem 0;"><span class="tag-model">{s.modelName}</span></div>}
                           <div style="font-size: 0.74rem; color: var(--ink-subtle); max-width: 40ch;">{s.notes}</div>
                         </td>
                         <td>
@@ -338,6 +344,7 @@ const contribPayload = JSON.stringify({
         subOrder: number;
         algoSlug: string;
         title: string;
+        modelName?: string;
         backendKey: string;
         hardware: string;
         latency_us: number;
@@ -467,7 +474,7 @@ const contribPayload = JSON.stringify({
                   <div class="tip-kv"><span>Latency</span><strong>${fmtLat(p.latency_us)}</strong></div>
                   <div class="tip-kv"><span>Throughput</span><strong>${esc(p.throughput)}</strong></div>
                 </div>
-                <div class="tip-footer"><span>${esc(p.id)} · ${esc(p.date)}</span><span>Click for algo &rarr;</span></div>
+                <div class="tip-footer"><span>${esc(p.id)}${p.modelName ? ` · ${esc(p.modelName)}` : ""} · ${esc(p.date)}</span><span>Click for algo &rarr;</span></div>
                 <div class="tip-note">${esc(p.notes)}</div>`;
               positionTip(tip, cx, cy, W, H, meta.color);
             };
@@ -517,7 +524,7 @@ const contribPayload = JSON.stringify({
                   <div class="tip-kv"><span>Step Gain</span><strong>${fmtSpeed(p.speedup_x)} (${esc(p.gain_label)})</strong></div>
                   <div class="tip-kv"><span>Latency</span><strong>${fmtLat(p.latency_us)}</strong></div>
                   <div class="tip-kv"><span>Throughput</span><strong>${esc(p.throughput)}</strong></div>
-                  <div class="tip-kv"><span>Submission</span><strong>${esc(p.id)}</strong></div>
+                  <div class="tip-kv"><span>Submission</span><strong>${esc(p.id)}${p.modelName ? ` · ${esc(p.modelName)}` : ""}</strong></div>
                 </div>
                 <div class="tip-footer"><span>${esc(p.date)}</span><span>Click for algo &rarr;</span></div>
                 <div class="tip-note">${esc(p.notes)}</div>`;

@@ -255,6 +255,7 @@ const activeChamps = submissions.filter((s) => s.is_champion).length;
       const backendSelects = Array.from(document.querySelectorAll<HTMLSelectElement>("[data-backend-select]"));
       const categorySelects = Array.from(document.querySelectorAll<HTMLSelectElement>("[data-category-select]"));
       const authorSelects = Array.from(document.querySelectorAll<HTMLSelectElement>("[data-author-select]"));
+      const modelSelects = Array.from(document.querySelectorAll<HTMLSelectElement>("[data-model-select]"));
       const sm121Toggles = Array.from(document.querySelectorAll<HTMLButtonElement>("[data-sm121-toggle]"));
       const searchInputs = Array.from(document.querySelectorAll<HTMLInputElement>("[data-search-input]"));
       const activeChipSlots = Array.from(document.querySelectorAll<HTMLElement>("[data-active-filters]"));
@@ -262,6 +263,7 @@ const activeChamps = submissions.filter((s) => s.is_champion).length;
       let selectedBackend = "All";
       let selectedCategory = "All";
       let selectedAuthor = "All";
+      let selectedModel = "All";
       let onlySm121Priority = false;
       let searchTerm = "";
 
@@ -276,6 +278,10 @@ const activeChamps = submissions.filter((s) => s.is_champion).length;
         }
         if (selectedAuthor !== "All") {
           parts.push(`<button type="button" class="active-filter-chip" data-clear-field="author">@${selectedAuthor.replaceAll("<", "&lt;")} <span>&times;</span></button>`);
+        }
+        if (selectedModel !== "All") {
+          const modelLabel = selectedModel === "__none__" ? "No model (Human)" : selectedModel;
+          parts.push(`<button type="button" class="active-filter-chip" data-clear-field="model">${modelLabel.replaceAll("<", "&lt;")} <span>&times;</span></button>`);
         }
         if (onlySm121Priority) {
           parts.push(`<button type="button" class="active-filter-chip" data-clear-field="sm121">SM121 Priority <span>&times;</span></button>`);
@@ -298,6 +304,7 @@ const activeChamps = submissions.filter((s) => s.is_champion).length;
               if (field === "backend") applyFilterUpdate({ backend: "All" });
               else if (field === "category") applyFilterUpdate({ category: "All" });
               else if (field === "author") applyFilterUpdate({ author: "All" });
+              else if (field === "model") applyFilterUpdate({ model: "All" });
               else if (field === "sm121") applyFilterUpdate({ sm121Only: false });
               else if (field === "search") applyFilterUpdate({ search: "" });
               else if (field === "all") applyFilterUpdate({ reset: true });
@@ -320,6 +327,9 @@ const activeChamps = submissions.filter((s) => s.is_champion).length;
         authorSelects.forEach((sel) => {
           if (sel.value !== selectedAuthor) sel.value = selectedAuthor;
         });
+        modelSelects.forEach((sel) => {
+          if (sel.value !== selectedModel) sel.value = selectedModel;
+        });
         sm121Toggles.forEach((btn) => {
           btn.setAttribute("aria-pressed", onlySm121Priority ? "true" : "false");
         });
@@ -337,6 +347,7 @@ const activeChamps = submissions.filter((s) => s.is_champion).length;
               backend: selectedBackend,
               category: selectedCategory,
               author: selectedAuthor,
+              model: selectedModel,
               sm121Only: onlySm121Priority,
               search: searchTerm.trim(),
             },
@@ -350,6 +361,7 @@ const activeChamps = submissions.filter((s) => s.is_champion).length;
         category?: string;
         toggleCategory?: string;
         author?: string;
+        model?: string;
         sm121Only?: boolean;
         search?: string;
         reset?: boolean;
@@ -360,6 +372,7 @@ const activeChamps = submissions.filter((s) => s.is_champion).length;
           selectedBackend = "All";
           selectedCategory = "All";
           selectedAuthor = "All";
+          selectedModel = "All";
           onlySm121Priority = false;
           searchTerm = "";
         }
@@ -377,6 +390,9 @@ const activeChamps = submissions.filter((s) => s.is_champion).length;
         }
         if (patch.author !== undefined) {
           selectedAuthor = patch.author || "All";
+        }
+        if (patch.model !== undefined) {
+          selectedModel = patch.model || "All";
         }
         if (patch.sm121Only !== undefined) {
           onlySm121Priority = Boolean(patch.sm121Only);
@@ -408,6 +424,12 @@ const activeChamps = submissions.filter((s) => s.is_champion).length;
       authorSelects.forEach((sel) => {
         sel.addEventListener("change", () => {
           applyFilterUpdate({ author: sel.value || "All" });
+        });
+      });
+
+      modelSelects.forEach((sel) => {
+        sel.addEventListener("change", () => {
+          applyFilterUpdate({ model: sel.value || "All" });
         });
       });
 

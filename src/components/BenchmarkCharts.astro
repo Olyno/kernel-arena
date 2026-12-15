@@ -22,6 +22,8 @@ interface SubmissionItem {
   gain_label: string;
   is_champion: boolean;
   contributor: string;
+  owner?: string;
+  model?: string;
   date: string;
 }
 
@@ -36,6 +38,8 @@ interface HistoryItem {
   speedup_x: number;
   gain_label: string;
   contributor: string;
+  owner?: string;
+  model?: string;
   pr_number: number;
 }
 
@@ -81,11 +85,14 @@ const cleanSubs = submissions.map((s) => ({
   speedup_x: Number(s.speedup_x) || 1,
   gain_label: s.gain_label,
   is_champion: Boolean(s.is_champion),
-  contributor: normalizeUser(s.contributor),
+  contributor: normalizeUser(s.owner || s.contributor),
+  model: (s.model || "").trim(),
   date: s.date,
 }));
 
 const AUTHOR_OPTIONS = Array.from(new Set(cleanSubs.map((s) => s.contributor))).sort();
+const MODEL_OPTIONS = Array.from(new Set(cleanSubs.map((s) => s.model).filter(Boolean))).sort();
+const HAS_UNMODELED = cleanSubs.some((s) => !s.model);
 
 const cleanHistory = history.map((h, i) => ({
   idx: i,
@@ -99,7 +106,8 @@ const cleanHistory = history.map((h, i) => ({
   title: titleById[h.challenge] ?? h.challenge,
   speedup_x: Number(h.speedup_x) || 1,
   gain_label: h.gain_label,
-  contributor: normalizeUser(h.contributor),
+  contributor: normalizeUser(h.owner || h.contributor),
+  model: (h.model || "").trim(),
   pr_number: h.pr_number,
 }));
 
@@ -250,12 +258,23 @@ const payload = JSON.stringify({ subs: cleanSubs, history: cleanHistory, backend
           </label>
 
           <label class="filter-select-wrap">
-            <span>Author</span>
-            <select class="filter-select" data-author-select aria-label="Filter by GitHub contributor">
-              <option value="All">All Contributors</option>
+            <span>Owner</span>
+            <select class="filter-select" data-author-select aria-label="Filter by owner">
+              <option value="All">All Owners</option>
               {AUTHOR_OPTIONS.map((u) => (
                 <option value={u}>@{u}</option>
               ))}
+            </select>
+          </label>
+
+          <label class="filter-select-wrap">
+            <span>Model</span>
+            <select class="filter-select" data-model-select aria-label="Filter by model">
+              <option value="All">All Models</option>
+              {MODEL_OPTIONS.map((m) => (
+                <option value={m}>{m}</option>
+              ))}
+              {HAS_UNMODELED && <option value="__none__">No model (Human)</option>}
             </select>
           </label>
 
@@ -429,6 +448,7 @@ const payload = JSON.stringify({ subs: cleanSubs, history: cleanHistory, backend
     gain_label: string;
     is_champion: boolean;
     contributor: string;
+    model?: string;
     date: string;
   }
 
@@ -445,6 +465,7 @@ const payload = JSON.stringify({ subs: cleanSubs, history: cleanHistory, backend
     speedup_x: number;
     gain_label: string;
     contributor: string;
+    model?: string;
     pr_number: number;
   }
 
@@ -483,7 +504,7 @@ const payload = JSON.stringify({ subs: cleanSubs, history: cleanHistory, backend
 
   let activeTab: "bars" | "scatter" | "timeline" | "categories" | "matrix" | "contributors" = "bars";
   let barMetric: "speedup" | "throughput" | "latency" | "latest" = "speedup";
-  let filterState = { backend: "All", category: "All", author: "All", sm121Only: false, search: "" };
+  let filterState = { backend: "All", category: "All", author: "All", model: "All", sm121Only: false, search: "" };
 
   const tabButtons = Array.from(document.querySelectorAll<HTMLButtonElement>("[data-chart-tab]"));
   const panes = Array.from(document.querySelectorAll<HTMLElement>("[data-chart-pane]"));
@@ -515,17 +536,21 @@ const payload = JSON.stringify({ subs: cleanSubs, history: cleanHistory, backend
       .replaceAll('"', "&quot;");
   }
 
-  function matchesFilter<T extends { backend: string; category: string; priority: string; algo: string; challenge: string; title: string; contributor?: string }>(
+  function matchesFilter<T extends { backend: string; category: string; priority: string; algo: string; challenge: string; title: string; contributor?: string; model?: string }>(
     item: T,
     ignoreBackend = false
   ): boolean {
     if (!ignoreBackend && filterState.backend !== "All" && item.backend !== filterState.backend) return false;
     if (filterState.category !== "All" && item.category !== filterState.category) return false;
     if (filterState.author !== "All" && (item.contributor || "") !== filterState.author) return false;
+    if (filterState.model !== "All") {
+      const mKey = (item.model || "").trim() || "__none__";
+      if (mKey !== filterState.model) return false;
+    }
     if (filterState.sm121Only && item.priority !== "sm121_priority") return false;
     if (filterState.search) {
       const q = filterState.search.toLowerCase();
-      const hay = `${item.title} ${item.algo} ${item.challenge} ${item.category} ${item.contributor || ""}`.toLowerCase();
+      const hay = `${item.title} ${item.algo} ${item.challenge} ${item.category} ${item.contributor || ""} ${item.model || ""}`.toLowerCase();
       if (!hay.includes(q)) return false;
     }
     return true;
@@ -666,7 +691,7 @@ const payload = JSON.stringify({ subs: cleanSubs, history: cleanHistory, backend
             <div class="tip-kv"><span>Speedup</span><strong>${formatSpeed(r.speedup_x)} (${escapeHtml(r.gain_label)})</strong></div>
             <div class="tip-kv"><span>Latency</span><strong>${formatLatency(r.latency_us)}</strong></div>
             <div class="tip-kv"><span>Throughput</span><strong>${escapeHtml(r.throughput_raw)}</strong></div>
-            <div class="tip-kv"><span>Author</span><strong>@${escapeHtml(r.contributor)}</strong></div>
+            <div class="tip-kv"><span>Owner</span><strong>@${escapeHtml(r.contributor)}${r.model ? ` · ${escapeHtml(r.model)}` : ""}</strong></div>
           </div>
           <div class="tip-footer"><span>${escapeHtml(r.id)} · ${escapeHtml(r.date)}</span><span>Click title for history &rarr;</span></div>`;
         const topPct = ((rowEl.offsetTop + 6) / Math.max(host.offsetHeight, 1)) * 100;
@@ -866,7 +891,7 @@ const payload = JSON.stringify({ subs: cleanSubs, history: cleanHistory, backend
             <div class="tip-kv"><span>Latency</span><strong>${formatLatency(pt.latency_us)}</strong></div>
             <div class="tip-kv"><span>Throughput</span><strong>${escapeHtml(pt.throughput_raw)}</strong></div>
             <div class="tip-kv"><span>Speedup</span><strong>${formatSpeed(pt.speedup_x)} (${escapeHtml(pt.gain_label)})</strong></div>
-            <div class="tip-kv"><span>Author</span><strong>@${escapeHtml(pt.contributor)}</strong></div>
+            <div class="tip-kv"><span>Owner</span><strong>@${escapeHtml(pt.contributor)}${pt.model ? ` · ${escapeHtml(pt.model)}` : ""}</strong></div>
           </div>
           <div class="tip-footer"><span>${escapeHtml(pt.date)}</span><span>Click point for subpage &rarr;</span></div>`;
         positionTip(tip, (cx / W) * 100, (cy / H) * 100, bMeta.color);
@@ -1053,7 +1078,7 @@ const payload = JSON.stringify({ subs: cleanSubs, history: cleanHistory, backend
           </div>
           <div class="tip-grid">
             <div class="tip-kv"><span>Step Gain</span><strong>${formatSpeed(p.speedup_x)} (${escapeHtml(p.gain_label)})</strong></div>
-            <div class="tip-kv"><span>Author</span><strong>@${escapeHtml(p.contributor)}</strong></div>
+            <div class="tip-kv"><span>Owner</span><strong>@${escapeHtml(p.contributor)}${p.model ? ` · ${escapeHtml(p.model)}` : ""}</strong></div>
             <div class="tip-kv"><span>Domain</span><strong>${escapeHtml(p.algo)}</strong></div>
             <div class="tip-kv"><span>Date</span><strong>${escapeHtml(p.date)}</strong></div>
           </div>
@@ -1288,7 +1313,7 @@ const payload = JSON.stringify({ subs: cleanSubs, history: cleanHistory, backend
               <div class="tip-kv"><span>Speedup</span><strong>${formatSpeed(sub.speedup_x)} (${escapeHtml(sub.gain_label)})</strong></div>
               <div class="tip-kv"><span>Latency</span><strong>${formatLatency(sub.latency_us)}</strong></div>
               <div class="tip-kv"><span>Throughput</span><strong>${escapeHtml(sub.throughput_raw)}</strong></div>
-              <div class="tip-kv"><span>Author</span><strong>@${escapeHtml(sub.contributor)}</strong></div>
+              <div class="tip-kv"><span>Owner</span><strong>@${escapeHtml(sub.contributor)}${sub.model ? ` · ${escapeHtml(sub.model)}` : ""}</strong></div>
             </div>
             <div class="tip-footer"><span>${escapeHtml(sub.date)}</span><span>Click bar for subpage &rarr;</span></div>`;
           positionTip(tip, ((startX + bi * subW) / W) * 100, (y / H) * 100, bMeta.color);
@@ -1333,7 +1358,7 @@ const payload = JSON.stringify({ subs: cleanSubs, history: cleanHistory, backend
     const host = document.getElementById("contributors-host");
     if (!host) return;
     const pool = allSubs.filter((s) => matchesFilter(s, false));
-    const map = new Map<string, { user: string; runs: number; champs: number; algos: Set<string>; backends: Set<string>; peak: number; latest: string }>();
+    const map = new Map<string, { user: string; runs: number; champs: number; algos: Set<string>; backends: Set<string>; models: Set<string>; peak: number; latest: string }>();
     pool.forEach((s) => {
       const cur = map.get(s.contributor) ?? {
         user: s.contributor,
@@ -1341,6 +1366,7 @@ const payload = JSON.stringify({ subs: cleanSubs, history: cleanHistory, backend
         champs: 0,
         algos: new Set<string>(),
         backends: new Set<string>(),
+        models: new Set<string>(),
         peak: 1.0,
         latest: s.date,
       };
@@ -1348,6 +1374,7 @@ const payload = JSON.stringify({ subs: cleanSubs, history: cleanHistory, backend
       if (s.is_champion) cur.champs += 1;
       cur.algos.add(s.challenge);
       cur.backends.add(s.backend);
+      if (s.model) cur.models.add(s.model);
       cur.peak = Math.max(cur.peak, s.speedup_x);
       if (s.date > cur.latest) cur.latest = s.date;
       map.set(s.contributor, cur);
@@ -1362,6 +1389,10 @@ const payload = JSON.stringify({ subs: cleanSubs, history: cleanHistory, backend
         const initials = escapeHtml(c.user.slice(0, 2).toUpperCase());
         const bTags = Array.from(c.backends)
           .map((bk) => `<span class="tag-history tnum">${escapeHtml(BACKEND_INFO[bk]?.label ?? bk)}</span>`)
+          .join("");
+        const mTags = Array.from(c.models)
+          .sort()
+          .map((m) => `<span class="tag-model tnum">${escapeHtml(m)}</span>`)
           .join("");
         return `
           <div class="contrib-profile-card">
@@ -1382,6 +1413,7 @@ const payload = JSON.stringify({ subs: cleanSubs, history: cleanHistory, backend
               <span class="tag-sm121 tnum">${c.champs} champ</span>
               <span class="tag-history tnum">${c.runs} runs</span>
               <span class="tag-history tnum">${c.algos.size} kernels</span>
+              ${mTags}
               ${bTags}
             </div>
             <div class="contrib-profile-actions">

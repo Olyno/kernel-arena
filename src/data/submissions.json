@@ -24,7 +24,9 @@
     ],
     "date": "2026-12-13",
     "notes": "Standalone champion.hip extracted from engine/cuda/nie_nvfp4_gemv.cu",
-    "origin": "internal"
+    "origin": "internal",
+    "owner": "Olyno",
+    "model": "Neon"
   },
   {
     "id": "sub-003",
@@ -51,7 +53,9 @@
     ],
     "date": "2026-12-13",
     "notes": "Standalone champion.c extracted from engine/cuda/nie_nvfp4_gemv.cu",
-    "origin": "internal"
+    "origin": "internal",
+    "owner": "Olyno",
+    "model": "Neon"
   },
   {
     "id": "sub-005",
@@ -78,7 +82,9 @@
     ],
     "date": "2026-12-13",
     "notes": "Standalone champion.hip extracted from engine/cuda/nie_nvfp4_gemm.cu",
-    "origin": "internal"
+    "origin": "internal",
+    "owner": "Olyno",
+    "model": "Neon"
   },
   {
     "id": "sub-006",
@@ -105,7 +111,9 @@
     ],
     "date": "2026-12-13",
     "notes": "Standalone champion.c extracted from engine/cuda/nie_nvfp4_gemm.cu",
-    "origin": "internal"
+    "origin": "internal",
+    "owner": "Olyno",
+    "model": "Neon"
   },
   {
     "id": "sub-008",
@@ -132,7 +140,9 @@
     ],
     "date": "2026-12-13",
     "notes": "Standalone champion.hip extracted from engine/cuda/nie_fp8_gemv.cu",
-    "origin": "internal"
+    "origin": "internal",
+    "owner": "Olyno",
+    "model": "Neon"
   },
   {
     "id": "sub-009",
@@ -159,7 +169,9 @@
     ],
     "date": "2026-12-13",
     "notes": "Standalone champion.c extracted from engine/cuda/nie_fp8_gemv.cu",
-    "origin": "internal"
+    "origin": "internal",
+    "owner": "Olyno",
+    "model": "Neon"
   },
   {
     "id": "sub-011",
@@ -186,7 +198,9 @@
     ],
     "date": "2026-12-13",
     "notes": "Standalone champion.hip extracted from engine/cuda/nie_gemv_bf16.cu",
-    "origin": "internal"
+    "origin": "internal",
+    "owner": "Olyno",
+    "model": "Neon"
   },
   {
     "id": "sub-012",
@@ -213,7 +227,9 @@
     ],
     "date": "2026-12-13",
     "notes": "Standalone champion.c extracted from engine/cuda/nie_gemv_bf16.cu",
-    "origin": "internal"
+    "origin": "internal",
+    "owner": "Olyno",
+    "model": "Neon"
   },
   {
     "id": "sub-014",
@@ -240,7 +256,9 @@
     ],
     "date": "2026-12-13",
     "notes": "Standalone champion.hip extracted from engine/cuda/nie_cuda_mma.cu",
-    "origin": "internal"
+    "origin": "internal",
+    "owner": "Olyno",
+    "model": "Neon"
   },
   {
     "id": "sub-015",
@@ -267,7 +285,9 @@
     ],
     "date": "2026-12-13",
     "notes": "Standalone champion.c extracted from engine/cuda/nie_cuda_mma.cu",
-    "origin": "internal"
+    "origin": "internal",
+    "owner": "Olyno",
+    "model": "Neon"
   },
   {
     "id": "sub-017",
@@ -294,7 +314,9 @@
     ],
     "date": "2026-12-13",
     "notes": "Standalone champion.hip extracted from engine/cuda/nie_act_router.cu",
-    "origin": "internal"
+    "origin": "internal",
+    "owner": "Olyno",
+    "model": "Neon"
   },
   {
     "id": "sub-018",
@@ -321,7 +343,9 @@
     ],
     "date": "2026-12-13",
     "notes": "Standalone champion.c extracted from engine/cuda/nie_act_router.cu",
-    "origin": "internal"
+    "origin": "internal",
+    "owner": "Olyno",
+    "model": "Neon"
   },
   {
     "id": "sub-020",
@@ -348,7 +372,9 @@
     ],
     "date": "2026-12-13",
     "notes": "Standalone champion.hip extracted from engine/cuda/nie_qsa_decode.cu",
-    "origin": "internal"
+    "origin": "internal",
+    "owner": "Olyno",
+    "model": "Neon"
   },
   {
     "id": "sub-021",
@@ -375,7 +401,9 @@
     ],
     "date": "2026-12-13",
     "notes": "Standalone champion.c extracted from engine/cuda/nie_qsa_decode.cu",
-    "origin": "internal"
+    "origin": "internal",
+    "owner": "Olyno",
+    "model": "Neon"
   },
   {
     "id": "sub-023",
@@ -403,7 +431,9 @@
     ],
     "date": "2026-12-13",
     "notes": "Standalone champion.cu extracted from engine/cuda/nie_qsa_prefill_fa2.cu",
-    "origin": "internal"
+    "origin": "internal",
+    "owner": "Olyno",
+    "model": "Neon"
   },
   {
     "id": "sub-024",
@@ -430,7 +460,9 @@
     ],
     "date": "2026-12-13",
     "notes": "Standalone champion.c extracted from engine/cuda/nie_qsa_prefill_fa2.cu",
-    "origin": "internal"
+    "origin": "internal",
+    "owner": "Olyno",
+    "model": "Neon"
   },
   {
     "id": "sub-026",
@@ -457,7 +489,9 @@
     ],
     "date": "2026-12-13",
     "notes": "Standalone champion.hip extracted from engine/cuda/nie_qsa_verify_kernels.cu",
-    "origin": "internal"
+    "origin": "internal",
+    "owner": "Olyno",
+    "model": "Neon"
   },
   {
     "id": "sub-027",
@@ -484,7 +518,9 @@
     ],
     "date": "2026-12-13",
     "notes": "Standalone champion.c extracted from engine/cuda/nie_qsa_verify_kernels.cu",
-    "origin": "internal"
+    "origin": "internal",
+    "owner": "Olyno",
+    "model": "Neon"
   },
   {
     "id": "sub-029",
@@ -511,7 +547,9 @@
     ],
     "date": "2026-12-13",
     "notes": "Standalone champion.hip extracted from engine/cuda/nie_gdn_step.cu",
-    "origin": "internal"
+    "origin": "internal",
+    "owner": "Olyno",
+    "model": "Neon"
   },
   {
     "id": "sub-030",
@@ -538,7 +576,9 @@
     ],
     "date": "2026-12-13",
     "notes": "Standalone champion.c extracted from engine/cuda/nie_gdn_step.cu",
-    "origin": "internal"
+    "origin": "internal",
+    "owner": "Olyno",
+    "model": "Neon"
   },
   {
     "id": "sub-032",
@@ -565,7 +605,9 @@
     ],
     "date": "2026-12-13",
     "notes": "Standalone champion.c extracted from engine/cuda/nie_prefill_gdn_flashqla.cu",
-    "origin": "internal"
+    "origin": "internal",
+    "owner": "Olyno",
+    "model": "Neon"
   },
   {
     "id": "sub-033",
@@ -593,7 +635,9 @@
     ],
     "date": "2026-12-13",
     "notes": "Standalone champion.cu extracted from engine/cuda/inkling2_short_conv.cu",
-    "origin": "internal"
+    "origin": "internal",
+    "owner": "Olyno",
+    "model": "Neon"
   },
   {
     "id": "sub-034",
@@ -620,7 +664,9 @@
     ],
     "date": "2026-12-13",
     "notes": "Standalone champion.metal extracted from engine/cuda/inkling2_short_conv.cu",
-    "origin": "internal"
+    "origin": "internal",
+    "owner": "Olyno",
+    "model": "Neon"
   },
   {
     "id": "sub-035",
@@ -647,7 +693,9 @@
     ],
     "date": "2026-12-13",
     "notes": "Standalone champion.c extracted from engine/cuda/inkling2_short_conv.cu",
-    "origin": "internal"
+    "origin": "internal",
+    "owner": "Olyno",
+    "model": "Neon"
   },
   {
     "id": "sub-037",
@@ -674,7 +722,9 @@
     ],
     "date": "2026-12-13",
     "notes": "Standalone champion.hip extracted from engine/cuda/nie_act_norms.cu",
-    "origin": "internal"
+    "origin": "internal",
+    "owner": "Olyno",
+    "model": "Neon"
   },
   {
     "id": "sub-038",
@@ -701,7 +751,9 @@
     ],
     "date": "2026-12-13",
     "notes": "Standalone champion.c extracted from engine/cuda/nie_act_norms.cu",
-    "origin": "internal"
+    "origin": "internal",
+    "owner": "Olyno",
+    "model": "Neon"
   },
   {
     "id": "sub-040",
@@ -728,7 +780,9 @@
     ],
     "date": "2026-12-13",
     "notes": "Standalone champion.hip extracted from engine/cuda/nie_act_hc.cu",
-    "origin": "internal"
+    "origin": "internal",
+    "owner": "Olyno",
+    "model": "Neon"
   },
   {
     "id": "sub-041",
@@ -755,7 +809,9 @@
     ],
     "date": "2026-12-13",
     "notes": "Standalone champion.c extracted from engine/cuda/nie_act_hc.cu",
-    "origin": "internal"
+    "origin": "internal",
+    "owner": "Olyno",
+    "model": "Neon"
   },
   {
     "id": "sub-043",
@@ -782,7 +838,9 @@
     ],
     "date": "2026-12-13",
     "notes": "Standalone champion.c extracted from engine/cuda/nie_vhead_bitplane_argmax.cu",
-    "origin": "internal"
+    "origin": "internal",
+    "owner": "Olyno",
+    "model": "Neon"
   },
   {
     "id": "sub-044",
@@ -810,7 +868,9 @@
     ],
     "date": "2026-12-13",
     "notes": "Standalone champion.cu extracted from engine/cuda/nie_sampler_fused.cu",
-    "origin": "internal"
+    "origin": "internal",
+    "owner": "Olyno",
+    "model": "Neon"
   },
   {
     "id": "sub-045",
@@ -837,7 +897,9 @@
     ],
     "date": "2026-12-13",
     "notes": "Standalone champion.c extracted from engine/cuda/nie_sampler_fused.cu",
-    "origin": "internal"
+    "origin": "internal",
+    "owner": "Olyno",
+    "model": "Neon"
   },
   {
     "id": "sub-047",
@@ -864,7 +926,9 @@
     ],
     "date": "2026-12-13",
     "notes": "Standalone champion.c extracted from engine/cuda/nie_qsa_kv_tier.cu",
-    "origin": "internal"
+    "origin": "internal",
+    "owner": "Olyno",
+    "model": "Neon"
   },
   {
     "id": "sub-049",
@@ -891,7 +955,9 @@
     ],
     "date": "2026-12-13",
     "notes": "Standalone champion.c extracted from engine/cuda/nie_qsa_common.cuh",
-    "origin": "internal"
+    "origin": "internal",
+    "owner": "Olyno",
+    "model": "Neon"
   },
   {
     "id": "sub-051",
@@ -918,7 +984,9 @@
     ],
     "date": "2026-12-13",
     "notes": "Standalone champion.hip extracted from engine/cuda/nie_dflash2.cu",
-    "origin": "internal"
+    "origin": "internal",
+    "owner": "Olyno",
+    "model": "Neon"
   },
   {
     "id": "sub-052",
@@ -945,7 +1013,9 @@
     ],
     "date": "2026-12-13",
     "notes": "Standalone champion.c extracted from engine/cuda/nie_dflash2.cu",
-    "origin": "internal"
+    "origin": "internal",
+    "owner": "Olyno",
+    "model": "Neon"
   },
   {
     "id": "sub-053",
@@ -973,7 +1043,9 @@
     ],
     "date": "2026-12-13",
     "notes": "Standalone champion.cu extracted from engine/cuda/nie_vision.cu",
-    "origin": "internal"
+    "origin": "internal",
+    "owner": "Olyno",
+    "model": "Neon"
   },
   {
     "id": "sub-054",
@@ -1000,7 +1072,9 @@
     ],
     "date": "2026-12-13",
     "notes": "Standalone champion.hip extracted from engine/cuda/nie_vision.cu",
-    "origin": "internal"
+    "origin": "internal",
+    "owner": "Olyno",
+    "model": "Neon"
   },
   {
     "id": "sub-055",
@@ -1027,7 +1101,9 @@
     ],
     "date": "2026-12-13",
     "notes": "Standalone champion.c extracted from engine/cuda/nie_vision.cu",
-    "origin": "internal"
+    "origin": "internal",
+    "owner": "Olyno",
+    "model": "Neon"
   },
   {
     "id": "sub-056",
@@ -1052,7 +1128,9 @@
     ],
     "date": "2026-12-13",
     "notes": "Automated CI verification (cuda_sm121_gpu_head_to_head)",
-    "origin": "internal"
+    "origin": "internal",
+    "owner": "Olyno",
+    "model": "Neon"
   },
   {
     "id": "sub-057",
@@ -1077,7 +1155,9 @@
     ],
     "date": "2026-12-13",
     "notes": "Automated CI verification (cuda_sm121_gpu_head_to_head)",
-    "origin": "internal"
+    "origin": "internal",
+    "owner": "Olyno",
+    "model": "Neon"
   },
   {
     "id": "sub-058",
@@ -1102,7 +1182,9 @@
     ],
     "date": "2026-12-13",
     "notes": "Automated CI verification (cuda_sm121_gpu_head_to_head)",
-    "origin": "internal"
+    "origin": "internal",
+    "owner": "Olyno",
+    "model": "Neon"
   },
   {
     "id": "sub-059",
@@ -1127,7 +1209,9 @@
     ],
     "date": "2026-12-13",
     "notes": "Automated CI verification (cuda_sm121_gpu_head_to_head)",
-    "origin": "internal"
+    "origin": "internal",
+    "owner": "Olyno",
+    "model": "Neon"
   },
   {
     "id": "sub-060",
@@ -1152,7 +1236,9 @@
     ],
     "date": "2026-12-13",
     "notes": "Automated CI verification (cuda_sm121_gpu_head_to_head)",
-    "origin": "internal"
+    "origin": "internal",
+    "owner": "Olyno",
+    "model": "Neon"
   },
   {
     "id": "sub-061",
@@ -1177,7 +1263,9 @@
     ],
     "date": "2026-12-13",
     "notes": "Automated CI verification (cuda_sm121_gpu_head_to_head)",
-    "origin": "internal"
+    "origin": "internal",
+    "owner": "Olyno",
+    "model": "Neon"
   },
   {
     "id": "sub-062",
@@ -1202,7 +1290,9 @@
     ],
     "date": "2026-12-13",
     "notes": "Automated CI verification (cuda_sm121_gpu_head_to_head)",
-    "origin": "internal"
+    "origin": "internal",
+    "owner": "Olyno",
+    "model": "Neon"
   },
   {
     "id": "sub-063",
@@ -1227,7 +1317,9 @@
     ],
     "date": "2026-12-13",
     "notes": "Automated CI verification (cuda_sm121_gpu_head_to_head)",
-    "origin": "internal"
+    "origin": "internal",
+    "owner": "Olyno",
+    "model": "Neon"
   },
   {
     "id": "sub-064",
@@ -1237,7 +1329,7 @@
     "priority": "sm121_priority",
     "backend": "cuda_sm121",
     "hardware": "SM121 (DGX Spark GB10)",
-    "contributor": "@contributor",
+    "contributor": "Olyno",
     "pr_number": 0,
     "pr_url": "https://github.com/Olyno/kernel-arena",
     "latency_us": 230.82,
@@ -1253,7 +1345,9 @@
     ],
     "date": "2026-12-13",
     "notes": "Automated CI verification (cuda_sm121_gpu_head_to_head)",
-    "origin": "internal"
+    "origin": "internal",
+    "owner": "Olyno",
+    "model": "Neon"
   },
   {
     "id": "sub-065",
@@ -1263,7 +1357,7 @@
     "priority": "sm121_priority",
     "backend": "cuda_sm121",
     "hardware": "SM121 (DGX Spark GB10)",
-    "contributor": "@contributor",
+    "contributor": "Olyno",
     "pr_number": 0,
     "pr_url": "https://github.com/Olyno/kernel-arena",
     "latency_us": 1674.5,
@@ -1278,7 +1372,9 @@
     ],
     "date": "2026-12-13",
     "notes": "Automated CI verification (cuda_sm121_gpu_head_to_head)",
-    "origin": "internal"
+    "origin": "internal",
+    "owner": "Olyno",
+    "model": "Neon"
   },
   {
     "id": "sub-066",
@@ -1304,7 +1400,9 @@
     ],
     "date": "2026-12-13",
     "notes": "Automated CI verification (cuda_sm121_gpu_head_to_head, GB10 real sweep)",
-    "origin": "internal"
+    "origin": "internal",
+    "owner": "Olyno",
+    "model": "Neon"
   },
   {
     "id": "sub-067",
@@ -1330,7 +1428,9 @@
     ],
     "date": "2026-12-13",
     "notes": "Automated CI verification (cuda_sm121_gpu_head_to_head, GB10 real sweep)",
-    "origin": "internal"
+    "origin": "internal",
+    "owner": "Olyno",
+    "model": "Neon"
   },
   {
     "id": "sub-068",
@@ -1356,7 +1456,9 @@
     ],
     "date": "2026-12-13",
     "notes": "Automated CI verification (cuda_sm121_gpu_head_to_head, GB10 real sweep)",
-    "origin": "internal"
+    "origin": "internal",
+    "owner": "Olyno",
+    "model": "Neon"
   },
   {
     "id": "sub-069",
@@ -1381,7 +1483,9 @@
     ],
     "date": "2026-12-13",
     "notes": "Automated CI verification (cuda_sm121_gpu_head_to_head, GB10 real sweep)",
-    "origin": "internal"
+    "origin": "internal",
+    "owner": "Olyno",
+    "model": "Neon"
   },
   {
     "id": "sub-070",
@@ -1407,7 +1511,9 @@
     ],
     "date": "2026-12-13",
     "notes": "Automated CI verification (cuda_sm121_gpu_head_to_head, GB10 real sweep)",
-    "origin": "internal"
+    "origin": "internal",
+    "owner": "Olyno",
+    "model": "Neon"
   },
   {
     "id": "sub-071",
@@ -1433,7 +1539,9 @@
     ],
     "date": "2026-12-13",
     "notes": "Automated CI verification (cuda_sm121_gpu_head_to_head, GB10 real sweep)",
-    "origin": "internal"
+    "origin": "internal",
+    "owner": "Olyno",
+    "model": "Neon"
   },
   {
     "id": "sub-072",
@@ -1459,7 +1567,9 @@
     ],
     "date": "2026-12-13",
     "notes": "Automated CI verification (cuda_sm121_gpu_head_to_head, GB10 real sweep)",
-    "origin": "internal"
+    "origin": "internal",
+    "owner": "Olyno",
+    "model": "Neon"
   },
   {
     "id": "sub-073",
@@ -1485,7 +1595,9 @@
     ],
     "date": "2026-12-13",
     "notes": "Automated CI verification (cuda_sm121_gpu_head_to_head, GB10 real sweep)",
-    "origin": "internal"
+    "origin": "internal",
+    "owner": "Olyno",
+    "model": "Neon"
   },
   {
     "id": "sub-074",
@@ -1510,7 +1622,9 @@
     ],
     "date": "2026-12-13",
     "notes": "Automated CI verification (cuda_sm121_gpu_head_to_head, GB10 real sweep)",
-    "origin": "internal"
+    "origin": "internal",
+    "owner": "Olyno",
+    "model": "Neon"
   },
   {
     "id": "sub-075",
@@ -1535,7 +1649,9 @@
     ],
     "date": "2026-12-13",
     "notes": "Automated CI verification (cuda_sm121_gpu_head_to_head, GB10 real sweep)",
-    "origin": "internal"
+    "origin": "internal",
+    "owner": "Olyno",
+    "model": "Neon"
   },
   {
     "id": "sub-076",
@@ -1561,7 +1677,9 @@
     ],
     "date": "2026-12-13",
     "notes": "Automated CI verification (cuda_sm121_gpu_head_to_head, GB10 real sweep)",
-    "origin": "internal"
+    "origin": "internal",
+    "owner": "Olyno",
+    "model": "Neon"
   },
   {
     "id": "sub-077",
@@ -1587,7 +1705,9 @@
     ],
     "date": "2026-12-13",
     "notes": "Automated CI verification (cuda_sm121_gpu_head_to_head, GB10 real sweep)",
-    "origin": "internal"
+    "origin": "internal",
+    "owner": "Olyno",
+    "model": "Neon"
   },
   {
     "id": "sub-078",
@@ -1613,7 +1733,9 @@
     ],
     "date": "2026-12-13",
     "notes": "Automated CI verification (cuda_sm121_gpu_head_to_head, GB10 real sweep)",
-    "origin": "internal"
+    "origin": "internal",
+    "owner": "Olyno",
+    "model": "Neon"
   },
   {
     "id": "sub-079",
@@ -1638,7 +1760,9 @@
     ],
     "date": "2026-12-13",
     "notes": "Automated CI verification (cuda_sm121_gpu_head_to_head, GB10 real sweep)",
-    "origin": "internal"
+    "origin": "internal",
+    "owner": "Olyno",
+    "model": "Neon"
   },
   {
     "id": "sub-080",
@@ -1664,7 +1788,9 @@
     ],
     "date": "2026-12-13",
     "notes": "AQUA-KV arXiv:2501.19392 residual SM121 warp pack (5-trial median 3.648 vs 3.936 us, 0 spills)",
-    "origin": "internal"
+    "origin": "internal",
+    "owner": "Olyno",
+    "model": "Neon"
   },
   {
     "id": "sub-081",
@@ -1690,7 +1816,9 @@
     ],
     "date": "2026-12-13",
     "notes": "ZenMargin half-warp float4 NVFP4/INT8 KV pack (5-trial median 3.616 vs 4.032 us, 0 spills)",
-    "origin": "internal"
+    "origin": "internal",
+    "owner": "Olyno",
+    "model": "Neon"
   },
   {
     "id": "sub-082",
@@ -1717,7 +1845,9 @@
     ],
     "date": "2026-12-13",
     "notes": "latrixlabs/flash-hadamard ILP=2 float2 __ldg FWHT (5-trial median 5.280 vs 5.344 us, 0 spills; promoted under >=1.001x free-gain rule)",
-    "origin": "internal"
+    "origin": "internal",
+    "owner": "Olyno",
+    "model": "Neon"
   },
   {
     "id": "sub-083",
@@ -1742,7 +1872,9 @@
     ],
     "date": "2026-12-13",
     "notes": "Parallel 256-thread 4-pass 8-bit MSB radix select (430619.7 -> 180.54 us, 0 spills)",
-    "origin": "internal"
+    "origin": "internal",
+    "owner": "Olyno",
+    "model": "Neon"
   },
   {
     "id": "sub-084",
@@ -1768,7 +1900,9 @@
     ],
     "date": "2026-12-13",
     "notes": "16-row CTA char4 coalesced ZenAttention SM121 (39794.9 -> 11665.9 us, 0 spills)",
-    "origin": "internal"
+    "origin": "internal",
+    "owner": "Olyno",
+    "model": "Neon"
   },
   {
     "id": "sub-085",
@@ -1794,7 +1928,9 @@
     ],
     "date": "2026-12-13",
     "notes": "Multi-row register reuse + float4 __ldg split-vocab 64b atomicMax (128108.1 -> 5199.0 us, 0 spills)",
-    "origin": "internal"
+    "origin": "internal",
+    "owner": "Olyno",
+    "model": "Neon"
   },
   {
     "id": "sub-086",
@@ -1820,7 +1956,9 @@
     ],
     "date": "2026-12-13",
     "notes": "Token x topK CTA grid + uint32 8-nibble vectorized FP4 MoE (7224.5 -> 1438.3 us, 0 spills)",
-    "origin": "internal"
+    "origin": "internal",
+    "owner": "Olyno",
+    "model": "Neon"
   },
   {
     "id": "sub-087",
@@ -1846,7 +1984,9 @@
     ],
     "date": "2026-12-13",
     "notes": "GQA-8 grouped SMEM KV reuse + 16-split online softmax (4362.9 -> 64.8 us, 0 spills)",
-    "origin": "internal"
+    "origin": "internal",
+    "owner": "Olyno",
+    "model": "Neon"
   },
   {
     "id": "sub-088",
@@ -1872,7 +2012,9 @@
     ],
     "date": "2026-12-13",
     "notes": "GQA-8 grouped float4 __ldg SMEM page staging + split-page online softmax (1032.6 -> 105.87 us, 0 spills)",
-    "origin": "internal"
+    "origin": "internal",
+    "owner": "Olyno",
+    "model": "Neon"
   },
   {
     "id": "sub-089",
@@ -1900,7 +2042,9 @@
     ],
     "date": "2026-12-14",
     "notes": "Standalone SM121 MicroLoop SwiGLU + Dreamer OASIS softmax1 Depth Attention champion (0 spills, max_abs_err 6e-08)",
-    "origin": "internal"
+    "origin": "internal",
+    "owner": "Olyno",
+    "model": "Neon"
   },
   {
     "id": "sub-090",
@@ -1927,7 +2071,9 @@
     ],
     "date": "2026-12-14",
     "notes": "Native C oracle-verified champion on Ryzen 7 7840U AVX-512 (verify shape H=64 I=64 P=3)",
-    "origin": "internal"
+    "origin": "internal",
+    "owner": "Olyno",
+    "model": "Neon"
   },
   {
     "id": "sub-091",
@@ -1953,7 +2099,9 @@
     ],
     "date": "2026-12-14",
     "notes": "Native C oracle-verified run on ARM Cortex-X925 (verify shape H=64 I=64 P=3)",
-    "origin": "internal"
+    "origin": "internal",
+    "owner": "Olyno",
+    "model": "Neon"
   },
   {
     "id": "sub-092",
@@ -1981,7 +2129,9 @@
     ],
     "date": "2026-12-14",
     "notes": "P-batched KV (4x fewer Wk/Wv loads) + SMEM sh_x dual-row GEMV + barrier-free warp-per-head Dreamer OASIS (771.39 -> 491.78 us, 0 spills, max_abs_err 3e-08)",
-    "origin": "internal"
+    "origin": "internal",
+    "owner": "Olyno",
+    "model": "Neon"
   },
   {
     "id": "sub-093",
@@ -2009,7 +2159,9 @@
     ],
     "date": "2026-12-14",
     "notes": "BR=128 (8 warps) mma.sync.aligned.m16n8k16 FP16->FP32 Tensor Cores + cp.async 2-stage KV prefetch + pre-scaled Q + exp2f (11741.28 -> 894.18 us, 0 spills, max_abs_err 1.46e-4)",
-    "origin": "internal"
+    "origin": "internal",
+    "owner": "Olyno",
+    "model": "Neon"
   },
   {
     "id": "sub-094",
@@ -2036,7 +2188,9 @@
     ],
     "date": "2026-12-14",
     "notes": "4 rows/warp Gate+Up + 4 cols/warp atomic-free Down + uint4 32-nibble coalesced FP4 + float2 scale loads (1430.53 -> 550.50 us, 0 spills, max_abs_err 9.5e-7)",
-    "origin": "internal"
+    "origin": "internal",
+    "owner": "Olyno",
+    "model": "Neon"
   },
   {
     "id": "sub-095",
@@ -2062,7 +2216,9 @@
     ],
     "date": "2026-12-14",
     "notes": "Single-DRAM-scan 48-split coalesced float4 CTAs + 0-spill 4-pass in-register MSB radix select + Stage 2 SMEM/L2 merge (180.67 -> 24.00 us, 0 spills, max_abs_err 6e-8)",
-    "origin": "internal"
+    "origin": "internal",
+    "owner": "Olyno",
+    "model": "Neon"
   },
   {
     "id": "sub-096",
@@ -2089,7 +2245,9 @@
     ],
     "date": "2026-12-14",
     "notes": "Contiguous CTA vocab partitioning + 2-row vocab register ILP + 128-thread max-SMEM carveout (5197.89 -> 5152.06 us, 0 spills, max_abs_err 2.4e-7)",
-    "origin": "internal"
+    "origin": "internal",
+    "owner": "Olyno",
+    "model": "Neon"
   },
   {
     "id": "sub-097",
@@ -2116,7 +2274,9 @@
     ],
     "date": "2026-12-14",
     "notes": "2-stage overlapped cp.async KV prefetch + sQScale SMEM alias <=48 KiB + branchless FP16 packing + ldmatrix MMA (1656.03 -> 809.06 us, 0 spills, max_abs_err 1.65e-4)",
-    "origin": "internal"
+    "origin": "internal",
+    "owner": "Olyno",
+    "model": "Neon"
   },
   {
     "id": "sub-098",
@@ -2143,7 +2303,9 @@
     ],
     "date": "2026-12-14",
     "notes": "FP16 Tensor Core m16n8k16 + FP16 global slabs + wt=2 single s_part + double-buffered cp.async s_BUF[2] + precomputed s_ek (477.50 -> 311.71 us, 0 spills, max_abs_err 1.39e-4)",
-    "origin": "internal"
+    "origin": "internal",
+    "owner": "Olyno",
+    "model": "Neon"
   },
   {
     "id": "sub-099",
@@ -2170,7 +2332,9 @@
     ],
     "date": "2026-12-14",
     "notes": "BM=64 BN=64 4-warp Tensor Core m16n8k16 with FP16 SMEM staging and double-buffered L2 reuse (110.94 -> 95.04 us, 0 spills, max_abs_err 3.49e-3)",
-    "origin": "internal"
+    "origin": "internal",
+    "owner": "Olyno",
+    "model": "Neon"
   },
   {
     "id": "sub-100",
@@ -2197,7 +2361,9 @@
     ],
     "date": "2026-12-14",
     "notes": "Tensor Core m16n8k16 QK^T + PV with SMEM-staged Q^T, double-buffered cp.async KV pages, and pre-scaled exp2f online softmax (106.02 -> 32.10 us, 0 spills)",
-    "origin": "internal"
+    "origin": "internal",
+    "owner": "Olyno",
+    "model": "Neon"
   },
   {
     "id": "sub-101",
@@ -2224,7 +2390,9 @@
     ],
     "date": "2026-12-14",
     "notes": "GQA-8 grouped Tensor Core m16n8k16 decode with register-cached KV, cp.async double buffering, and split-KV reduction (65.12 -> 24.00 us, 0 spills)",
-    "origin": "internal"
+    "origin": "internal",
+    "owner": "Olyno",
+    "model": "Neon"
   },
   {
     "id": "sub-102",
@@ -2251,7 +2419,9 @@
     ],
     "date": "2026-12-14",
     "notes": "96-CTA persistent grid + fused RMSNorm-SwiGLU + 32 KiB SMEM P-batched KV + __ldcs ILP=2 unroll (493.47 -> 479.97 us, 0 spills, max_abs_err 6e-08)",
-    "origin": "internal"
+    "origin": "internal",
+    "owner": "Olyno",
+    "model": "Neon"
   },
   {
     "id": "sub-103",
@@ -2277,7 +2447,9 @@
     ],
     "date": "2026-12-14",
     "notes": "3-term TF32 error-free split on mma.sync.m16n8k8 with 2-stage cp.async (BM=16 BN=64 BK=16) and exact erff GELU (45.41 -> 22.98 us, 0 spills, max_abs_err 6e-07)",
-    "origin": "internal"
+    "origin": "internal",
+    "owner": "Olyno",
+    "model": "Neon"
   },
   {
     "id": "sub-104",
@@ -2304,7 +2476,9 @@
     ],
     "date": "2026-12-14",
     "notes": "3-stage cp.async pipeline + ldmatrix.m8n8.x4/x2 from swz64 SMEM feeding 3-term m16n8k32 E4M3 Tensor Core MMA (46.43 -> 34.08 us, 0 spills, max_abs_err 4.17e-3)",
-    "origin": "internal"
+    "origin": "internal",
+    "owner": "Olyno",
+    "model": "Neon"
   },
   {
     "id": "sub-105",
@@ -2331,7 +2505,9 @@
     ],
     "date": "2026-12-14",
     "notes": "Algebraic single-pass factorization with warp-coalesced column reads (128B transactions) and SMEM multi-warp reduction (6.56 -> 4.51 us, 0 spills)",
-    "origin": "internal"
+    "origin": "internal",
+    "owner": "Olyno",
+    "model": "Neon"
   },
   {
     "id": "sub-106",
@@ -2358,7 +2534,9 @@
     ],
     "date": "2026-12-14",
     "notes": "Specialized NE_PER_LANE=4 float4 coalesced loads + exp2f softmax + 2-warp CTAs + parallel Top-K output (6.59 -> 4.45 us, 0 spills)",
-    "origin": "internal"
+    "origin": "internal",
+    "owner": "Olyno",
+    "model": "Neon"
   },
   {
     "id": "sub-107",
@@ -2385,7 +2563,9 @@
     ],
     "date": "2026-12-14",
     "notes": "Vectorized float4 x/weight/out with in-register 4-element RoPE pairs (0 cross-lane shfl) + 2-warp CTAs (4.51 -> 2.75 us, 0 spills)",
-    "origin": "internal"
+    "origin": "internal",
+    "owner": "Olyno",
+    "model": "Neon"
   },
   {
     "id": "sub-108",
@@ -2412,7 +2592,9 @@
     ],
     "date": "2026-12-14",
     "notes": "128-thread 4-warp float4 __ldg reduction with self-parent skip and warp-0 final combine (4.48 -> 3.26 us, 0 spills)",
-    "origin": "internal"
+    "origin": "internal",
+    "owner": "Olyno",
+    "model": "Neon"
   },
   {
     "id": "sub-109",
@@ -2439,7 +2621,9 @@
     ],
     "date": "2026-12-14",
     "notes": "8-group/CTA 64-CTA SM-balanced half-warp float4 __ldg/stores with direct INT8 symmetric quantization (3.07 -> 2.56 us, 0 spills)",
-    "origin": "internal"
+    "origin": "internal",
+    "owner": "Olyno",
+    "model": "Neon"
   },
   {
     "id": "sub-110",
@@ -2466,7 +2650,9 @@
     ],
     "date": "2026-12-14",
     "notes": "BR=64 sQ SMEM + XOR-swizzled non-transposed sK/sV + paired ldmatrix.x4/.x4.trans + __byte_perm INT8->FP16x2 + deferred scaling + ex2.approx (900.35 -> 714.02 us, 0 spills)",
-    "origin": "internal"
+    "origin": "internal",
+    "owner": "Olyno",
+    "model": "Neon"
   },
   {
     "id": "sub-111",
@@ -2494,7 +2680,9 @@
     ],
     "date": "2026-12-14",
     "notes": "Streaming __ldcs lm_head_w + 4-row/warp SMEM sx4 reuse + unbranched nr==4 path + 192 CTAs (5161.38 -> 5146.78 us, 0 spills)",
-    "origin": "internal"
+    "origin": "internal",
+    "owner": "Olyno",
+    "model": "Neon"
   },
   {
     "id": "sub-112",
@@ -2521,7 +2709,9 @@
     ],
     "date": "2026-12-14",
     "notes": "FP16 sQ[8][16][128] SMEM frees 32 regs for 2 CTAs/SM occupancy + zero rawKV staging + 2-batch output flush (810.62 -> 668.10 us, 0 spills, max_abs_err 1.65e-4)",
-    "origin": "internal"
+    "origin": "internal",
+    "owner": "Olyno",
+    "model": "Neon"
   },
   {
     "id": "sub-113",
@@ -2548,7 +2738,9 @@
     ],
     "date": "2026-12-14",
     "notes": "fg_swz128 XOR SMEM swizzle + ldmatrix.x4 + in-place __half2 s_ek pre-scale + ldmatrix.x4.trans + ex2.approx (326.62 -> 279.81 us, 0 spills, max_abs_err 1.39e-4)",
-    "origin": "internal"
+    "origin": "internal",
+    "owner": "Olyno",
+    "model": "Neon"
   },
   {
     "id": "sub-114",
@@ -2575,7 +2767,9 @@
     ],
     "date": "2026-12-14",
     "notes": "Split-K=3 across 192 CTAs (exact 4 CTAs/SM wave match) + XOR-swizzled sA + ldmatrix.x4 + direct SMEM scale broadcast + float4 reduce (96.45 -> 67.04 us, 0 spills)",
-    "origin": "internal"
+    "origin": "internal",
+    "owner": "Olyno",
+    "model": "Neon"
   },
   {
     "id": "sub-115",
@@ -2603,7 +2797,9 @@
     ],
     "date": "2026-12-14",
     "notes": "Native PTX cvt.rn.satfinite.e4m3x2.f32 / cvt.rn.f16x2.e4m3x2 residual quant + hoisted block-scale loop eliminating % modulo (34.11 -> 32.90 us, 0 spills)",
-    "origin": "internal"
+    "origin": "internal",
+    "owner": "Olyno",
+    "model": "Neon"
   },
   {
     "id": "sub-116",
@@ -2630,7 +2826,9 @@
     ],
     "date": "2026-12-14",
     "notes": "BR=128 8-warp direct L2->__ldg + branch-free __byte_perm 0x6480/0x6408 for INT8 and INT4 + 2x fewer KV unpacks + float2 stores (716.03 -> 557.47 us, 0 spills)",
-    "origin": "internal"
+    "origin": "internal",
+    "owner": "Olyno",
+    "model": "Neon"
   },
   {
     "id": "sub-117",
@@ -2657,7 +2855,9 @@
     ],
     "date": "2026-12-14",
     "notes": "2-stage overlapped cp.async rawK/rawV + XOR-swizzled sK/sV + ldmatrix.x4 QK^T & ldmatrix.x4.trans PV (32.13 -> 30.14 us, 0 spills)",
-    "origin": "internal"
+    "origin": "internal",
+    "owner": "Olyno",
+    "model": "Neon"
   },
   {
     "id": "sub-118",
@@ -2683,7 +2883,9 @@
     ],
     "date": "2026-12-14",
     "notes": "3-term scaled FP16 mma.m16n8k16 with BM=16 BN=64 BK=32 Split-K=3 (192 CTAs = 4 CTAs/SM), XOR-swizzled ldmatrix.x4, and coalesced float4 GELU epilogue (24.93 -> 17.92 us, 0 spills)",
-    "origin": "internal"
+    "origin": "internal",
+    "owner": "Olyno",
+    "model": "Neon"
   },
   {
     "id": "sub-119",
@@ -2710,7 +2912,9 @@
     ],
     "date": "2026-12-14",
     "notes": "Fused rinv + Split-K=48 3-term FP16 mma.m16n8k16 on-the-fly norm+down+SiLU eliminating 1 MB g_hm_normed global buffer and 32x redundant down_w reads (19.87 -> 16.83 us, 0 spills)",
-    "origin": "internal"
+    "origin": "internal",
+    "owner": "Olyno",
+    "model": "Neon"
   },
   {
     "id": "sub-120",
@@ -2736,7 +2940,9 @@
     ],
     "date": "2026-12-14",
     "notes": "128-bit float4 channel vectorization + 2D temporal tiling across 96 CTAs (exact 2 CTAs/SM) with rolling register state init (6.53 -> 4.61 us, 0 spills)",
-    "origin": "internal"
+    "origin": "internal",
+    "owner": "Olyno",
+    "model": "Neon"
   },
   {
     "id": "sub-121",
@@ -2764,7 +2970,9 @@
     ],
     "date": "2026-12-14",
     "notes": "3 warps/CTA (96 threads -> 43 CTAs single wave across 43 SMs) with coalesced float4 loads/stores and contiguous pair RoPE (3.14 -> 2.62 us, 0 spills)",
-    "origin": "internal"
+    "origin": "internal",
+    "owner": "Olyno",
+    "model": "Neon"
   },
   {
     "id": "sub-122",
@@ -2792,7 +3000,9 @@
     ],
     "date": "2026-12-14",
     "notes": "12 groups/CTA (192 threads -> 43 CTAs single wave across 43 SMs) with coalesced float4 loads/stores and exact half-warp rintf scaling (2.94 -> 2.53 us, 0 spills)",
-    "origin": "internal"
+    "origin": "internal",
+    "owner": "Olyno",
+    "model": "Neon"
   },
   {
     "id": "sub-123",
@@ -2820,7 +3030,9 @@
     ],
     "date": "2026-12-14",
     "notes": "8 warps (256 threads/CTA) + coalesced float4 __ldg + self-ref early exit across SMEM/warp reductions (4.48 -> 4.22 us, 0 spills)",
-    "origin": "internal"
+    "origin": "internal",
+    "owner": "Olyno",
+    "model": "Neon"
   },
   {
     "id": "sub-124",
@@ -2848,7 +3060,9 @@
     ],
     "date": "2026-12-14",
     "notes": "32-CTA single wave (grid=(D/64, B*H)) with 128-bit float4 coalesced loads of S, warp-paired vertical shuffle reduction, and float4 output stores (4.54 -> 4.48 us, 0 spills)",
-    "origin": "internal"
+    "origin": "internal",
+    "owner": "Olyno",
+    "model": "Neon"
   },
   {
     "id": "sub-125",
@@ -2875,7 +3089,9 @@
     ],
     "date": "2026-12-14",
     "notes": "3-stage cp.async pipeline + uint32_t coalesced sB loads + __launch_bounds__(256, 2) eliminating the 48-CTA Split-K=3 wave tail (70.78 -> 65.02 us, 0 spills)",
-    "origin": "internal"
+    "origin": "internal",
+    "owner": "Olyno",
+    "model": "Neon"
   },
   {
     "id": "sub-126",
@@ -2903,7 +3119,9 @@
     ],
     "date": "2026-12-14",
     "notes": "Coalesced uint4 KV prefetch issued ahead of MMA + dual-tile overlap + float2 stores (562.40 -> 513.79 us across 2 runs, 0 spills)",
-    "origin": "internal"
+    "origin": "internal",
+    "owner": "Olyno",
+    "model": "Neon"
   },
   {
     "id": "sub-127",
@@ -2930,7 +3148,9 @@
     ],
     "date": "2026-12-14",
     "notes": "1-wave 128-thread/CTA persistent grid + 32 KiB SMEM P-batched KV + __ldcs ILP=2 unroll (484.99 -> 476.64 us across 2 runs, 0 spills)",
-    "origin": "internal"
+    "origin": "internal",
+    "owner": "Olyno",
+    "model": "Neon"
   },
   {
     "id": "sub-128",
@@ -2957,7 +3177,9 @@
     ],
     "date": "2026-12-14",
     "notes": "Single-loop full_tile fast path eliminating causal mask overhead on strictly earlier KV tiles + unified o_acc rescale + __fdividef (690.43 -> 653.34 us across 2 runs, 0 spills)",
-    "origin": "internal"
+    "origin": "internal",
+    "owner": "Olyno",
+    "model": "Neon"
   },
   {
     "id": "sub-129",
@@ -2984,7 +3206,9 @@
     ],
     "date": "2026-12-14",
     "notes": "Tile-aligned splits=16 (64 CTAs, 256 tok/CTA zero warp tail) + XOR-swizzled cp.async SMEM + uint16 __byte_perm/__hsub2 exact INT8->FP16 dequant + float4 combine (24.22 -> 15.78 us across 2 runs, 0 spills)",
-    "origin": "internal"
+    "origin": "internal",
+    "owner": "Olyno",
+    "model": "Neon"
   },
   {
     "id": "sub-130",
@@ -3011,7 +3235,9 @@
     ],
     "date": "2026-12-14",
     "notes": "Direct float4 __ldg -> XOR-swizzled FP16 sK[2]/sV[2] eliminating 32 KiB rawKV staging & extra sync + tile-level 12*KV_heads (48 CTAs 1-wave) + 4-warp float4 combine (30.18 -> 17.76 us across 2 runs, 0 spills)",
-    "origin": "internal"
+    "origin": "internal",
+    "owner": "Olyno",
+    "model": "Neon"
   },
   {
     "id": "sub-131",
@@ -3037,7 +3263,9 @@
     ],
     "date": "2026-12-14",
     "notes": "In-loop sh_hist zeroing eliminating 8 CTAs/row barriers + packed (n_gt|n_eq<<16) dual exclusive scan saving 2 barriers + coalesced float4 candidate loads (23.97 -> 21.92 us across 2 runs, 0 spills)",
-    "origin": "internal"
+    "origin": "internal",
+    "owner": "Olyno",
+    "model": "Neon"
   },
   {
     "id": "sub-132",
@@ -3064,7 +3292,9 @@
     ],
     "date": "2026-12-14",
     "notes": "One-pass FP32->FP16 KV head-contiguous XOR-swizzled pre-cast + 48.0 KiB SMEM (sQScale aliased on sK unlocking stable 2 CTAs/SM) + cp.async.ca direct into sK/sV (653.54 -> 647.46 us across 2 runs, 0 spills)",
-    "origin": "internal"
+    "origin": "internal",
+    "owner": "Olyno",
+    "model": "Neon"
   },
   {
     "id": "sub-133",
@@ -3090,7 +3320,9 @@
     ],
     "date": "2026-12-14",
     "notes": "BM=64 BN=64 BK=32 Split-K=3 (48 balanced CTAs = 1/SM) eliminating 4x redundant weight reads + cp.async pipeline + ldmatrix.x4 (17.70 -> 15.87 / 16.67 us across 2 runs, 0 spills)",
-    "origin": "internal"
+    "origin": "internal",
+    "owner": "Olyno",
+    "model": "Neon"
   },
   {
     "id": "sub-134",
@@ -3118,7 +3350,9 @@
     ],
     "date": "2026-12-14",
     "notes": "One-pass pre-swizzled FP32->FP16 activation cast into L2-resident buffer + cp.async.ca directly into sA (64.90->48.19 us Run 1, 62.75->46.40 us Run 2, 0 spills)",
-    "origin": "internal"
+    "origin": "internal",
+    "owner": "Olyno",
+    "model": "Neon"
   },
   {
     "id": "sub-135",
@@ -3145,7 +3379,9 @@
     ],
     "date": "2026-12-14",
     "notes": "Bank-conflict-free +4-float padded SMEM + hardware SM121 cvt.rn.f16x2.e2m1x2 decode + float4 vectorized SMEM loads & out stores (553.06->550.08 us Run 1, 564.35->551.42 us Run 2, 0 spills)",
-    "origin": "internal"
+    "origin": "internal",
+    "owner": "Olyno",
+    "model": "Neon"
   },
   {
     "id": "sub-136",
@@ -3172,7 +3408,9 @@
     ],
     "date": "2026-12-14",
     "notes": "Split-stage sK/sV cp.async overlap inside 48.0 KiB SMEM + 16B uint4 KV pre-cast stores (651.84->643.36 us Run 1, 644.13->637.02 us Run 2, 0 spills)",
-    "origin": "internal"
+    "origin": "internal",
+    "owner": "Olyno",
+    "model": "Neon"
   },
   {
     "id": "sub-137",
@@ -3200,7 +3438,9 @@
     ],
     "date": "2026-12-14",
     "notes": "Packed uint32 fq_a stores + in-place __hmul2 s_K pre-scale during s_MH barrier + parallel s_UR/s_A Recur staging + __ldg reads (281.47->276.74 us Run 1, 266.50->263.74 us Run 2, 0 spills)",
-    "origin": "internal"
+    "origin": "internal",
+    "owner": "Olyno",
+    "model": "Neon"
   },
   {
     "id": "sub-138",
@@ -3226,7 +3466,9 @@
     ],
     "date": "2026-12-14",
     "notes": "kSplits=24 (192 CTAs = 4 CTAs/SM, kMaxRegElems=32) halving Stage 1 CTA barrier overhead and halving Stage 2 candidate count (3072 -> 1536) to saturate 100% LPDDR5x bandwidth (23.94->17.86 us Run 1, 23.97->17.79 us Run 2, 0 spills)",
-    "origin": "internal"
+    "origin": "internal",
+    "owner": "Olyno",
+    "model": "Neon"
   },
   {
     "id": "sub-139",
@@ -3253,7 +3495,9 @@
     ],
     "date": "2026-12-14",
     "notes": "Algebraic 1-pass FP32 SIMT split-K (sk_per_s=24 -> 96 balanced CTAs, transposed padded sA/sB[2][16][36] double-buffered SMEM) factoring rinv outside dot-product + lock-free 32-CTA coalesced 8-warp reduction (16.77->11.58 us Run 1, 16.80->11.71 us Run 2, 0 spills)",
-    "origin": "internal"
+    "origin": "internal",
+    "owner": "Olyno",
+    "model": "Neon"
   },
   {
     "id": "sub-140",
@@ -3281,7 +3525,9 @@
     ],
     "date": "2026-12-14",
     "notes": "Interleaved Q+KV fusion (fm_v5_qkv_fused_k, 192 CTAs = 4.00 CTAs/SM exact) eliminating separate w_q launch & 33% SM tail imbalance across 50.33 MB of QKV weights (475.87->460.77 us Run 1, 474.82->468.38 us Run 2, 0 spills)",
-    "origin": "internal"
+    "origin": "internal",
+    "owner": "Olyno",
+    "model": "Neon"
   },
   {
     "id": "sub-141",
@@ -3308,7 +3554,9 @@
     ],
     "date": "2026-12-14",
     "notes": "2x temporal unrolling inside 96-CTA (2 CTAs/SM exact) 2D float4 kernel overlapping two steps to hide SiLU __expf latency and cut rolling-register copies (6.46->4.45 us Run 1, 6.43->4.45 us Run 2, 6.50->4.54 us Run 3, 0 spills)",
-    "origin": "internal"
+    "origin": "internal",
+    "owner": "Olyno",
+    "model": "Neon"
   },
   {
     "id": "sub-142",
@@ -3335,7 +3583,9 @@
     ],
     "date": "2026-12-14",
     "notes": "Exact 48-CTA single-wave split=12 (1 CTA/SM across 48 SMs, removing 64-CTA 2nd-wave tail) + 16-token balanced partition + cp.async.ca L1/L2 caching + launch_bounds(32) combine (17.66->13.70 us Run 1, 17.79->13.76 us Run 2, 0 spills)",
-    "origin": "internal"
+    "origin": "internal",
+    "owner": "Olyno",
+    "model": "Neon"
   },
   {
     "id": "sub-143",
@@ -3363,7 +3613,9 @@
     ],
     "date": "2026-12-14",
     "notes": "Hoisted float4 __ldg fetch_kv(g_tile+1) before QK^T/softmax/PV MMA to genuinely overlap double-buffered sK[2]/sV[2] loads with Tensor Core execution + balanced 12-split 48-CTA tile partition + cached per-KV-head sel_pages ptr (17.98->15.65 us Run 1, 17.82->14.85 us Run 2, 0 spills)",
-    "origin": "internal"
+    "origin": "internal",
+    "owner": "Olyno",
+    "model": "Neon"
   },
   {
     "id": "sub-144",
@@ -3391,7 +3643,9 @@
     ],
     "date": "2026-12-14",
     "notes": "Pre-populated 256-entry SMEM E2M1x2->FP16x2 LUT + __half2 sx[2048] + persistent 96-CTA warp-strided 2-row ILP with __ldcs uint4 w_packed & float2 scales (162.14->157.76 us Run 1 +2.8%, 155.81->152.86 us Run 2 +1.9%, 0 spills)",
-    "origin": "internal"
+    "origin": "internal",
+    "owner": "Olyno",
+    "model": "Neon"
   },
   {
     "id": "sub-145",
@@ -3419,7 +3673,9 @@
     ],
     "date": "2026-12-14",
     "notes": "Unbranched Full4 (nr==4 / nc==4) specialization across gate_up and down kernels + +4-float bank-free SMEM padding + coalesced float4 out stores (556.22->547.10 us Run 1 +1.7%, 556.58->548.29 us Run 2 +1.5%, 0 spills)",
-    "origin": "internal"
+    "origin": "internal",
+    "owner": "Olyno",
+    "model": "Neon"
   },
   {
     "id": "sub-146",
@@ -3447,7 +3703,9 @@
     ],
     "date": "2026-12-14",
     "notes": "16-thread half-warp coalesced float4 WHT-64 with in-register 4-point butterfly + 4 shuffle stages (4.608->4.544 us Run 1 +1.4%, 4.544->4.416 us Run 2 +2.9%, 0 spills)",
-    "origin": "internal"
+    "origin": "internal",
+    "owner": "Olyno",
+    "model": "Neon"
   },
   {
     "id": "sub-147",
@@ -3475,7 +3733,9 @@
     ],
     "date": "2026-12-14",
     "notes": "Single-launch fused split-K atomicAdd L2 accumulation (sk_per_s=24 -> 96 CTAs) + last-CTA RMSNorm/SiLU epilogue eliminating 384 KiB GMEM roundtrip and second kernel launch (11.712->10.720 us Run 1 +9.3%, 11.744->10.560 us Run 2 +11.2%, 0 spills)",
-    "origin": "internal"
+    "origin": "internal",
+    "owner": "Olyno",
+    "model": "Neon"
   },
   {
     "id": "sub-148",
@@ -3502,7 +3762,9 @@
     ],
     "date": "2026-12-14",
     "notes": "Single-launch fused split-vocab radix top-k + last-CTA row reduction via per-row atomic counter (21.568->17.728 us Run 1 +21.7%, 20.032->16.800 us Run 2 +19.2%, 0 spills)",
-    "origin": "internal"
+    "origin": "internal",
+    "owner": "Olyno",
+    "model": "Neon"
   },
   {
     "id": "sub-149",
@@ -3529,7 +3791,9 @@
     ],
     "date": "2026-12-14",
     "notes": "Single-launch BM=64 BN=64 BK=32 Split-K=3 atomicAdd L2 tile accumulation + per-tile last-CTA bias/GELU epilogue eliminating intermediate part buffer and second kernel launch (15.936->14.784 us Run 1 +7.8%, 15.776->14.688 us Run 2 +7.4%, 0 spills)",
-    "origin": "internal"
+    "origin": "internal",
+    "owner": "Olyno",
+    "model": "Neon"
   },
   {
     "id": "sub-150",
@@ -3557,7 +3821,9 @@
     ],
     "date": "2026-12-14",
     "notes": "Single-launch per-KV-head atomic last-CTA combine across all gqa=8 Q-heads simultaneously, eliminating second combine kernel launch (13.728->10.688 us Run 1 +28.4%, 13.696->10.720 us Run 2 +27.8%, 0 spills)",
-    "origin": "internal"
+    "origin": "internal",
+    "owner": "Olyno",
+    "model": "Neon"
   },
   {
     "id": "sub-151",
@@ -3585,6 +3851,8 @@
     ],
     "date": "2026-12-14",
     "notes": "Longest-processing-tile-first (KV_heads, seq_tiles) grid schedule launching all 4 KV-heads' longest 64-tile CTAs concurrently in early waves + hoisted qdown scaling via fmaf in full_tile softmax (641.31->586.21 us Run 1 +9.4%, 645.31->588.03 us Run 2 +9.7%, 0 spills)",
-    "origin": "internal"
+    "origin": "internal",
+    "owner": "Olyno",
+    "model": "Neon"
   }
 ]

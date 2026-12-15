@@ -365,6 +365,40 @@ class TestCiBot(unittest.TestCase):
             champs = [s for s in nvfp4_sm121 if s["is_champion"]]
             self.assertEqual(len(champs), 1)
             self.assertEqual(champs[0]["contributor"], "@tester")
+            self.assertEqual(champs[0]["owner"], "tester")
+            self.assertNotIn("model", champs[0])
+
+            astra_md = ci_bot.format_pr_comment(
+                [mock_champion],
+                pr_number=202,
+                contributor="@Olyno",
+                owner="Olyno",
+                model="Astra 6.3",
+            )
+            self.assertIn("Owner: **@Olyno**", astra_md)
+            self.assertIn("Model: **Astra 6.3**", astra_md)
+
+            astra_summary = ci_bot.apply_leaderboard_update(
+                results=[mock_champion],
+                submissions_path=subs_copy,
+                history_path=hist_copy,
+                contributor="Olyno",
+                owner="Olyno",
+                model="Astra 6.3",
+                pr_number=202,
+                date_str="2026-12-16",
+            )
+            self.assertEqual(astra_summary["added_submissions"], 1)
+            updated_subs2 = json.loads(subs_copy.read_text(encoding="utf-8"))
+            updated_hist2 = json.loads(hist_copy.read_text(encoding="utf-8"))
+            self.assertEqual(updated_subs2[-1]["owner"], "Olyno")
+            self.assertEqual(updated_subs2[-1]["model"], "Astra 6.3")
+            self.assertEqual(updated_hist2[-1]["owner"], "Olyno")
+            self.assertEqual(updated_hist2[-1]["model"], "Astra 6.3")
+
+            for base_row in orig_subs:
+                self.assertEqual(base_row.get("owner"), "Olyno")
+                self.assertEqual(base_row.get("model"), "Neon")
 
 
 class TestCudaRunnerAndSpillPolicy(unittest.TestCase):

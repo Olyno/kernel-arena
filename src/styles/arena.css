@@ -1317,6 +1317,26 @@ tr.data-row.is-open .chevron {
   color: var(--ink-subtle);
 }
 
+.tag-model {
+  display: inline-block;
+  font-family: var(--font-mono);
+  font-size: 0.64rem;
+  font-weight: 700;
+  padding: 0.08rem 0.36rem;
+  border-radius: 4px;
+  background: #eff6ff;
+  border: 1px solid #93c5fd;
+  color: #1d4ed8;
+  white-space: nowrap;
+}
+
+.author-stack {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 0.2rem;
+}
+
 .cat-badge {
   display: inline-block;
   font-family: var(--font-mono);
