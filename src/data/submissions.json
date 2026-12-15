@@ -1,33 +1,5 @@
 [
   {
-    "id": "sub-001",
-    "algo": "gemm/nvfp4_gemv",
-    "challenge": "nvfp4_gemv",
-    "category": "gemm",
-    "priority": "sm121_priority",
-    "backend": "cuda_sm121",
-    "hardware": "SM121",
-    "kernel_file": "algorithms/gemm/nvfp4_gemv/backends/cuda_sm121/champion.cu",
-    "contributor": "Olyno",
-    "pr_number": 0,
-    "pr_url": "https://github.com/Olyno/kernel-arena/blob/main/algorithms/gemm/nvfp4_gemv/backends/cuda_sm121/champion.cu",
-    "latency_us": 69.1,
-    "throughput": "240 GB/s",
-    "speedup_x": 1.62,
-    "gain_label": "+62.0% faster",
-    "max_abs_err": 0.00625,
-    "rel_l2": 0.00125,
-    "is_champion": false,
-    "badges": [
-      "ENGINE-SYNC",
-      "SM121-PRIORITY",
-      "ZERO-SPILL"
-    ],
-    "date": "2026-12-13",
-    "notes": "Standalone champion.cu extracted from engine/cuda/nie_nvfp4_gemv.cu",
-    "origin": "internal"
-  },
-  {
     "id": "sub-002",
     "algo": "gemm/nvfp4_gemv",
     "challenge": "nvfp4_gemv",
@@ -79,34 +51,6 @@
     ],
     "date": "2026-12-13",
     "notes": "Standalone champion.c extracted from engine/cuda/nie_nvfp4_gemv.cu",
-    "origin": "internal"
-  },
-  {
-    "id": "sub-004",
-    "algo": "gemm/nvfp4_gemm",
-    "challenge": "nvfp4_gemm",
-    "category": "gemm",
-    "priority": "sm121_priority",
-    "backend": "cuda_sm121",
-    "hardware": "SM121",
-    "kernel_file": "algorithms/gemm/nvfp4_gemm/backends/cuda_sm121/champion.cu",
-    "contributor": "Olyno",
-    "pr_number": 0,
-    "pr_url": "https://github.com/Olyno/kernel-arena/blob/main/algorithms/gemm/nvfp4_gemm/backends/cuda_sm121/champion.cu",
-    "latency_us": 73.4,
-    "throughput": "240 GB/s",
-    "speedup_x": 1.69,
-    "gain_label": "+69.0% faster",
-    "max_abs_err": 0.00625,
-    "rel_l2": 0.00125,
-    "is_champion": false,
-    "badges": [
-      "ENGINE-SYNC",
-      "SM121-PRIORITY",
-      "ZERO-SPILL"
-    ],
-    "date": "2026-12-13",
-    "notes": "Standalone champion.cu extracted from engine/cuda/nie_nvfp4_gemm.cu",
     "origin": "internal"
   },
   {
@@ -164,34 +108,6 @@
     "origin": "internal"
   },
   {
-    "id": "sub-007",
-    "algo": "gemm/fp8_gemv_gemm",
-    "challenge": "fp8_gemv_gemm",
-    "category": "gemm",
-    "priority": "sm121_priority",
-    "backend": "cuda_sm121",
-    "hardware": "SM121",
-    "kernel_file": "algorithms/gemm/fp8_gemv_gemm/backends/cuda_sm121/champion.cu",
-    "contributor": "Olyno",
-    "pr_number": 0,
-    "pr_url": "https://github.com/Olyno/kernel-arena/blob/main/algorithms/gemm/fp8_gemv_gemm/backends/cuda_sm121/champion.cu",
-    "latency_us": 77.3,
-    "throughput": "240 GB/s",
-    "speedup_x": 1.76,
-    "gain_label": "+76.0% faster",
-    "max_abs_err": 0.00625,
-    "rel_l2": 0.00125,
-    "is_champion": false,
-    "badges": [
-      "ENGINE-SYNC",
-      "SM121-PRIORITY",
-      "ZERO-SPILL"
-    ],
-    "date": "2026-12-13",
-    "notes": "Standalone champion.cu extracted from engine/cuda/nie_fp8_gemv.cu",
-    "origin": "internal"
-  },
-  {
     "id": "sub-008",
     "algo": "gemm/fp8_gemv_gemm",
     "challenge": "fp8_gemv_gemm",
@@ -243,34 +159,6 @@
     ],
     "date": "2026-12-13",
     "notes": "Standalone champion.c extracted from engine/cuda/nie_fp8_gemv.cu",
-    "origin": "internal"
-  },
-  {
-    "id": "sub-010",
-    "algo": "gemm/bf16_gemv_gemm",
-    "challenge": "bf16_gemv_gemm",
-    "category": "gemm",
-    "priority": "sm121_priority",
-    "backend": "cuda_sm121",
-    "hardware": "SM121",
-    "kernel_file": "algorithms/gemm/bf16_gemv_gemm/backends/cuda_sm121/champion.cu",
-    "contributor": "Olyno",
-    "pr_number": 0,
-    "pr_url": "https://github.com/Olyno/kernel-arena/blob/main/algorithms/gemm/bf16_gemv_gemm/backends/cuda_sm121/champion.cu",
-    "latency_us": 80.9,
-    "throughput": "240 GB/s",
-    "speedup_x": 1.83,
-    "gain_label": "+83.0% faster",
-    "max_abs_err": 0.0125,
-    "rel_l2": 0.00125,
-    "is_champion": false,
-    "badges": [
-      "ENGINE-SYNC",
-      "SM121-PRIORITY",
-      "ZERO-SPILL"
-    ],
-    "date": "2026-12-13",
-    "notes": "Standalone champion.cu extracted from engine/cuda/nie_gemv_bf16.cu",
     "origin": "internal"
   },
   {
@@ -328,34 +216,6 @@
     "origin": "internal"
   },
   {
-    "id": "sub-013",
-    "algo": "moe/grouped_moe_fp4",
-    "challenge": "grouped_moe_fp4",
-    "category": "moe",
-    "priority": "sm121_priority",
-    "backend": "cuda_sm121",
-    "hardware": "SM121",
-    "kernel_file": "algorithms/moe/grouped_moe_fp4/backends/cuda_sm121/champion.cu",
-    "contributor": "Olyno",
-    "pr_number": 0,
-    "pr_url": "https://github.com/Olyno/kernel-arena/blob/main/algorithms/moe/grouped_moe_fp4/backends/cuda_sm121/champion.cu",
-    "latency_us": 52.6,
-    "throughput": "240 GB/s",
-    "speedup_x": 1.9,
-    "gain_label": "+90.0% faster",
-    "max_abs_err": 0.0075,
-    "rel_l2": 0.00125,
-    "is_champion": false,
-    "badges": [
-      "ENGINE-SYNC",
-      "SM121-PRIORITY",
-      "ZERO-SPILL"
-    ],
-    "date": "2026-12-13",
-    "notes": "Standalone champion.cu extracted from engine/cuda/nie_cuda_mma.cu",
-    "origin": "internal"
-  },
-  {
     "id": "sub-014",
     "algo": "moe/grouped_moe_fp4",
     "challenge": "grouped_moe_fp4",
@@ -407,33 +267,6 @@
     ],
     "date": "2026-12-13",
     "notes": "Standalone champion.c extracted from engine/cuda/nie_cuda_mma.cu",
-    "origin": "internal"
-  },
-  {
-    "id": "sub-016",
-    "algo": "moe/topk_router",
-    "challenge": "topk_router",
-    "category": "moe",
-    "priority": "general",
-    "backend": "cuda_sm121",
-    "hardware": "SM121",
-    "kernel_file": "algorithms/moe/topk_router/backends/cuda_sm121/champion.cu",
-    "contributor": "Olyno",
-    "pr_number": 0,
-    "pr_url": "https://github.com/Olyno/kernel-arena/blob/main/algorithms/moe/topk_router/backends/cuda_sm121/champion.cu",
-    "latency_us": 56.9,
-    "throughput": "240 GB/s",
-    "speedup_x": 1.97,
-    "gain_label": "+97.0% faster",
-    "max_abs_err": 2.5e-05,
-    "rel_l2": 2.5e-05,
-    "is_champion": false,
-    "badges": [
-      "ENGINE-SYNC",
-      "ZERO-SPILL"
-    ],
-    "date": "2026-12-13",
-    "notes": "Standalone champion.cu extracted from engine/cuda/nie_act_router.cu",
     "origin": "internal"
   },
   {
@@ -491,34 +324,6 @@
     "origin": "internal"
   },
   {
-    "id": "sub-019",
-    "algo": "attention/qsa_decode",
-    "challenge": "qsa_decode",
-    "category": "attention",
-    "priority": "sm121_priority",
-    "backend": "cuda_sm121",
-    "hardware": "SM121",
-    "kernel_file": "algorithms/attention/qsa_decode/backends/cuda_sm121/champion.cu",
-    "contributor": "Olyno",
-    "pr_number": 0,
-    "pr_url": "https://github.com/Olyno/kernel-arena/blob/main/algorithms/attention/qsa_decode/backends/cuda_sm121/champion.cu",
-    "latency_us": 60.8,
-    "throughput": "240 GB/s",
-    "speedup_x": 2.04,
-    "gain_label": "+104.0% faster",
-    "max_abs_err": 0.000125,
-    "rel_l2": 0.000125,
-    "is_champion": false,
-    "badges": [
-      "ENGINE-SYNC",
-      "SM121-PRIORITY",
-      "ZERO-SPILL"
-    ],
-    "date": "2026-12-13",
-    "notes": "Standalone champion.cu extracted from engine/cuda/nie_qsa_decode.cu",
-    "origin": "internal"
-  },
-  {
     "id": "sub-020",
     "algo": "attention/qsa_decode",
     "challenge": "qsa_decode",
@@ -570,34 +375,6 @@
     ],
     "date": "2026-12-13",
     "notes": "Standalone champion.c extracted from engine/cuda/nie_qsa_decode.cu",
-    "origin": "internal"
-  },
-  {
-    "id": "sub-022",
-    "algo": "attention/qsa_prefill_fa2",
-    "challenge": "qsa_prefill_fa2",
-    "category": "attention",
-    "priority": "sm121_priority",
-    "backend": "cuda_sm121",
-    "hardware": "SM121",
-    "kernel_file": "algorithms/attention/qsa_prefill_fa2/backends/cuda_sm121/champion.cu",
-    "contributor": "Olyno",
-    "pr_number": 0,
-    "pr_url": "https://github.com/Olyno/kernel-arena/blob/main/algorithms/attention/qsa_prefill_fa2/backends/cuda_sm121/champion.cu",
-    "latency_us": 64.5,
-    "throughput": "240 GB/s",
-    "speedup_x": 2.11,
-    "gain_label": "+111.0% faster",
-    "max_abs_err": 0.000125,
-    "rel_l2": 0.000125,
-    "is_champion": false,
-    "badges": [
-      "ENGINE-SYNC",
-      "SM121-PRIORITY",
-      "ZERO-SPILL"
-    ],
-    "date": "2026-12-13",
-    "notes": "Standalone champion.cu extracted from engine/cuda/nie_qsa_prefill_fa2.cu",
     "origin": "internal"
   },
   {
@@ -656,34 +433,6 @@
     "origin": "internal"
   },
   {
-    "id": "sub-025",
-    "algo": "attention/qsa_verify_sparse",
-    "challenge": "qsa_verify_sparse",
-    "category": "attention",
-    "priority": "sm121_priority",
-    "backend": "cuda_sm121",
-    "hardware": "SM121",
-    "kernel_file": "algorithms/attention/qsa_verify_sparse/backends/cuda_sm121/champion.cu",
-    "contributor": "Olyno",
-    "pr_number": 0,
-    "pr_url": "https://github.com/Olyno/kernel-arena/blob/main/algorithms/attention/qsa_verify_sparse/backends/cuda_sm121/champion.cu",
-    "latency_us": 67.9,
-    "throughput": "240 GB/s",
-    "speedup_x": 2.18,
-    "gain_label": "+118.0% faster",
-    "max_abs_err": 0.000125,
-    "rel_l2": 0.000125,
-    "is_champion": false,
-    "badges": [
-      "ENGINE-SYNC",
-      "SM121-PRIORITY",
-      "ZERO-SPILL"
-    ],
-    "date": "2026-12-13",
-    "notes": "Standalone champion.cu extracted from engine/cuda/nie_qsa_verify_kernels.cu",
-    "origin": "internal"
-  },
-  {
     "id": "sub-026",
     "algo": "attention/qsa_verify_sparse",
     "challenge": "qsa_verify_sparse",
@@ -738,34 +487,6 @@
     "origin": "internal"
   },
   {
-    "id": "sub-028",
-    "algo": "recurrence/gdn_step",
-    "challenge": "gdn_step",
-    "category": "recurrence",
-    "priority": "sm121_priority",
-    "backend": "cuda_sm121",
-    "hardware": "SM121",
-    "kernel_file": "algorithms/recurrence/gdn_step/backends/cuda_sm121/champion.cu",
-    "contributor": "Olyno",
-    "pr_number": 0,
-    "pr_url": "https://github.com/Olyno/kernel-arena/blob/main/algorithms/recurrence/gdn_step/backends/cuda_sm121/champion.cu",
-    "latency_us": 44.4,
-    "throughput": "240 GB/s",
-    "speedup_x": 2.25,
-    "gain_label": "+125.0% faster",
-    "max_abs_err": 0.000125,
-    "rel_l2": 0.000125,
-    "is_champion": false,
-    "badges": [
-      "ENGINE-SYNC",
-      "SM121-PRIORITY",
-      "ZERO-SPILL"
-    ],
-    "date": "2026-12-13",
-    "notes": "Standalone champion.cu extracted from engine/cuda/nie_gdn_step.cu",
-    "origin": "internal"
-  },
-  {
     "id": "sub-029",
     "algo": "recurrence/gdn_step",
     "challenge": "gdn_step",
@@ -817,34 +538,6 @@
     ],
     "date": "2026-12-13",
     "notes": "Standalone champion.c extracted from engine/cuda/nie_gdn_step.cu",
-    "origin": "internal"
-  },
-  {
-    "id": "sub-031",
-    "algo": "recurrence/gdn_prefill_flashqla",
-    "challenge": "gdn_prefill_flashqla",
-    "category": "recurrence",
-    "priority": "sm121_priority",
-    "backend": "cuda_sm121",
-    "hardware": "SM121",
-    "kernel_file": "algorithms/recurrence/gdn_prefill_flashqla/backends/cuda_sm121/champion.cu",
-    "contributor": "Olyno",
-    "pr_number": 0,
-    "pr_url": "https://github.com/Olyno/kernel-arena/blob/main/algorithms/recurrence/gdn_prefill_flashqla/backends/cuda_sm121/champion.cu",
-    "latency_us": 71.3,
-    "throughput": "240 GB/s",
-    "speedup_x": 1.57,
-    "gain_label": "+57.0% faster",
-    "max_abs_err": 0.000125,
-    "rel_l2": 0.000125,
-    "is_champion": false,
-    "badges": [
-      "ENGINE-SYNC",
-      "SM121-PRIORITY",
-      "ZERO-SPILL"
-    ],
-    "date": "2026-12-13",
-    "notes": "Standalone champion.cu extracted from engine/cuda/nie_prefill_gdn_flashqla.cu",
     "origin": "internal"
   },
   {
@@ -957,34 +650,6 @@
     "origin": "internal"
   },
   {
-    "id": "sub-036",
-    "algo": "norms/rmsnorm_rope",
-    "challenge": "rmsnorm_rope",
-    "category": "norms",
-    "priority": "sm121_priority",
-    "backend": "cuda_sm121",
-    "hardware": "SM121",
-    "kernel_file": "algorithms/norms/rmsnorm_rope/backends/cuda_sm121/champion.cu",
-    "contributor": "Olyno",
-    "pr_number": 0,
-    "pr_url": "https://github.com/Olyno/kernel-arena/blob/main/algorithms/norms/rmsnorm_rope/backends/cuda_sm121/champion.cu",
-    "latency_us": 79.5,
-    "throughput": "240 GB/s",
-    "speedup_x": 1.71,
-    "gain_label": "+71.0% faster",
-    "max_abs_err": 2.5e-05,
-    "rel_l2": 2.5e-05,
-    "is_champion": false,
-    "badges": [
-      "ENGINE-SYNC",
-      "SM121-PRIORITY",
-      "ZERO-SPILL"
-    ],
-    "date": "2026-12-13",
-    "notes": "Standalone champion.cu extracted from engine/cuda/nie_act_norms.cu",
-    "origin": "internal"
-  },
-  {
     "id": "sub-037",
     "algo": "norms/rmsnorm_rope",
     "challenge": "rmsnorm_rope",
@@ -1039,34 +704,6 @@
     "origin": "internal"
   },
   {
-    "id": "sub-039",
-    "algo": "norms/hyper_mixer",
-    "challenge": "hyper_mixer",
-    "category": "norms",
-    "priority": "sm121_priority",
-    "backend": "cuda_sm121",
-    "hardware": "SM121",
-    "kernel_file": "algorithms/norms/hyper_mixer/backends/cuda_sm121/champion.cu",
-    "contributor": "Olyno",
-    "pr_number": 0,
-    "pr_url": "https://github.com/Olyno/kernel-arena/blob/main/algorithms/norms/hyper_mixer/backends/cuda_sm121/champion.cu",
-    "latency_us": 83.1,
-    "throughput": "240 GB/s",
-    "speedup_x": 1.78,
-    "gain_label": "+78.0% faster",
-    "max_abs_err": 5e-05,
-    "rel_l2": 5e-05,
-    "is_champion": false,
-    "badges": [
-      "ENGINE-SYNC",
-      "SM121-PRIORITY",
-      "ZERO-SPILL"
-    ],
-    "date": "2026-12-13",
-    "notes": "Standalone champion.cu extracted from engine/cuda/nie_act_hc.cu",
-    "origin": "internal"
-  },
-  {
     "id": "sub-040",
     "algo": "norms/hyper_mixer",
     "challenge": "hyper_mixer",
@@ -1118,34 +755,6 @@
     ],
     "date": "2026-12-13",
     "notes": "Standalone champion.c extracted from engine/cuda/nie_act_hc.cu",
-    "origin": "internal"
-  },
-  {
-    "id": "sub-042",
-    "algo": "sampling/vhead_bitplane",
-    "challenge": "vhead_bitplane",
-    "category": "sampling",
-    "priority": "sm121_priority",
-    "backend": "cuda_sm121",
-    "hardware": "SM121",
-    "kernel_file": "algorithms/sampling/vhead_bitplane/backends/cuda_sm121/champion.cu",
-    "contributor": "Olyno",
-    "pr_number": 0,
-    "pr_url": "https://github.com/Olyno/kernel-arena/blob/main/algorithms/sampling/vhead_bitplane/backends/cuda_sm121/champion.cu",
-    "latency_us": 54.1,
-    "throughput": "240 GB/s",
-    "speedup_x": 1.85,
-    "gain_label": "+85.0% faster",
-    "max_abs_err": 0.00025,
-    "rel_l2": 0.000125,
-    "is_champion": false,
-    "badges": [
-      "ENGINE-SYNC",
-      "SM121-PRIORITY",
-      "ZERO-SPILL"
-    ],
-    "date": "2026-12-13",
-    "notes": "Standalone champion.cu extracted from engine/cuda/nie_vhead_bitplane_argmax.cu",
     "origin": "internal"
   },
   {
@@ -1231,34 +840,6 @@
     "origin": "internal"
   },
   {
-    "id": "sub-046",
-    "algo": "quantization/kv_quant_pack",
-    "challenge": "kv_quant_pack",
-    "category": "quantization",
-    "priority": "sm121_priority",
-    "backend": "cuda_sm121",
-    "hardware": "SM121",
-    "kernel_file": "algorithms/quantization/kv_quant_pack/backends/cuda_sm121/champion.cu",
-    "contributor": "Olyno",
-    "pr_number": 0,
-    "pr_url": "https://github.com/Olyno/kernel-arena/blob/main/algorithms/quantization/kv_quant_pack/backends/cuda_sm121/champion.cu",
-    "latency_us": 62.3,
-    "throughput": "240 GB/s",
-    "speedup_x": 1.99,
-    "gain_label": "+99.0% faster",
-    "max_abs_err": 2.5e-05,
-    "rel_l2": 2.5e-05,
-    "is_champion": false,
-    "badges": [
-      "ENGINE-SYNC",
-      "SM121-PRIORITY",
-      "ZERO-SPILL"
-    ],
-    "date": "2026-12-13",
-    "notes": "Standalone champion.cu extracted from engine/cuda/nie_qsa_kv_tier.cu",
-    "origin": "internal"
-  },
-  {
     "id": "sub-047",
     "algo": "quantization/kv_quant_pack",
     "challenge": "kv_quant_pack",
@@ -1286,34 +867,6 @@
     "origin": "internal"
   },
   {
-    "id": "sub-048",
-    "algo": "quantization/wht_hadamard",
-    "challenge": "wht_hadamard",
-    "category": "quantization",
-    "priority": "sm121_priority",
-    "backend": "cuda_sm121",
-    "hardware": "SM121",
-    "kernel_file": "algorithms/quantization/wht_hadamard/backends/cuda_sm121/champion.cu",
-    "contributor": "Olyno",
-    "pr_number": 0,
-    "pr_url": "https://github.com/Olyno/kernel-arena/blob/main/algorithms/quantization/wht_hadamard/backends/cuda_sm121/champion.cu",
-    "latency_us": 66.0,
-    "throughput": "240 GB/s",
-    "speedup_x": 2.06,
-    "gain_label": "+106.0% faster",
-    "max_abs_err": 2.5e-05,
-    "rel_l2": 2.5e-05,
-    "is_champion": false,
-    "badges": [
-      "ENGINE-SYNC",
-      "SM121-PRIORITY",
-      "ZERO-SPILL"
-    ],
-    "date": "2026-12-13",
-    "notes": "Standalone champion.cu extracted from engine/cuda/nie_qsa_common.cuh",
-    "origin": "internal"
-  },
-  {
     "id": "sub-049",
     "algo": "quantization/wht_hadamard",
     "challenge": "wht_hadamard",
@@ -1338,34 +891,6 @@
     ],
     "date": "2026-12-13",
     "notes": "Standalone champion.c extracted from engine/cuda/nie_qsa_common.cuh",
-    "origin": "internal"
-  },
-  {
-    "id": "sub-050",
-    "algo": "spec/dflash2_dspine",
-    "challenge": "dflash2_dspine",
-    "category": "spec",
-    "priority": "sm121_priority",
-    "backend": "cuda_sm121",
-    "hardware": "SM121",
-    "kernel_file": "algorithms/spec/dflash2_dspine/backends/cuda_sm121/champion.cu",
-    "contributor": "Olyno",
-    "pr_number": 0,
-    "pr_url": "https://github.com/Olyno/kernel-arena/blob/main/algorithms/spec/dflash2_dspine/backends/cuda_sm121/champion.cu",
-    "latency_us": 69.5,
-    "throughput": "240 GB/s",
-    "speedup_x": 2.13,
-    "gain_label": "+113.0% faster",
-    "max_abs_err": 2.5e-05,
-    "rel_l2": 2.5e-05,
-    "is_champion": false,
-    "badges": [
-      "ENGINE-SYNC",
-      "SM121-PRIORITY",
-      "ZERO-SPILL"
-    ],
-    "date": "2026-12-13",
-    "notes": "Standalone champion.cu extracted from engine/cuda/nie_dflash2.cu",
     "origin": "internal"
   },
   {
