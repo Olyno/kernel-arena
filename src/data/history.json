@@ -2072,5 +2072,50 @@
     "owner": "Olyno",
     "pr_number": 0,
     "model": "Neon"
+  },
+  {
+    "date": "2026-12-16",
+    "label": "SM121 moe/mxfp4_eaq_moe_gemv (New Champion)",
+    "backend": "cuda_sm121",
+    "category": "moe",
+    "priority": "sm121_priority",
+    "algo": "moe/mxfp4_eaq_moe_gemv",
+    "challenge": "mxfp4_eaq_moe_gemv",
+    "speedup_x": 1.61,
+    "gain_label": "+61.0% faster",
+    "contributor": "Olyno",
+    "owner": "Olyno",
+    "pr_number": 0,
+    "model": "Neon"
+  },
+  {
+    "date": "2026-12-16",
+    "label": "SM121 attention/csa2_indexer_sparse_attn (New Champion)",
+    "backend": "cuda_sm121",
+    "category": "attention",
+    "priority": "sm121_priority",
+    "algo": "attention/csa2_indexer_sparse_attn",
+    "challenge": "csa2_indexer_sparse_attn",
+    "speedup_x": 1.7,
+    "gain_label": "+70.1% faster",
+    "contributor": "Olyno",
+    "owner": "Olyno",
+    "pr_number": 0,
+    "model": "Neon"
+  },
+  {
+    "date": "2026-12-16",
+    "label": "SM121 norms/hc4_sinkhorn_rmsnorm_quant (New Champion)",
+    "backend": "cuda_sm121",
+    "category": "norms",
+    "priority": "sm121_priority",
+    "algo": "norms/hc4_sinkhorn_rmsnorm_quant",
+    "challenge": "hc4_sinkhorn_rmsnorm_quant",
+    "speedup_x": 1.03,
+    "gain_label": "+2.6% faster",
+    "contributor": "Olyno",
+    "owner": "Olyno",
+    "pr_number": 0,
+    "model": "Neon"
   }
 ]

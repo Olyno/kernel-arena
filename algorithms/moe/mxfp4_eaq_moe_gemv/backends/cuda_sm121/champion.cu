@@ -2,27 +2,19 @@
 #include <math.h>
 #include <stdint.h>
 
-// SM121 Vectorized Native MXFP4 / EAQ Routed MoE SwiGLU Kernel (`mxfp4_eaq_moe_gemv`):
-// Splits rows across CTAs (ROW_TILE=8 rows/block, 1 warp/row, 32 active lanes) and vectorizes
-// E2M1 weights as uint32_t (8 weights/u32) across 2-stage decoupled Gate+Up->SwiGLU and Down GEMV.
+// SM121 Vectorized 128-bit Scale-Hoisted MXFP4 / EAQ Routed MoE SwiGLU Challenger:
+// - Maps each uint4 load (16 bytes = 32 E2M1 nibbles) 1:1 to a 32-element UE8M0 scale block.
+// - Hoists scale multiplication outside the 32-element inner reduction (`fmaf(sc, blk_acc, acc)`).
+// - Uses constant-table LUT decode and float4 vector activation loads with zero PTX spills.
 
 namespace {
 
-__device__ __forceinline__ float e2m1_decode(uint32_t nibble) {
-    const uint32_t sign = (nibble >> 3) & 1u;
-    const uint32_t mag = nibble & 7u;
-    float v = 0.0f;
-    switch (mag) {
-        case 0u: v = 0.0f; break;
-        case 1u: v = 0.5f; break;
-        case 2u: v = 1.0f; break;
-        case 3u: v = 1.5f; break;
-        case 4u: v = 2.0f; break;
-        case 5u: v = 3.0f; break;
-        case 6u: v = 4.0f; break;
-        default: v = 6.0f; break;
-    }
-    return sign ? -v : v;
+__device__ __forceinline__ float e2m1_decode_fast(uint32_t nibble) {
+    static constexpr float kLut[16] = {
+         0.0f,  0.5f,  1.0f,  1.5f,  2.0f,  3.0f,  4.0f,  6.0f,
+        -0.0f, -0.5f, -1.0f, -1.5f, -2.0f, -3.0f, -4.0f, -6.0f
+    };
+    return kLut[nibble & 15u];
 }
 
 __device__ __forceinline__ float ue8m0_decode(uint8_t u) {
@@ -33,9 +25,22 @@ __device__ __forceinline__ float ue8m0_decode(uint8_t u) {
 
 static constexpr int kMaxStageSlots = 64;
 static constexpr int kMaxStageInter = 4096;
-__device__ float g_mxfp4_inter[kMaxStageSlots * kMaxStageInter];
+__device__ float g_mxfp4_v128_inter[kMaxStageSlots * kMaxStageInter];
 
-__global__ void __launch_bounds__(256) mxfp4_gate_up_swiglu_kernel(
+__device__ __forceinline__ void accum_u32_e2m1(
+    uint32_t w, const float4 xa, const float4 xb, float& acc
+) {
+    acc = fmaf(e2m1_decode_fast(w), xa.x, acc);
+    acc = fmaf(e2m1_decode_fast(w >> 4), xa.y, acc);
+    acc = fmaf(e2m1_decode_fast(w >> 8), xa.z, acc);
+    acc = fmaf(e2m1_decode_fast(w >> 12), xa.w, acc);
+    acc = fmaf(e2m1_decode_fast(w >> 16), xb.x, acc);
+    acc = fmaf(e2m1_decode_fast(w >> 20), xb.y, acc);
+    acc = fmaf(e2m1_decode_fast(w >> 24), xb.z, acc);
+    acc = fmaf(e2m1_decode_fast(w >> 28), xb.w, acc);
+}
+
+__global__ void __launch_bounds__(256) mxfp4_gate_up_swiglu_v128_kernel(
     int hidden,
     int inter,
     int top_k,
@@ -67,40 +72,38 @@ __global__ void __launch_bounds__(256) mxfp4_gate_up_swiglu_kernel(
     const uint8_t* w3_scl = w1_scl + static_cast<size_t>(inter) * h_blk;
 
     const float* x_row = x + static_cast<size_t>(tok) * hidden;
-    const uint32_t* w1_u32 = reinterpret_cast<const uint32_t*>(w1_nib + static_cast<size_t>(r) * h_half);
-    const uint32_t* w3_u32 = reinterpret_cast<const uint32_t*>(w3_nib + static_cast<size_t>(r) * h_half);
+    const uint4* w1_u4 = reinterpret_cast<const uint4*>(w1_nib + static_cast<size_t>(r) * h_half);
+    const uint4* w3_u4 = reinterpret_cast<const uint4*>(w3_nib + static_cast<size_t>(r) * h_half);
     const uint8_t* s1_r = w1_scl + static_cast<size_t>(r) * h_blk;
     const uint8_t* s3_r = w3_scl + static_cast<size_t>(r) * h_blk;
 
     float g_acc = 0.0f;
     float u_acc = 0.0f;
-    const int n_u32 = hidden >> 3;  // 8 elements per u32 -> 4 u32s per 32-element block
-    for (int idx = lane; idx < n_u32; idx += 32) {
-        const int b = idx >> 2;
-        const float sc1 = ue8m0_decode(s1_r[b]);
-        const float sc3 = ue8m0_decode(s3_r[b]);
-        const uint32_t p1 = __ldcs(&w1_u32[idx]);
-        const uint32_t p3 = __ldcs(&w3_u32[idx]);
-        const float4 xa = __ldg(reinterpret_cast<const float4*>(x_row + idx * 8));
-        const float4 xb = __ldg(reinterpret_cast<const float4*>(x_row + idx * 8 + 4));
+    const int n_blk = hidden >> 5;  // 32 nibbles = 1 uint4 = 1 scale block
+    for (int blk = lane; blk < n_blk; blk += 32) {
+        const float sc1 = ue8m0_decode(__ldg(&s1_r[blk]));
+        const float sc3 = ue8m0_decode(__ldg(&s3_r[blk]));
+        const uint4 q1 = __ldcs(&w1_u4[blk]);
+        const uint4 q3 = __ldcs(&w3_u4[blk]);
+        const float4* xp = reinterpret_cast<const float4*>(x_row + blk * 32);
+        const float4 x0 = __ldg(&xp[0]), x1 = __ldg(&xp[1]);
+        const float4 x2 = __ldg(&xp[2]), x3 = __ldg(&xp[3]);
+        const float4 x4 = __ldg(&xp[4]), x5 = __ldg(&xp[5]);
+        const float4 x6 = __ldg(&xp[6]), x7 = __ldg(&xp[7]);
 
-        g_acc = fmaf(e2m1_decode(p1 & 0xFu) * sc1, xa.x, g_acc);
-        g_acc = fmaf(e2m1_decode((p1 >> 4) & 0xFu) * sc1, xa.y, g_acc);
-        g_acc = fmaf(e2m1_decode((p1 >> 8) & 0xFu) * sc1, xa.z, g_acc);
-        g_acc = fmaf(e2m1_decode((p1 >> 12) & 0xFu) * sc1, xa.w, g_acc);
-        g_acc = fmaf(e2m1_decode((p1 >> 16) & 0xFu) * sc1, xb.x, g_acc);
-        g_acc = fmaf(e2m1_decode((p1 >> 20) & 0xFu) * sc1, xb.y, g_acc);
-        g_acc = fmaf(e2m1_decode((p1 >> 24) & 0xFu) * sc1, xb.z, g_acc);
-        g_acc = fmaf(e2m1_decode((p1 >> 28) & 0xFu) * sc1, xb.w, g_acc);
+        float bg = 0.0f;
+        accum_u32_e2m1(q1.x, x0, x1, bg);
+        accum_u32_e2m1(q1.y, x2, x3, bg);
+        accum_u32_e2m1(q1.z, x4, x5, bg);
+        accum_u32_e2m1(q1.w, x6, x7, bg);
+        g_acc = fmaf(sc1, bg, g_acc);
 
-        u_acc = fmaf(e2m1_decode(p3 & 0xFu) * sc3, xa.x, u_acc);
-        u_acc = fmaf(e2m1_decode((p3 >> 4) & 0xFu) * sc3, xa.y, u_acc);
-        u_acc = fmaf(e2m1_decode((p3 >> 8) & 0xFu) * sc3, xa.z, u_acc);
-        u_acc = fmaf(e2m1_decode((p3 >> 12) & 0xFu) * sc3, xa.w, u_acc);
-        u_acc = fmaf(e2m1_decode((p3 >> 16) & 0xFu) * sc3, xb.x, u_acc);
-        u_acc = fmaf(e2m1_decode((p3 >> 20) & 0xFu) * sc3, xb.y, u_acc);
-        u_acc = fmaf(e2m1_decode((p3 >> 24) & 0xFu) * sc3, xb.z, u_acc);
-        u_acc = fmaf(e2m1_decode((p3 >> 28) & 0xFu) * sc3, xb.w, u_acc);
+        float bu = 0.0f;
+        accum_u32_e2m1(q3.x, x0, x1, bu);
+        accum_u32_e2m1(q3.y, x2, x3, bu);
+        accum_u32_e2m1(q3.z, x4, x5, bu);
+        accum_u32_e2m1(q3.w, x6, x7, bu);
+        u_acc = fmaf(sc3, bu, u_acc);
     }
 
 #pragma unroll
@@ -118,7 +121,7 @@ __global__ void __launch_bounds__(256) mxfp4_gate_up_swiglu_kernel(
     }
 }
 
-__global__ void __launch_bounds__(256) mxfp4_down_reduce_kernel(
+__global__ void __launch_bounds__(256) mxfp4_down_reduce_v128_kernel(
     int hidden,
     int inter,
     int top_k,
@@ -137,32 +140,33 @@ __global__ void __launch_bounds__(256) mxfp4_down_reduce_kernel(
 
     const size_t i_half = static_cast<size_t>(inter >> 1);
     const size_t i_blk = static_cast<size_t>(inter >> 5);
-    const int n_u32 = inter >> 3;
+    const int n_blk = inter >> 5;
 
     float total = 0.0f;
     for (int slot = 0; slot < top_k; ++slot) {
         const int pair_idx = tok * top_k + slot;
         const int eid = expert_ids[pair_idx];
         const float* h_vec = stage_inter + static_cast<size_t>(pair_idx) * inter;
-        const uint32_t* w2_u32 = reinterpret_cast<const uint32_t*>(
+        const uint4* w2_u4 = reinterpret_cast<const uint4*>(
             w2_nibble + (static_cast<size_t>(eid) * hidden + r) * i_half);
         const uint8_t* s2_r = w2_scale + (static_cast<size_t>(eid) * hidden + r) * i_blk;
 
         float acc = 0.0f;
-        for (int idx = lane; idx < n_u32; idx += 32) {
-            const int b = idx >> 2;
-            const float sc2 = ue8m0_decode(s2_r[b]);
-            const uint32_t p2 = __ldcs(&w2_u32[idx]);
-            const float4 ha = __ldg(reinterpret_cast<const float4*>(h_vec + idx * 8));
-            const float4 hb = __ldg(reinterpret_cast<const float4*>(h_vec + idx * 8 + 4));
-            acc = fmaf(e2m1_decode(p2 & 0xFu) * sc2, ha.x, acc);
-            acc = fmaf(e2m1_decode((p2 >> 4) & 0xFu) * sc2, ha.y, acc);
-            acc = fmaf(e2m1_decode((p2 >> 8) & 0xFu) * sc2, ha.z, acc);
-            acc = fmaf(e2m1_decode((p2 >> 12) & 0xFu) * sc2, ha.w, acc);
-            acc = fmaf(e2m1_decode((p2 >> 16) & 0xFu) * sc2, hb.x, acc);
-            acc = fmaf(e2m1_decode((p2 >> 20) & 0xFu) * sc2, hb.y, acc);
-            acc = fmaf(e2m1_decode((p2 >> 24) & 0xFu) * sc2, hb.z, acc);
-            acc = fmaf(e2m1_decode((p2 >> 28) & 0xFu) * sc2, hb.w, acc);
+        for (int blk = lane; blk < n_blk; blk += 32) {
+            const float sc2 = ue8m0_decode(__ldg(&s2_r[blk]));
+            const uint4 q2 = __ldcs(&w2_u4[blk]);
+            const float4* hp = reinterpret_cast<const float4*>(h_vec + blk * 32);
+            const float4 h0 = __ldg(&hp[0]), h1 = __ldg(&hp[1]);
+            const float4 h2 = __ldg(&hp[2]), h3 = __ldg(&hp[3]);
+            const float4 h4 = __ldg(&hp[4]), h5 = __ldg(&hp[5]);
+            const float4 h6 = __ldg(&hp[6]), h7 = __ldg(&hp[7]);
+
+            float b2 = 0.0f;
+            accum_u32_e2m1(q2.x, h0, h1, b2);
+            accum_u32_e2m1(q2.y, h2, h3, b2);
+            accum_u32_e2m1(q2.z, h4, h5, b2);
+            accum_u32_e2m1(q2.w, h6, h7, b2);
+            acc = fmaf(sc2, b2, acc);
         }
         total += acc;
     }
@@ -201,14 +205,14 @@ extern "C" void mxfp4_eaq_moe_gemv_cuda_launch(
     if (pairs > kMaxStageSlots || inter > kMaxStageInter) return;
 
     float* d_stage = nullptr;
-    cudaGetSymbolAddress(reinterpret_cast<void**>(&d_stage), g_mxfp4_inter);
+    cudaGetSymbolAddress(reinterpret_cast<void**>(&d_stage), g_mxfp4_v128_inter);
 
     dim3 g1(static_cast<unsigned>((inter + 7) / 8), static_cast<unsigned>(pairs));
-    mxfp4_gate_up_swiglu_kernel<<<g1, 256, 0, stream>>>(
+    mxfp4_gate_up_swiglu_v128_kernel<<<g1, 256, 0, stream>>>(
         hidden, inter, top_k, swiglu_limit, x, w13_nibble, w13_scale, expert_ids, expert_wts, d_stage
     );
     dim3 g2(static_cast<unsigned>((hidden + 7) / 8), static_cast<unsigned>(num_tokens));
-    mxfp4_down_reduce_kernel<<<g2, 256, 0, stream>>>(
+    mxfp4_down_reduce_v128_kernel<<<g2, 256, 0, stream>>>(
         hidden, inter, top_k, w2_nibble, w2_scale, expert_ids, d_stage, out
     );
 }

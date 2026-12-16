@@ -3899,9 +3899,8 @@
     "gain_label": "+0.0% faster",
     "max_abs_err": 3.242e-05,
     "rel_l2": 2.6e-07,
-    "is_champion": true,
+    "is_champion": false,
     "badges": [
-      "CHAMPION",
       "FIRST-ON-ARCH",
       "SM121-PRIORITY"
     ],
@@ -3955,9 +3954,8 @@
     "gain_label": "+0.0% faster",
     "max_abs_err": 1.2e-07,
     "rel_l2": 2e-08,
-    "is_champion": true,
+    "is_champion": false,
     "badges": [
-      "CHAMPION",
       "FIRST-ON-ARCH",
       "SM121-PRIORITY"
     ],
@@ -3983,9 +3981,8 @@
     "gain_label": "+0.0% faster",
     "max_abs_err": 3e-08,
     "rel_l2": 1.1e-07,
-    "is_champion": true,
+    "is_champion": false,
     "badges": [
-      "CHAMPION",
       "FIRST-ON-ARCH",
       "SM121-PRIORITY"
     ],
@@ -4015,6 +4012,87 @@
     "badges": [
       "CHAMPION",
       "FIRST-ON-ARCH",
+      "SM121-PRIORITY"
+    ],
+    "date": "2026-12-16",
+    "notes": "Automated CI verification (cuda_sm121_gpu_head_to_head)",
+    "model": "Neon"
+  },
+  {
+    "id": "sub-141",
+    "algo": "moe/mxfp4_eaq_moe_gemv",
+    "challenge": "mxfp4_eaq_moe_gemv",
+    "category": "moe",
+    "priority": "sm121_priority",
+    "backend": "cuda_sm121",
+    "hardware": "SM121",
+    "contributor": "Olyno",
+    "owner": "Olyno",
+    "pr_number": 0,
+    "pr_url": "https://github.com/Olyno/kernel-arena",
+    "latency_us": 394.53,
+    "throughput": "322.9 GB/s",
+    "speedup_x": 1.61,
+    "gain_label": "+61.0% faster",
+    "max_abs_err": 2.48e-05,
+    "rel_l2": 2e-07,
+    "is_champion": true,
+    "badges": [
+      "CHAMPION",
+      "SM121-PRIORITY"
+    ],
+    "date": "2026-12-16",
+    "notes": "Automated CI verification (cuda_sm121_gpu_head_to_head)",
+    "model": "Neon"
+  },
+  {
+    "id": "sub-142",
+    "algo": "attention/csa2_indexer_sparse_attn",
+    "challenge": "csa2_indexer_sparse_attn",
+    "category": "attention",
+    "priority": "sm121_priority",
+    "backend": "cuda_sm121",
+    "hardware": "SM121",
+    "contributor": "Olyno",
+    "owner": "Olyno",
+    "pr_number": 0,
+    "pr_url": "https://github.com/Olyno/kernel-arena",
+    "latency_us": 381.18,
+    "throughput": "176.1 GB/s",
+    "speedup_x": 1.7,
+    "gain_label": "+70.1% faster",
+    "max_abs_err": 6e-08,
+    "rel_l2": 1e-07,
+    "is_champion": true,
+    "badges": [
+      "CHAMPION",
+      "SM121-PRIORITY"
+    ],
+    "date": "2026-12-16",
+    "notes": "Automated CI verification (cuda_sm121_gpu_head_to_head)",
+    "model": "Neon"
+  },
+  {
+    "id": "sub-143",
+    "algo": "norms/hc4_sinkhorn_rmsnorm_quant",
+    "challenge": "hc4_sinkhorn_rmsnorm_quant",
+    "category": "norms",
+    "priority": "sm121_priority",
+    "backend": "cuda_sm121",
+    "hardware": "SM121",
+    "contributor": "Olyno",
+    "owner": "Olyno",
+    "pr_number": 0,
+    "pr_url": "https://github.com/Olyno/kernel-arena",
+    "latency_us": 124.16,
+    "throughput": "21.1 GB/s",
+    "speedup_x": 1.03,
+    "gain_label": "+2.6% faster",
+    "max_abs_err": 4.8e-07,
+    "rel_l2": 9e-08,
+    "is_champion": true,
+    "badges": [
+      "CHAMPION",
       "SM121-PRIORITY"
     ],
     "date": "2026-12-16",
