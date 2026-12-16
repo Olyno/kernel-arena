@@ -1167,31 +1167,43 @@ def execute_cuda_runner(
     bench_fn.restype = ctypes.c_int
 
     active_shape = dict(bench_shape)
-    fallback_shape = dict(verify_shape or spec.get("shapes", {}).get("verify", {}))
-    while True:
-        scalar_vals, elem_counts, init_mod_vals = _build_bench_shape_params(spec, active_shape)
-        b_counts_arr = (ctypes.c_uint64 * len(elem_counts))(*elem_counts)
-        b_mods_arr = (ctypes.c_longlong * len(init_mod_vals))(*init_mod_vals)
-        bench_us = ctypes.c_double(0.0)
-        err_buf_b = ctypes.create_string_buffer(512)
-        rc_b = bench_fn(
-            *scalar_vals,
-            b_counts_arr,
-            b_mods_arr,
-            ctypes.c_int(max(1, warmup)),
-            ctypes.c_int(max(1, iters)),
-            ctypes.byref(bench_us),
-            err_buf_b,
-            ctypes.c_int(512),
-        )
-        if rc_b == 3 and active_shape != fallback_shape and fallback_shape:
-            active_shape = fallback_shape
-            continue
-        if rc_b == 2:
-            return {"device_available": False, "ok": False, "reason": err_buf_b.value.decode("utf-8", errors="replace")}
-        if rc_b != 0:
-            return {"device_available": True, "ok": False, "reason": err_buf_b.value.decode("utf-8", errors="replace")}
-        break
+    scalar_vals, elem_counts, init_mod_vals = _build_bench_shape_params(spec, active_shape)
+    b_counts_arr = (ctypes.c_uint64 * len(elem_counts))(*elem_counts)
+    b_mods_arr = (ctypes.c_longlong * len(init_mod_vals))(*init_mod_vals)
+    bench_us = ctypes.c_double(0.0)
+    err_buf_b = ctypes.create_string_buffer(512)
+    rc_b = bench_fn(
+        *scalar_vals,
+        b_counts_arr,
+        b_mods_arr,
+        ctypes.c_int(max(1, warmup)),
+        ctypes.c_int(max(1, iters)),
+        ctypes.byref(bench_us),
+        err_buf_b,
+        ctypes.c_int(512),
+    )
+    if rc_b == 3:
+        return {
+            "device_available": True,
+            "ok": False,
+            "oom": True,
+            "attempted_shape": active_shape,
+            "reason": err_buf_b.value.decode("utf-8", errors="replace"),
+        }
+    if rc_b == 2:
+        return {
+            "device_available": False,
+            "ok": False,
+            "attempted_shape": active_shape,
+            "reason": err_buf_b.value.decode("utf-8", errors="replace"),
+        }
+    if rc_b != 0:
+        return {
+            "device_available": True,
+            "ok": False,
+            "attempted_shape": active_shape,
+            "reason": err_buf_b.value.decode("utf-8", errors="replace"),
+        }
 
     return {
         "device_available": True,
@@ -1200,6 +1212,7 @@ def execute_cuda_runner(
         "verify_gpu_us": float(verify_us.value),
         "bench_gpu_us": float(bench_us.value),
         "bench_shape_used": active_shape,
+        "attempted_shape": active_shape,
     }
 
 
@@ -1612,14 +1625,23 @@ def run_benchmark(
                     "oracle_verify_us": round(oracle_us, 3),
                 }
             if not cand_exec.get("ok"):
-                return _cuda_reject(
-                    f"CUDA runtime verification failed: {cand_exec.get('reason', 'unknown CUDA error')}",
-                    f"{norm_backend}_runtime_error",
-                )
+                err_mode = f"{norm_backend}_oom_error" if cand_exec.get("oom") else f"{norm_backend}_runtime_error"
+                return {
+                    **_cuda_reject(
+                        f"CUDA runtime verification failed: {cand_exec.get('reason', 'unknown CUDA error')}",
+                        err_mode,
+                    ),
+                    "attempted_shape": cand_exec.get("attempted_shape", bench_shape),
+                }
 
             cand_out = cand_exec["out"]
             cand_gpu_us = float(cand_exec["bench_gpu_us"])
-            bench_shape_used = cand_exec["bench_shape_used"]
+            bench_shape_used = cand_exec.get("bench_shape_used")
+            if bench_shape_used != bench_shape:
+                return _cuda_reject(
+                    f"Challenger timing shape mismatch: requested {bench_shape}, got {bench_shape_used}",
+                    f"{norm_backend}_shape_mismatch",
+                )
 
             if not champion_path.exists():
                 champ_gpu_us = cand_gpu_us
@@ -1630,15 +1652,28 @@ def run_benchmark(
                     Path(champ_compile["so_path"]),
                     spec,
                     inputs,
-                    bench_shape_used,
+                    bench_shape,
                     warmup=warmup,
                     iters=iters,
                     verify_shape=verify_shape,
                 )
                 if not champ_exec.get("ok"):
+                    err_mode = (
+                        f"{norm_backend}_champion_oom_error"
+                        if champ_exec.get("oom")
+                        else f"{norm_backend}_champion_runtime_error"
+                    )
+                    return {
+                        **_cuda_reject(
+                            f"Champion CUDA execution failed: {champ_exec.get('reason', 'unknown CUDA error')}",
+                            err_mode,
+                        ),
+                        "attempted_shape": champ_exec.get("attempted_shape", bench_shape),
+                    }
+                if champ_exec.get("bench_shape_used") != bench_shape:
                     return _cuda_reject(
-                        f"Champion CUDA execution failed: {champ_exec.get('reason', 'unknown CUDA error')}",
-                        f"{norm_backend}_champion_runtime_error",
+                        f"Champion timing shape mismatch: requested {bench_shape}, got {champ_exec.get('bench_shape_used')}",
+                        f"{norm_backend}_champion_shape_mismatch",
                     )
                 champ_gpu_us = float(champ_exec["bench_gpu_us"])
 

@@ -409,9 +409,10 @@ __global__ void __launch_bounds__(32) qsa_decode_combine_ex2_kernel(
             make_float4(o4.x * inv_d, o4.y * inv_d, o4.z * inv_d, o4.w * inv_d);
         return;
     }
-    float denom = 0.0f;
-    float o_acc[4] = {0.0f, 0.0f, 0.0f, 0.0f};
     const int vpl = (D + 31) >> 5;
+    if (D <= 0 || D > kMaxHeadDim || vpl > 8) return;
+    float denom = 0.0f;
+    float o_acc[8] = {0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f};
     for (int sp = 0; sp < splits; ++sp) {
         const int slot = bh * kMaxSplits + sp;
         const float l = g_dec_l[slot];
@@ -447,14 +448,15 @@ __global__ void __launch_bounds__(128, 4) qsa_decode_fallback_kernel(
     const int qh = bh % Q_heads;
     if (b >= B) return;
     const int lane = static_cast<int>(threadIdx.x & 31u);
+    const int vpl = (D + 31) >> 5;
+    if (D <= 0 || D > kMaxHeadDim || KV_heads <= 0 || Q_heads < KV_heads || vpl > 8) return;
     const int gqa = Q_heads / KV_heads;
     const int kvh = qh / gqa;
     const float inv_sqrt_d = rsqrtf(static_cast<float>(D));
     const float* q_ptr = q + static_cast<size_t>(bh) * D;
     const int kv_base = b * KV_heads + kvh;
-    float qv[4] = {0.0f, 0.0f, 0.0f, 0.0f};
-    float acc[4] = {0.0f, 0.0f, 0.0f, 0.0f};
-    const int vpl = (D + 31) >> 5;
+    float qv[8] = {0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f};
+    float acc[8] = {0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f};
     for (int i = 0; i < vpl; ++i) { const int d = lane + i * 32; if (d < D) qv[i] = q_ptr[d]; }
     float m = -1e30f, s = 0.0f;
     for (int t = 0; t < seq_len; ++t) {

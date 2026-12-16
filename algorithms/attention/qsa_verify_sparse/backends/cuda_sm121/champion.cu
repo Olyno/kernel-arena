@@ -314,8 +314,9 @@ __global__ void __launch_bounds__(128) qsa_verify_combine_ex2_kernel(
         return;
     }
     const int vpl = (D + 31) >> 5;
+    if (D <= 0 || D > kMaxD || vpl > 8) return;
     float denom = 0.0f;
-    float acc[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+    float acc[8] = {0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f};
     for (int sp = 0; sp < splits; ++sp) {
         const int slot = bh * kMaxSplits + sp;
         const float l = g_ver_l[slot];
@@ -349,13 +350,14 @@ __global__ void __launch_bounds__(128, 2) qsa_verify_fallback_kernel(
     const int qh = static_cast<int>(blockIdx.y);
     const int lane = static_cast<int>(threadIdx.x & 31u);
     if (qt >= q_tokens || qh >= Q_heads) return;
+    const int vpl = (D + 31) >> 5;
+    if (D <= 0 || D > kMaxD || KV_heads <= 0 || Q_heads < KV_heads || page_tokens <= 0 || vpl > 8) return;
     const int kvh = qh / (Q_heads / KV_heads);
     const float scale = rsqrtf(static_cast<float>(D));
     const float* qp = q + (static_cast<size_t>(qt) * Q_heads + qh) * D;
     const size_t page_kv_stride = static_cast<size_t>(KV_heads) * page_tokens * D;
-    const int vpl = (D + 31) >> 5;
-    float qv[4] = {0.0f, 0.0f, 0.0f, 0.0f};
-    float acc[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+    float qv[8] = {0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f};
+    float acc[8] = {0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f};
     for (int i = 0; i < vpl; ++i) { const int d = lane + i * 32; if (d < D) qv[i] = qp[d]; }
     float m = -1e30f, l = 0.0f;
     for (int sp = 0; sp < n_sel_pages; ++sp) {

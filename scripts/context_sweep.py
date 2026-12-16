@@ -102,10 +102,23 @@ def sweep_context_lengths(
                 if not res.get("ok"):
                     points.append({
                         "ctx": ctx,
-                        "status": "error",
+                        "status": "oom" if res.get("oom") else "error",
+                        "attempted_shape": res.get("attempted_shape", shape),
                         "latency_us": None,
                         "gbps": None,
                         "note": str(res.get("reason", "execution failed")),
+                    })
+                    continue
+
+                if res.get("bench_shape_used") != shape:
+                    points.append({
+                        "ctx": ctx,
+                        "status": "shape_mismatch",
+                        "attempted_shape": shape,
+                        "bench_shape_used": res.get("bench_shape_used"),
+                        "latency_us": None,
+                        "gbps": None,
+                        "note": f"Geometry mismatch: requested {shape}, got {res.get('bench_shape_used')}",
                     })
                     continue
 

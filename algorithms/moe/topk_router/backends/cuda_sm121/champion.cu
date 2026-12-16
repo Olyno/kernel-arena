@@ -27,12 +27,19 @@ __global__ void __launch_bounds__(64, 4) topk_router_opt_kernel(
     float local_max = -1e30f;
 
     if (USE_FLOAT4 && NE_PER_LANE == 4) {
-        const float4 v4 = __ldg(reinterpret_cast<const float4*>(row_logits) + lane);
         const int base = lane * 4;
-        lv[0] = (base + 0 < num_experts) ? v4.x : -1e30f;
-        lv[1] = (base + 1 < num_experts) ? v4.y : -1e30f;
-        lv[2] = (base + 2 < num_experts) ? v4.z : -1e30f;
-        lv[3] = (base + 3 < num_experts) ? v4.w : -1e30f;
+        if (base + 3 < num_experts) {
+            const float4 v4 = __ldg(reinterpret_cast<const float4*>(row_logits) + lane);
+            lv[0] = v4.x;
+            lv[1] = v4.y;
+            lv[2] = v4.z;
+            lv[3] = v4.w;
+        } else {
+            lv[0] = (base + 0 < num_experts) ? __ldg(row_logits + base + 0) : -1e30f;
+            lv[1] = (base + 1 < num_experts) ? __ldg(row_logits + base + 1) : -1e30f;
+            lv[2] = (base + 2 < num_experts) ? __ldg(row_logits + base + 2) : -1e30f;
+            lv[3] = (base + 3 < num_experts) ? __ldg(row_logits + base + 3) : -1e30f;
+        }
         li[0] = base + 0; li[1] = base + 1; li[2] = base + 2; li[3] = base + 3;
         local_max = fmaxf(fmaxf(lv[0], lv[1]), fmaxf(lv[2], lv[3]));
     } else {
