@@ -1,0 +1,81 @@
+{
+  "id": "coal4_sqrtsoftplus_router",
+  "category": "moe",
+  "title": "DeepSeek-V4.1 SqrtSoftplus NoAux-TC Coal4 Router",
+  "priority": "sm121_priority",
+  "summary": "Fused sqrt(softplus(logit)) + bias-assisted NoAux-TC top-6 selection among 384 experts with unbiased weight renormalization.",
+  "engine_sources": [
+    "engine/cuda/nie_deepseek_v41.cu"
+  ],
+  "shapes": {
+    "target": {
+      "num_tokens": 16,
+      "num_experts": 384,
+      "top_k": 6,
+      "route_scale": 1.5
+    },
+    "verify": {
+      "num_tokens": 4,
+      "num_experts": 64,
+      "top_k": 4,
+      "route_scale": 1.5
+    }
+  },
+  "seed": 4302,
+  "bytes_moved_target": 26112,
+  "tolerances": {
+    "max_abs_err": 0.0001,
+    "rel_l2": 0.0001
+  },
+  "metric_unit": "us",
+  "c_abi": {
+    "symbol": "coal4_sqrtsoftplus_router_run",
+    "args": [
+      {
+        "name": "num_tokens",
+        "type": "int"
+      },
+      {
+        "name": "num_experts",
+        "type": "int"
+      },
+      {
+        "name": "top_k",
+        "type": "int"
+      },
+      {
+        "name": "route_scale",
+        "type": "float"
+      },
+      {
+        "name": "logits",
+        "type": "float*",
+        "len_expr": "num_tokens*num_experts",
+        "init": {
+          "kind": "distinct_logits",
+          "step": 0.002
+        }
+      },
+      {
+        "name": "bias",
+        "type": "float*",
+        "len_expr": "num_experts",
+        "init": {
+          "kind": "uniform",
+          "low": -0.05,
+          "high": 0.05
+        }
+      },
+      {
+        "name": "out",
+        "type": "float*",
+        "role": "output",
+        "len_expr": "num_tokens*top_k*2"
+      }
+    ]
+  },
+  "target_backends": [
+    "cuda_sm121",
+    "cpu"
+  ]
+}

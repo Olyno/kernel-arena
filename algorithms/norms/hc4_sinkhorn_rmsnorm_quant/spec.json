@@ -1,0 +1,134 @@
+{
+  "id": "hc4_sinkhorn_rmsnorm_quant",
+  "category": "norms",
+  "title": "DeepSeek-V4.1 HC-4 Sinkhorn-20 + RMSNorm + Block-32 Scale",
+  "priority": "sm121_priority",
+  "summary": "Hyper-Connections (hc_mult=4) Sinkhorn-20 doubly stochastic mixing, pre-collapse RMSNorm (eps=1e-20), and block-32 dynamic scale preparation.",
+  "engine_sources": [
+    "engine/cuda/nie_deepseek_v41.cu"
+  ],
+  "shapes": {
+    "target": {
+      "rows": 4,
+      "hc": 4,
+      "dim": 5120,
+      "sinkhorn_iters": 20,
+      "norm_eps": 1e-20,
+      "hc_eps": 1e-06
+    },
+    "verify": {
+      "rows": 2,
+      "hc": 4,
+      "dim": 64,
+      "sinkhorn_iters": 20,
+      "norm_eps": 1e-20,
+      "hc_eps": 1e-06
+    }
+  },
+  "seed": 4303,
+  "bytes_moved_target": 2621440,
+  "tolerances": {
+    "max_abs_err": 0.0005,
+    "rel_l2": 0.0005
+  },
+  "metric_unit": "GB/s",
+  "c_abi": {
+    "symbol": "hc4_sinkhorn_rmsnorm_quant_run",
+    "args": [
+      {
+        "name": "rows",
+        "type": "int"
+      },
+      {
+        "name": "hc",
+        "type": "int"
+      },
+      {
+        "name": "dim",
+        "type": "int"
+      },
+      {
+        "name": "sinkhorn_iters",
+        "type": "int"
+      },
+      {
+        "name": "norm_eps",
+        "type": "float"
+      },
+      {
+        "name": "hc_eps",
+        "type": "float"
+      },
+      {
+        "name": "x",
+        "type": "float*",
+        "len_expr": "rows*hc*dim",
+        "init": {
+          "kind": "uniform",
+          "low": -0.5,
+          "high": 0.5
+        }
+      },
+      {
+        "name": "hc_fn",
+        "type": "float*",
+        "len_expr": "(2+hc)*hc*hc*dim",
+        "init": {
+          "kind": "uniform",
+          "low": -0.05,
+          "high": 0.05
+        }
+      },
+      {
+        "name": "hc_scale",
+        "type": "float*",
+        "len_expr": "3",
+        "init": {
+          "kind": "uniform",
+          "low": 0.01,
+          "high": 0.2
+        }
+      },
+      {
+        "name": "hc_base",
+        "type": "float*",
+        "len_expr": "(2+hc)*hc",
+        "init": {
+          "kind": "uniform",
+          "low": -0.1,
+          "high": 0.1
+        }
+      },
+      {
+        "name": "norm_w",
+        "type": "float*",
+        "len_expr": "dim",
+        "init": {
+          "kind": "uniform",
+          "low": 0.5,
+          "high": 1.5
+        }
+      },
+      {
+        "name": "pre_mix",
+        "type": "float*",
+        "len_expr": "rows*hc",
+        "init": {
+          "kind": "uniform",
+          "low": 0.0,
+          "high": 1.0
+        }
+      },
+      {
+        "name": "out",
+        "type": "float*",
+        "role": "output",
+        "len_expr": "rows*(dim+(2+hc)*hc)"
+      }
+    ]
+  },
+  "target_backends": [
+    "cuda_sm121",
+    "cpu"
+  ]
+}

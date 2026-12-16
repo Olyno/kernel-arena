@@ -1,0 +1,143 @@
+{
+  "id": "mxfp4_eaq_moe_gemv",
+  "category": "moe",
+  "title": "DeepSeek-V4.1 MXFP4 / EAQ Routed MoE SwiGLU",
+  "priority": "sm121_priority",
+  "summary": "Fused native MXFP4 (E2M1 + UE8M0 block-32) SwiGLU gate/up/down routed MoE decode kernel with swiglu_limit=10.0 clamping.",
+  "engine_sources": [
+    "engine/cuda/nie_deepseek_v41.cu"
+  ],
+  "shapes": {
+    "target": {
+      "num_tokens": 4,
+      "hidden": 2048,
+      "inter": 1152,
+      "n_experts": 64,
+      "top_k": 6,
+      "swiglu_limit": 10.0
+    },
+    "verify": {
+      "num_tokens": 2,
+      "hidden": 64,
+      "inter": 64,
+      "n_experts": 8,
+      "top_k": 2,
+      "swiglu_limit": 10.0
+    }
+  },
+  "seed": 4301,
+  "bytes_moved_target": 127401984,
+  "tolerances": {
+    "max_abs_err": 0.05,
+    "rel_l2": 0.005
+  },
+  "metric_unit": "GB/s",
+  "c_abi": {
+    "symbol": "mxfp4_eaq_moe_gemv_run",
+    "args": [
+      {
+        "name": "num_tokens",
+        "type": "int"
+      },
+      {
+        "name": "hidden",
+        "type": "int"
+      },
+      {
+        "name": "inter",
+        "type": "int"
+      },
+      {
+        "name": "n_experts",
+        "type": "int"
+      },
+      {
+        "name": "top_k",
+        "type": "int"
+      },
+      {
+        "name": "swiglu_limit",
+        "type": "float"
+      },
+      {
+        "name": "x",
+        "type": "float*",
+        "len_expr": "num_tokens*hidden",
+        "init": {
+          "kind": "uniform",
+          "low": -0.5,
+          "high": 0.5
+        }
+      },
+      {
+        "name": "w13_nibble",
+        "type": "uint8*",
+        "len_expr": "n_experts*inter*hidden",
+        "init": {
+          "kind": "randint",
+          "low": 0,
+          "high": 255
+        }
+      },
+      {
+        "name": "w13_scale",
+        "type": "uint8*",
+        "len_expr": "n_experts*inter*hidden/16",
+        "init": {
+          "kind": "randint",
+          "low": 122,
+          "high": 127
+        }
+      },
+      {
+        "name": "w2_nibble",
+        "type": "uint8*",
+        "len_expr": "n_experts*hidden*inter/2",
+        "init": {
+          "kind": "randint",
+          "low": 0,
+          "high": 255
+        }
+      },
+      {
+        "name": "w2_scale",
+        "type": "uint8*",
+        "len_expr": "n_experts*hidden*inter/32",
+        "init": {
+          "kind": "randint",
+          "low": 122,
+          "high": 127
+        }
+      },
+      {
+        "name": "expert_ids",
+        "type": "int32*",
+        "len_expr": "num_tokens*top_k",
+        "init": {
+          "kind": "mod_range",
+          "mod": "n_experts"
+        }
+      },
+      {
+        "name": "expert_wts",
+        "type": "float*",
+        "len_expr": "num_tokens*top_k",
+        "init": {
+          "kind": "uniform",
+          "low": 0.05,
+          "high": 0.4
+        }
+      },
+      {
+        "name": "out",
+        "type": "float*",
+        "role": "output",
+        "len_expr": "num_tokens*hidden"
+      }
+    ]
+  },
+  "target_backends": [
+    "cuda_sm121",
+    "cpu"
+  ]
+}

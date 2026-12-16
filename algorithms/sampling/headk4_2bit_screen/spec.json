@@ -1,0 +1,82 @@
+{
+  "id": "headk4_2bit_screen",
+  "category": "sampling",
+  "title": "DeepSeek-V4.1 HeadK4 2-Bit Screening + Exact LM-Head Argmax",
+  "priority": "sm121_priority",
+  "summary": "High-bandwidth LM-head argmax over 129,280 vocab x 5120 dim using SMEM activation sharing, streaming __ldcs loads, and packed atomicMax finalize.",
+  "engine_sources": [
+    "engine/cuda/nie_deepseek_v41.cu"
+  ],
+  "shapes": {
+    "target": {
+      "rows": 4,
+      "vocab": 129280,
+      "dim": 5120,
+      "screen_k": 256
+    },
+    "verify": {
+      "rows": 2,
+      "vocab": 256,
+      "dim": 64,
+      "screen_k": 16
+    }
+  },
+  "seed": 4305,
+  "bytes_moved_target": 2647736320,
+  "tolerances": {
+    "max_abs_err": 0.001,
+    "rel_l2": 0.0005
+  },
+  "metric_unit": "GB/s",
+  "c_abi": {
+    "symbol": "headk4_2bit_screen_run",
+    "args": [
+      {
+        "name": "rows",
+        "type": "int"
+      },
+      {
+        "name": "vocab",
+        "type": "int"
+      },
+      {
+        "name": "dim",
+        "type": "int"
+      },
+      {
+        "name": "screen_k",
+        "type": "int"
+      },
+      {
+        "name": "x",
+        "type": "float*",
+        "len_expr": "rows*dim",
+        "init": {
+          "kind": "uniform",
+          "low": -0.5,
+          "high": 0.5
+        }
+      },
+      {
+        "name": "lm_head_w",
+        "type": "float*",
+        "len_expr": "vocab*dim",
+        "init": {
+          "kind": "uniform",
+          "low": -0.5,
+          "high": 0.5
+        }
+      },
+      {
+        "name": "out",
+        "type": "float*",
+        "role": "output",
+        "len_expr": "rows*2"
+      }
+    ]
+  },
+  "target_backends": [
+    "cuda_sm121",
+    "cpu"
+  ]
+}

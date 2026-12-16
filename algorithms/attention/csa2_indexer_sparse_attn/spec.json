@@ -1,0 +1,135 @@
+{
+  "id": "csa2_indexer_sparse_attn",
+  "category": "attention",
+  "title": "DeepSeek-V4.1 CSA2 Sparse Attention + Inverse RoPE",
+  "priority": "sm121_priority",
+  "summary": "Online-softmax sparse gather attention over sliding-window and Two-Level Indexer KV slots with attn_sink and inverse RoPE tail rotation.",
+  "engine_sources": [
+    "engine/cuda/nie_deepseek_v41.cu"
+  ],
+  "shapes": {
+    "target": {
+      "q_tokens": 4,
+      "q_heads": 64,
+      "head_dim": 512,
+      "rope_dim": 64,
+      "n_kv": 640,
+      "top_k": 512,
+      "sm_scale": 0.04419417
+    },
+    "verify": {
+      "q_tokens": 2,
+      "q_heads": 8,
+      "head_dim": 64,
+      "rope_dim": 16,
+      "n_kv": 32,
+      "top_k": 16,
+      "sm_scale": 0.125
+    }
+  },
+  "seed": 4304,
+  "bytes_moved_target": 67108864,
+  "tolerances": {
+    "max_abs_err": 0.001,
+    "rel_l2": 0.001
+  },
+  "metric_unit": "GB/s",
+  "c_abi": {
+    "symbol": "csa2_indexer_sparse_attn_run",
+    "args": [
+      {
+        "name": "q_tokens",
+        "type": "int"
+      },
+      {
+        "name": "q_heads",
+        "type": "int"
+      },
+      {
+        "name": "head_dim",
+        "type": "int"
+      },
+      {
+        "name": "rope_dim",
+        "type": "int"
+      },
+      {
+        "name": "n_kv",
+        "type": "int"
+      },
+      {
+        "name": "top_k",
+        "type": "int"
+      },
+      {
+        "name": "sm_scale",
+        "type": "float"
+      },
+      {
+        "name": "q",
+        "type": "float*",
+        "len_expr": "q_tokens*q_heads*head_dim",
+        "init": {
+          "kind": "uniform",
+          "low": -0.5,
+          "high": 0.5
+        }
+      },
+      {
+        "name": "kv",
+        "type": "float*",
+        "len_expr": "n_kv*head_dim",
+        "init": {
+          "kind": "uniform",
+          "low": -0.5,
+          "high": 0.5
+        }
+      },
+      {
+        "name": "attn_sink",
+        "type": "float*",
+        "len_expr": "q_heads",
+        "init": {
+          "kind": "uniform",
+          "low": -1.0,
+          "high": 1.0
+        }
+      },
+      {
+        "name": "rope_cos",
+        "type": "float*",
+        "len_expr": "q_tokens*rope_dim/2",
+        "init": {
+          "kind": "rope_cos"
+        }
+      },
+      {
+        "name": "rope_sin",
+        "type": "float*",
+        "len_expr": "q_tokens*rope_dim/2",
+        "init": {
+          "kind": "rope_sin"
+        }
+      },
+      {
+        "name": "topk_idxs",
+        "type": "int32*",
+        "len_expr": "q_tokens*top_k",
+        "init": {
+          "kind": "mod_range",
+          "mod": "n_kv"
+        }
+      },
+      {
+        "name": "out",
+        "type": "float*",
+        "role": "output",
+        "len_expr": "q_tokens*q_heads*head_dim"
+      }
+    ]
+  },
+  "target_backends": [
+    "cuda_sm121",
+    "cpu"
+  ]
+}

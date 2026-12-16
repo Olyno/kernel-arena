@@ -1293,5 +1293,202 @@
         "champion_file": "champion.c"
       }
     }
+  },
+  {
+    "id": "mxfp4_eaq_moe_gemv",
+    "algo": "moe/mxfp4_eaq_moe_gemv",
+    "issue": "CH-23",
+    "title": "DeepSeek-V4.1 MXFP4 / EAQ Routed MoE SwiGLU",
+    "subtitle": "201.1 GB/s Native MXFP4 SwiGLU GEMV",
+    "category": "moe",
+    "category_label": "Mixture of Experts",
+    "priority": "sm121_priority",
+    "metric_unit": "GB/s",
+    "geometry": {
+      "num_tokens": 4,
+      "hidden": 2048,
+      "inter": 1152,
+      "n_experts": 64,
+      "top_k": 6,
+      "swiglu_limit": 10.0
+    },
+    "tolerances": {
+      "max_abs_err": 0.05,
+      "rel_l2": 0.005
+    },
+    "roofline_target": "Vectorized uint32 E2M1 x UE8M0 fused Gate+Up+SwiGLU (limit 10.0) and Down MoE GEMV.",
+    "accent": "crimson",
+    "engine_sources": [
+      "engine/cuda/nie_deepseek_v41.cu"
+    ],
+    "champion_files": {
+      "cuda_sm121": "champion.cu",
+      "cpu": "champion.c"
+    },
+    "baselines": {
+      "cuda_sm121": {
+        "hardware": "SM121 (DGX Spark GB10)",
+        "latency_us": 633.76,
+        "throughput": "201.0 GB/s",
+        "champion_file": "champion.cu"
+      }
+    }
+  },
+  {
+    "id": "coal4_sqrtsoftplus_router",
+    "algo": "moe/coal4_sqrtsoftplus_router",
+    "issue": "CH-24",
+    "title": "DeepSeek-V4.1 SqrtSoftplus NoAux-TC Coal4 Router",
+    "subtitle": "Warp-Bitmask NoAux-TC Top-6 Router",
+    "category": "moe",
+    "category_label": "Mixture of Experts",
+    "priority": "sm121_priority",
+    "metric_unit": "us",
+    "geometry": {
+      "num_tokens": 16,
+      "num_experts": 384,
+      "top_k": 6,
+      "route_scale": 1.5
+    },
+    "tolerances": {
+      "max_abs_err": 0.0001,
+      "rel_l2": 0.0001
+    },
+    "roofline_target": "Fused sqrt(softplus(logit)) + bias-assisted NoAux-TC top-6 selection over 384 experts.",
+    "accent": "emerald",
+    "engine_sources": [
+      "engine/cuda/nie_deepseek_v41.cu"
+    ],
+    "champion_files": {
+      "cuda_sm121": "champion.cu",
+      "cpu": "champion.c"
+    },
+    "baselines": {
+      "cuda_sm121": {
+        "hardware": "SM121 (DGX Spark GB10)",
+        "latency_us": 8.67,
+        "throughput": "3.0 GB/s",
+        "champion_file": "champion.cu"
+      }
+    }
+  },
+  {
+    "id": "hc4_sinkhorn_rmsnorm_quant",
+    "algo": "norms/hc4_sinkhorn_rmsnorm_quant",
+    "issue": "CH-25",
+    "title": "DeepSeek-V4.1 HC-4 Sinkhorn-20 + RMSNorm + Block-32 Scale",
+    "subtitle": "HC-4 Sinkhorn-20 + RMSNorm 1e-20",
+    "category": "norms",
+    "category_label": "Norms & RoPE",
+    "priority": "sm121_priority",
+    "metric_unit": "GB/s",
+    "geometry": {
+      "rows": 4,
+      "hc": 4,
+      "dim": 5120,
+      "sinkhorn_iters": 20,
+      "norm_eps": 1e-20,
+      "hc_eps": 1e-06
+    },
+    "tolerances": {
+      "max_abs_err": 0.0005,
+      "rel_l2": 0.0005
+    },
+    "roofline_target": "Hyper-Connections (hc_mult=4) Sinkhorn-20 mixing + pre-collapse RMSNorm(1e-20).",
+    "accent": "cobalt",
+    "engine_sources": [
+      "engine/cuda/nie_deepseek_v41.cu"
+    ],
+    "champion_files": {
+      "cuda_sm121": "champion.cu",
+      "cpu": "champion.c"
+    },
+    "baselines": {
+      "cuda_sm121": {
+        "hardware": "SM121 (DGX Spark GB10)",
+        "latency_us": 127.46,
+        "throughput": "20.6 GB/s",
+        "champion_file": "champion.cu"
+      }
+    }
+  },
+  {
+    "id": "csa2_indexer_sparse_attn",
+    "algo": "attention/csa2_indexer_sparse_attn",
+    "issue": "CH-26",
+    "title": "DeepSeek-V4.1 CSA2 Sparse Attention + Inverse RoPE",
+    "subtitle": "CSA2 Sparse Gather Attention + Inv-RoPE",
+    "category": "attention",
+    "category_label": "Attention",
+    "priority": "sm121_priority",
+    "metric_unit": "GB/s",
+    "geometry": {
+      "q_tokens": 4,
+      "q_heads": 64,
+      "head_dim": 512,
+      "rope_dim": 64,
+      "n_kv": 640,
+      "top_k": 512,
+      "sm_scale": 0.04419417
+    },
+    "tolerances": {
+      "max_abs_err": 0.001,
+      "rel_l2": 0.001
+    },
+    "roofline_target": "Online-softmax sparse gather attention with attn_sink and trailing inverse RoPE.",
+    "accent": "amber",
+    "engine_sources": [
+      "engine/cuda/nie_deepseek_v41.cu"
+    ],
+    "champion_files": {
+      "cuda_sm121": "champion.cu",
+      "cpu": "champion.c"
+    },
+    "baselines": {
+      "cuda_sm121": {
+        "hardware": "SM121 (DGX Spark GB10)",
+        "latency_us": 735.74,
+        "throughput": "91.2 GB/s",
+        "champion_file": "champion.cu"
+      }
+    }
+  },
+  {
+    "id": "headk4_2bit_screen",
+    "algo": "sampling/headk4_2bit_screen",
+    "issue": "CH-27",
+    "title": "DeepSeek-V4.1 HeadK4 2-Bit Screening + Exact LM-Head Argmax",
+    "subtitle": "Streaming 129K Vocab LM-Head Argmax",
+    "category": "sampling",
+    "category_label": "Sampling & Head",
+    "priority": "sm121_priority",
+    "metric_unit": "GB/s",
+    "geometry": {
+      "rows": 4,
+      "vocab": 129280,
+      "dim": 5120,
+      "screen_k": 256
+    },
+    "tolerances": {
+      "max_abs_err": 0.001,
+      "rel_l2": 0.0005
+    },
+    "roofline_target": "SMEM-staged 129,280-vocab streaming LM-head argmax with atomicMax finalization.",
+    "accent": "violet",
+    "engine_sources": [
+      "engine/cuda/nie_deepseek_v41.cu"
+    ],
+    "champion_files": {
+      "cuda_sm121": "champion.cu",
+      "cpu": "champion.c"
+    },
+    "baselines": {
+      "cuda_sm121": {
+        "hardware": "SM121 (DGX Spark GB10)",
+        "latency_us": 28781.44,
+        "throughput": "92.0 GB/s",
+        "champion_file": "champion.cu"
+      }
+    }
   }
 ]
