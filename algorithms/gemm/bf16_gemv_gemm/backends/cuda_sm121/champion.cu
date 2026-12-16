@@ -2,10 +2,10 @@
 #include <cuda_runtime.h>
 #include <stdint.h>
 
-// SM121 BF16 Challenger (`bf16_ldmatrix_ab_bk64`):
-// 1. M <= 8: 2-row-per-warp ILP GEMV sharing __ldg activation loads across row pairs.
-// 2. M >= 16: BM=128, BN=64, BK=64 BF16 Tensor Core GEMM with XOR-swizzled conflict-free SMEM
-//    and ldmatrix.sync.aligned.m8n8.x4 for BOTH A and W operands (0 spills).
+// SM121 BF16 GEMV+GEMM Challenger (`gemv_reuse`):
+// - M == 4: 4-output-row per warp GEMV tile sharing each __ldg activation load
+//   across four weight rows while preserving exact FP32 FMA and shuffle order.
+// - All other M / tail K: retains the verified baseline path bit-for-bit.
 
 namespace {
 
@@ -37,6 +37,108 @@ __device__ __forceinline__ void ldmatrix_x4(
 #else
     (void)r0; (void)r1; (void)r2; (void)r3; (void)smem_ptr;
 #endif
+}
+
+template <int M_BATCH>
+__global__ void __launch_bounds__(64) bf16_gemv_batch_quad_kernel(
+    const float* __restrict__ w,
+    const float* __restrict__ a,
+    float* __restrict__ y,
+    int N,
+    int K
+) {
+    const int warps = static_cast<int>(blockDim.x >> 5);
+    const int warp_idx = static_cast<int>(blockIdx.x) * warps + static_cast<int>(threadIdx.x >> 5);
+    const int row0 = warp_idx * 4;
+    if (row0 >= N) return;
+    const int row1 = row0 + 1;
+    const int row2 = row0 + 2;
+    const int row3 = row0 + 3;
+    const bool has_row1 = (row1 < N);
+    const bool has_row2 = (row2 < N);
+    const bool has_row3 = (row3 < N);
+    const int lane = static_cast<int>(threadIdx.x & 31);
+
+    const size_t stride_k = static_cast<size_t>(K);
+    const float* wr0 = w + static_cast<size_t>(row0) * stride_k;
+
+    float acc[4][M_BATCH];
+#pragma unroll
+    for (int r = 0; r < 4; ++r) {
+#pragma unroll
+        for (int t = 0; t < M_BATCH; ++t) {
+            acc[r][t] = 0.0f;
+        }
+    }
+
+    auto apply_row = [&](int r_idx, const float4* xv, int offset) {
+        const float4 wr = __ldcs(reinterpret_cast<const float4*>(wr0 + static_cast<size_t>(r_idx) * stride_k + offset));
+#pragma unroll
+        for (int t = 0; t < M_BATCH; ++t) {
+            acc[r_idx][t] = fmaf(wr.x, xv[t].x, acc[r_idx][t]);
+            acc[r_idx][t] = fmaf(wr.y, xv[t].y, acc[r_idx][t]);
+            acc[r_idx][t] = fmaf(wr.z, xv[t].z, acc[r_idx][t]);
+            acc[r_idx][t] = fmaf(wr.w, xv[t].w, acc[r_idx][t]);
+        }
+    };
+
+    int base = lane * 4;
+    for (; base + 128 < K; base += 256) {
+        {
+            float4 xva[M_BATCH];
+#pragma unroll
+            for (int t = 0; t < M_BATCH; ++t) {
+                xva[t] = __ldg(reinterpret_cast<const float4*>(a + static_cast<size_t>(t) * stride_k + base));
+            }
+            apply_row(0, xva, base);
+            if (has_row1) apply_row(1, xva, base);
+            if (has_row2) apply_row(2, xva, base);
+            if (has_row3) apply_row(3, xva, base);
+        }
+        {
+            float4 xvb[M_BATCH];
+#pragma unroll
+            for (int t = 0; t < M_BATCH; ++t) {
+                xvb[t] = __ldg(reinterpret_cast<const float4*>(a + static_cast<size_t>(t) * stride_k + base + 128));
+            }
+            apply_row(0, xvb, base + 128);
+            if (has_row1) apply_row(1, xvb, base + 128);
+            if (has_row2) apply_row(2, xvb, base + 128);
+            if (has_row3) apply_row(3, xvb, base + 128);
+        }
+    }
+    for (; base < K; base += 128) {
+        float4 xv[M_BATCH];
+#pragma unroll
+        for (int t = 0; t < M_BATCH; ++t) {
+            xv[t] = __ldg(reinterpret_cast<const float4*>(a + static_cast<size_t>(t) * stride_k + base));
+        }
+        apply_row(0, xv, base);
+        if (has_row1) apply_row(1, xv, base);
+        if (has_row2) apply_row(2, xv, base);
+        if (has_row3) apply_row(3, xv, base);
+    }
+
+#pragma unroll
+    for (int t = 0; t < M_BATCH; ++t) {
+        float v0 = acc[0][t];
+        float v1 = acc[1][t];
+        float v2 = acc[2][t];
+        float v3 = acc[3][t];
+#pragma unroll
+        for (int off = 16; off > 0; off >>= 1) {
+            v0 += __shfl_down_sync(0xffffffffu, v0, off);
+            v1 += __shfl_down_sync(0xffffffffu, v1, off);
+            v2 += __shfl_down_sync(0xffffffffu, v2, off);
+            v3 += __shfl_down_sync(0xffffffffu, v3, off);
+        }
+        if (lane == 0) {
+            y[static_cast<size_t>(t) * N + row0] = v0;
+            if (has_row1) y[static_cast<size_t>(t) * N + row1] = v1;
+            if (has_row2) y[static_cast<size_t>(t) * N + row2] = v2;
+            if (has_row3) y[static_cast<size_t>(t) * N + row3] = v3;
+        }
+    }
 }
 
 template <int M_BATCH>
@@ -151,8 +253,8 @@ __global__ void __launch_bounds__(256, 2) bf16_gemm_bm128n64_bk64_ldm_kernel(
     const int tx = static_cast<int>(threadIdx.x);
     const int lane = tx & 31;
     const int warp = tx >> 5;
-    const int mw = warp >> 1;  // 0..3 -> 32 M rows/warp (2 tiles of 16)
-    const int nw = warp & 1;   // 0..1 -> 32 N cols/warp (4 tiles of 8 via 2x ldmatrix)
+    const int mw = warp >> 1;
+    const int nw = warp & 1;
     const int gid = lane >> 2;
     const int tid = lane & 3;
     const int m_blk = static_cast<int>(blockIdx.y) * 128;
@@ -173,12 +275,11 @@ __global__ void __launch_bounds__(256, 2) bf16_gemm_bm128n64_bk64_ldm_kernel(
 
     auto stage_to_smem = [&](int st) {
         const int k_base = st * 64;
-        // sA: 128 rows x 64 cols = 2048 float4 -> 8 iterations of 256 threads
 #pragma unroll
         for (int c = 0; c < 8; ++c) {
             const int idx = tx + c * 256;
-            const int ar = idx >> 4;         // 0..127
-            const int aq = (idx & 15) << 2;  // 0, 4, ..., 60
+            const int ar = idx >> 4;
+            const int aq = (idx & 15) << 2;
             const int mr = m_blk + ar;
             const int kc = k_base + aq;
             uint2 u = make_uint2(0u, 0u);
@@ -188,12 +289,11 @@ __global__ void __launch_bounds__(256, 2) bf16_gemm_bm128n64_bk64_ldm_kernel(
             }
             *reinterpret_cast<uint2*>(&sA[ar][swz_bk64(ar, aq)]) = u;
         }
-        // sW: 64 rows x 64 cols = 1024 float4 -> 4 iterations of 256 threads
 #pragma unroll
         for (int c = 0; c < 4; ++c) {
             const int idx = tx + c * 256;
-            const int wr = idx >> 4;         // 0..63
-            const int wq = (idx & 15) << 2;  // 0, 4, ..., 60
+            const int wr = idx >> 4;
+            const int wq = (idx & 15) << 2;
             const int nr = n_blk + wr;
             const int kc = k_base + wq;
             uint2 u = make_uint2(0u, 0u);
@@ -287,11 +387,16 @@ extern "C" void bf16_gemv_gemm_cuda_launch(
         return;
     }
     const int warps = 4;
+    if (M == 4) {
+        const int quad_warps = 2;
+        const int n_quads = (N + 3) >> 2;
+        const int blocks = (n_quads + quad_warps - 1) / quad_warps;
+        bf16_gemv_batch_quad_kernel<4><<<blocks, quad_warps * 32, 0, stream>>>(w, a, out, N, K);
+        return;
+    }
     const int n_pairs = (N + 1) >> 1;
     const int blocks = (n_pairs + warps - 1) / warps;
-    if (M == 4) {
-        bf16_gemv_batch_pair_kernel<4><<<blocks, warps * 32, 0, stream>>>(w, a, out, N, K);
-    } else if (M == 8) {
+    if (M == 8) {
         bf16_gemv_batch_pair_kernel<8><<<blocks, warps * 32, 0, stream>>>(w, a, out, N, K);
     } else {
         for (int m = 0; m < M; ++m) {

@@ -1982,5 +1982,20 @@
     "origin": "internal",
     "owner": "Olyno",
     "model": "Neon"
+  },
+  {
+    "date": "2026-12-16",
+    "label": "SM121 gemm/bf16_gemv_gemm (New Champion)",
+    "backend": "cuda_sm121",
+    "category": "gemm",
+    "priority": "sm121_priority",
+    "algo": "gemm/bf16_gemv_gemm",
+    "challenge": "bf16_gemv_gemm",
+    "speedup_x": 1.05,
+    "gain_label": "+5.1% faster",
+    "contributor": "Olyno",
+    "owner": "Olyno",
+    "pr_number": 0,
+    "model": "Astra 6.3"
   }
 ]

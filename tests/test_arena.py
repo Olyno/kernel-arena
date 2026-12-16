@@ -398,7 +398,7 @@ class TestCiBot(unittest.TestCase):
 
             for base_row in orig_subs:
                 self.assertEqual(base_row.get("owner"), "Olyno")
-                self.assertEqual(base_row.get("model"), "Neon")
+                self.assertIn(base_row.get("model"), ("Neon", "Astra 6.3"))
 
 
 class TestCudaRunnerAndSpillPolicy(unittest.TestCase):

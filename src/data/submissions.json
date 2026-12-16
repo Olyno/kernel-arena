@@ -1338,9 +1338,8 @@
     "gain_label": "+7.9% faster",
     "max_abs_err": 0.02795422,
     "rel_l2": 0.00221376,
-    "is_champion": true,
+    "is_champion": false,
     "badges": [
-      "CHAMPION",
       "SM121-PRIORITY"
     ],
     "date": "2026-12-13",
@@ -3854,5 +3853,32 @@
     "origin": "internal",
     "owner": "Olyno",
     "model": "Neon"
+  },
+  {
+    "id": "sub-135",
+    "algo": "gemm/bf16_gemv_gemm",
+    "challenge": "bf16_gemv_gemm",
+    "category": "gemm",
+    "priority": "sm121_priority",
+    "backend": "cuda_sm121",
+    "hardware": "SM121",
+    "contributor": "Olyno",
+    "owner": "Olyno",
+    "pr_number": 0,
+    "pr_url": "https://github.com/Olyno/kernel-arena",
+    "latency_us": 233.95,
+    "throughput": "144.0 GB/s",
+    "speedup_x": 1.05,
+    "gain_label": "+5.1% faster",
+    "max_abs_err": 0.02795422,
+    "rel_l2": 0.00221376,
+    "is_champion": true,
+    "badges": [
+      "CHAMPION",
+      "SM121-PRIORITY"
+    ],
+    "date": "2026-12-16",
+    "notes": "Automated CI verification (cuda_sm121_gpu_head_to_head)",
+    "model": "Astra 6.3"
   }
 ]
