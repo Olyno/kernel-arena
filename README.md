@@ -68,3 +68,11 @@ An **Arena-First**, kernel-language-only optimization benchmark and Neo-Brutalis
    bun install
    ASTRO_TELEMETRY_DISABLED=1 bun run build
    ```
+
+## Local challenger discovery
+
+`python3 scripts/discover.py short_conv /tmp/arena-search` writes kernel candidates only. Choose a private directory outside the checkout. CPU search varies unrolling for `short_conv` and `wht_hadamard`. For SM121 launch geometry use `--backend cuda_sm121` with `coal4_sqrtsoftplus_router` or `csa2_indexer_sparse_attn`. Planning does not probe or use the GPU.
+
+Add `--run` to compile and measure one new variant per invocation. Repeat with the same directory to resume and rank completed trials. Run CUDA trials only with an exclusive allocation on an idle single-GPU host. The Linux preflight checks available host memory (2 GiB CPU, 8 GiB CUDA), GPU processes, utilization and discrete GPU memory. These admission checks do not reserve resources. Deferred searches can be retried. Use a fresh directory to repeat measurements.
+
+Rankings compare local target-shape timings including CPU output copying. Both verification and target shapes must pass the C oracle and match the champion bits. Results are advisory: recheck on dedicated hardware before submitting. Discovery never replaces a champion or publishes scores.
