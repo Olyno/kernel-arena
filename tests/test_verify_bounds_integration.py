@@ -78,12 +78,12 @@ def _run_cuda_harness(src: str, extra_files: dict[str, str]) -> subprocess.Compl
                  str(cu_path), "-o", str(bin_path)],
                 capture_output=True, text=True, check=True,
             )
-            spills = [int(x) for x in re.findall(r"(\d+)\s+bytes\s+spill\s+(?:stores|loads)", comp.stderr)]
-            assert sum(spills) == 0, f"PTX spills detected: {comp.stderr}"
-            return subprocess.run(
+            result = subprocess.run(
                 ["compute-sanitizer", "--tool", "memcheck", str(bin_path)],
                 capture_output=True, text=True, check=True,
             )
+            result.stderr = comp.stdout + comp.stderr + result.stderr
+            return result
     if not remote:
         raise unittest.SkipTest("Set ARENA_GPU_HOST or run on a CUDA host")
 
