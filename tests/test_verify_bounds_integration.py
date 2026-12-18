@@ -325,6 +325,19 @@ class TestVerifyBoundsIntegration(unittest.TestCase):
         spills = [int(x) for x in re.findall(r"(\d+)\s+bytes\s+spill\s+(?:stores|loads)", combined)]
         self.assertGreater(len(spills), 0, msg=combined)
         self.assertEqual(sum(spills), 0, msg=combined)
+        # Lasting binding guard: the frozen kernels must compile as separate
+        # named PTX entries under frozen_pre_fix; without them the frozen
+        # launcher would (mis)bind to the identically-named current kernels
+        # and the bit-parity gates above would be vacuous.
+        frozen_entries = re.findall(
+            r"Compiling entry function '([^']*frozen_pre_fix[^']*)'", combined)
+        self.assertGreaterEqual(len(frozen_entries), 4, msg=combined)
+        for kernel in ("qsa_verify_fallback_kernel", "qsa_verify_combine_ex2_kernel",
+                       "qsa_verify_mma_qt8_overlap_kernel"):
+            self.assertTrue(
+                any(kernel in name for name in frozen_entries),
+                msg=f"no separately compiled frozen entry for {kernel}: {frozen_entries}",
+            )
         self.assertIn("ALL_VERIFY_BOUNDS_INTEGRATION_PASS", combined, msg=combined)
 
 
