@@ -446,6 +446,71 @@ def resolve_bench_shape(spec: dict[str, Any]) -> dict[str, Any]:
     return dict(shapes.get("bench") or shapes.get("target") or shapes.get("verify") or {})
 
 
+def _cuda_dev_ptr_lines(ptr_args: list[tuple[int, dict[str, Any]]]) -> list[str]:
+    out: list[str] = []
+    for _, (arg_idx, arg) in enumerate(ptr_args):
+        mut_t = CUDA_C_TYPE_MAP[arg["type"]][0]
+        out.append(f"    {mut_t} d_{arg_idx} = nullptr;")
+    return out
+
+
+def _cuda_alloc_fill_lines(ptr_args: list[tuple[int, dict[str, Any]]], seed: int) -> list[str]:
+    """Device malloc + deterministic fill lines, shared verbatim by the timed bench loop and
+    the parity replay so the gate observes byte-identical inputs to what timing measures.
+    Fresh allocation and refill on every call keep mutated inputs from leaking across runs.
+    """
+    out: list[str] = []
+    for p_idx, (arg_idx, arg) in enumerate(ptr_args):
+        atype = arg["type"]
+        _, _, elem_sz = CUDA_C_TYPE_MAP[atype]
+        init = arg.get("init", {})
+        kind = init.get("kind", "uniform" if atype == "float*" else "randint")
+        arg_seed = seed + arg_idx * 131
+        out.append("    {")
+        out.append(f"        const size_t cnt = static_cast<size_t>(elem_counts[{p_idx}]);")
+        out.append(f"        const size_t bytes = (cnt > 0 ? cnt : 1u) * {elem_sz};")
+        out.append(f"        err = cudaMalloc(reinterpret_cast<void**>(&d_{arg_idx}), bytes);")
+        out.append(f'        if (err != cudaSuccess) {{ rc = arena_record_err(err, "cudaMalloc({arg["name"]})", err_buf, err_buf_len); goto cleanup; }}')
+        if arg.get("role") == "output":
+            out.append(f"        err = cudaMemsetAsync(d_{arg_idx}, 0, bytes, stream);")
+            out.append(f'        if (err != cudaSuccess) {{ rc = arena_record_err(err, "cudaMemsetAsync({arg["name"]})", err_buf, err_buf_len); goto cleanup; }}')
+        else:
+            out.append("        const unsigned int grid_x = arena_grid_for(cnt);")
+            out.append("        if (grid_x > 0u) {")
+            if atype == "float*":
+                if kind == "distinct_logits":
+                    step = float(init.get("step", 0.001))
+                    out.append(f"            arena_fill_distinct_logits_f32<<<grid_x, 256, 0, stream>>>(d_{arg_idx}, cnt, static_cast<int64_t>(init_mod_vals[{p_idx}]), {step:.9e}f, {arg_seed}u);")
+                elif kind == "rope_cos":
+                    out.append(f"            arena_fill_rope_cos_f32<<<grid_x, 256, 0, stream>>>(d_{arg_idx}, cnt);")
+                elif kind == "rope_sin":
+                    out.append(f"            arena_fill_rope_sin_f32<<<grid_x, 256, 0, stream>>>(d_{arg_idx}, cnt);")
+                else:
+                    low = float(init.get("low", -1.0))
+                    high = float(init.get("high", 1.0))
+                    out.append(f"            arena_fill_uniform_f32<<<grid_x, 256, 0, stream>>>(d_{arg_idx}, cnt, {low:.9e}f, {high:.9e}f, {arg_seed}u);")
+            elif atype == "uint8*":
+                low = int(init.get("low", 0))
+                high = int(init.get("high", 255))
+                out.append(f"            arena_fill_u8<<<grid_x, 256, 0, stream>>>(d_{arg_idx}, cnt, {low}, {high}, {arg_seed}u);")
+            elif atype == "int8*":
+                low = int(init.get("low", -120))
+                high = int(init.get("high", 120))
+                out.append(f"            arena_fill_i8<<<grid_x, 256, 0, stream>>>(d_{arg_idx}, cnt, {low}, {high}, {arg_seed}u);")
+            elif atype == "int32*":
+                if kind == "parent_indices":
+                    out.append(f"            arena_fill_parent_indices_i32<<<grid_x, 256, 0, stream>>>(d_{arg_idx}, cnt, {arg_seed}u);")
+                elif kind == "mod_range":
+                    out.append(f"            arena_fill_mod_range_i32<<<grid_x, 256, 0, stream>>>(d_{arg_idx}, cnt, static_cast<int64_t>(init_mod_vals[{p_idx}]), {arg_seed}u);")
+                else:
+                    low = int(init.get("low", 0))
+                    high = int(init.get("high", 15))
+                    out.append(f"            arena_fill_i32<<<grid_x, 256, 0, stream>>>(d_{arg_idx}, cnt, {low}, {high}, {arg_seed}u);")
+            out.append("        }")
+        out.append("    }")
+    return out
+
+
 def resolve_cuda_launch_symbol(
     cu_path: Path,
     spec: dict[str, Any],
@@ -744,9 +809,7 @@ def generate_cuda_runner_source(
         "    (void)init_mod_vals;",
     ])
 
-    for _, (arg_idx, arg) in enumerate(ptr_args):
-        mut_t = CUDA_C_TYPE_MAP[arg["type"]][0]
-        lines.append(f"    {mut_t} d_{arg_idx} = nullptr;")
+    lines.extend(_cuda_dev_ptr_lines(ptr_args))
 
     lines.extend([
         '    err = cudaGetDeviceCount(&dev_count);',
@@ -760,54 +823,7 @@ def generate_cuda_runner_source(
         '    if (err != cudaSuccess) { rc = arena_record_err(err, "cudaEventCreate", err_buf, err_buf_len); goto cleanup; }',
     ])
 
-    for p_idx, (arg_idx, arg) in enumerate(ptr_args):
-        atype = arg["type"]
-        _, _, elem_sz = CUDA_C_TYPE_MAP[atype]
-        init = arg.get("init", {})
-        kind = init.get("kind", "uniform" if atype == "float*" else "randint")
-        arg_seed = seed + arg_idx * 131
-        lines.append("    {")
-        lines.append(f"        const size_t cnt = static_cast<size_t>(elem_counts[{p_idx}]);")
-        lines.append(f"        const size_t bytes = (cnt > 0 ? cnt : 1u) * {elem_sz};")
-        lines.append(f"        err = cudaMalloc(reinterpret_cast<void**>(&d_{arg_idx}), bytes);")
-        lines.append(f'        if (err != cudaSuccess) {{ rc = arena_record_err(err, "cudaMalloc({arg["name"]})", err_buf, err_buf_len); goto cleanup; }}')
-        if arg.get("role") == "output":
-            lines.append(f"        err = cudaMemsetAsync(d_{arg_idx}, 0, bytes, stream);")
-            lines.append(f'        if (err != cudaSuccess) {{ rc = arena_record_err(err, "cudaMemsetAsync({arg["name"]})", err_buf, err_buf_len); goto cleanup; }}')
-        else:
-            lines.append("        const unsigned int grid_x = arena_grid_for(cnt);")
-            lines.append("        if (grid_x > 0u) {")
-            if atype == "float*":
-                if kind == "distinct_logits":
-                    step = float(init.get("step", 0.001))
-                    lines.append(f"            arena_fill_distinct_logits_f32<<<grid_x, 256, 0, stream>>>(d_{arg_idx}, cnt, static_cast<int64_t>(init_mod_vals[{p_idx}]), {step:.9e}f, {arg_seed}u);")
-                elif kind == "rope_cos":
-                    lines.append(f"            arena_fill_rope_cos_f32<<<grid_x, 256, 0, stream>>>(d_{arg_idx}, cnt);")
-                elif kind == "rope_sin":
-                    lines.append(f"            arena_fill_rope_sin_f32<<<grid_x, 256, 0, stream>>>(d_{arg_idx}, cnt);")
-                else:
-                    low = float(init.get("low", -1.0))
-                    high = float(init.get("high", 1.0))
-                    lines.append(f"            arena_fill_uniform_f32<<<grid_x, 256, 0, stream>>>(d_{arg_idx}, cnt, {low:.9e}f, {high:.9e}f, {arg_seed}u);")
-            elif atype == "uint8*":
-                low = int(init.get("low", 0))
-                high = int(init.get("high", 255))
-                lines.append(f"            arena_fill_u8<<<grid_x, 256, 0, stream>>>(d_{arg_idx}, cnt, {low}, {high}, {arg_seed}u);")
-            elif atype == "int8*":
-                low = int(init.get("low", -120))
-                high = int(init.get("high", 120))
-                lines.append(f"            arena_fill_i8<<<grid_x, 256, 0, stream>>>(d_{arg_idx}, cnt, {low}, {high}, {arg_seed}u);")
-            elif atype == "int32*":
-                if kind == "parent_indices":
-                    lines.append(f"            arena_fill_parent_indices_i32<<<grid_x, 256, 0, stream>>>(d_{arg_idx}, cnt, {arg_seed}u);")
-                elif kind == "mod_range":
-                    lines.append(f"            arena_fill_mod_range_i32<<<grid_x, 256, 0, stream>>>(d_{arg_idx}, cnt, static_cast<int64_t>(init_mod_vals[{p_idx}]), {arg_seed}u);")
-                else:
-                    low = int(init.get("low", 0))
-                    high = int(init.get("high", 15))
-                    lines.append(f"            arena_fill_i32<<<grid_x, 256, 0, stream>>>(d_{arg_idx}, cnt, {low}, {high}, {arg_seed}u);")
-            lines.append("        }")
-        lines.append("    }")
+    lines.extend(_cuda_alloc_fill_lines(ptr_args, seed))
 
     bench_call_args = [
         f"d_{idx}" if a["type"] not in ("int", "float") else f"s_{idx}"
@@ -861,6 +877,74 @@ def generate_cuda_runner_source(
         "}",
         "",
     ])
+
+    # Parity replay: one unmeasured launch on freshly allocated, deterministically refilled
+    # inputs at the timing shape, outputs copied bitwise to host. No CUDA events anywhere —
+    # the replay never sits inside a timed region and never shares buffers with timing.
+    parity_params: list[str] = []
+    for idx, arg in scalar_args:
+        c_type = CUDA_C_TYPE_MAP[arg["type"]][0]
+        parity_params.append(f"{c_type} s_{idx}")
+    parity_params.extend([
+        "const unsigned long long* elem_counts",
+        "const long long* init_mod_vals",
+        "float* parity_out",
+        "char* err_buf",
+        "int err_buf_len",
+    ])
+
+    plines: list[str] = [
+        f'extern "C" int arena_run_parity({", ".join(parity_params)}) {{',
+        "    int rc = 0;",
+        "    int dev_count = 0;",
+        "    cudaError_t err = cudaSuccess;",
+        "    cudaStream_t stream = nullptr;",
+        "    size_t h_off = 0;",
+        "    (void)init_mod_vals;",
+    ]
+    plines.extend(_cuda_dev_ptr_lines(ptr_args))
+    plines.extend([
+        '    err = cudaGetDeviceCount(&dev_count);',
+        '    if (err != cudaSuccess) { rc = arena_record_err(err, "cudaGetDeviceCount", err_buf, err_buf_len); goto cleanup; }',
+        '    if (dev_count <= 0) { rc = arena_record_err(cudaErrorNoDevice, "cudaGetDeviceCount", err_buf, err_buf_len); goto cleanup; }',
+        '    err = cudaStreamCreate(&stream);',
+        '    if (err != cudaSuccess) { rc = arena_record_err(err, "cudaStreamCreate", err_buf, err_buf_len); goto cleanup; }',
+    ])
+    plines.extend(_cuda_alloc_fill_lines(ptr_args, seed))
+    plines.extend([
+        '    err = cudaPeekAtLastError();',
+        '    if (err != cudaSuccess) { rc = arena_record_err(err, "initFill", err_buf, err_buf_len); goto cleanup; }',
+        '    err = cudaStreamSynchronize(stream);',
+        '    if (err != cudaSuccess) { rc = arena_record_err(err, "initSync", err_buf, err_buf_len); goto cleanup; }',
+        f'    {launch_symbol}({", ".join(bench_call_args)});',
+        '    err = cudaPeekAtLastError();',
+        '    if (err != cudaSuccess) { rc = arena_record_err(err, "parityLaunch", err_buf, err_buf_len); goto cleanup; }',
+    ])
+    for p_idx, (arg_idx, arg) in enumerate(ptr_args):
+        if arg.get("role") == "output":
+            _, _, elem_sz = CUDA_C_TYPE_MAP[arg["type"]]
+            plines.extend([
+                "    {",
+                f"        const size_t cnt = static_cast<size_t>(elem_counts[{p_idx}]);",
+                f"        err = cudaMemcpyAsync(parity_out + h_off, d_{arg_idx}, cnt * {elem_sz}, cudaMemcpyDeviceToHost, stream);",
+                f'        if (err != cudaSuccess) {{ rc = arena_record_err(err, "parityMemcpyD2H({arg["name"]})", err_buf, err_buf_len); goto cleanup; }}',
+                "        h_off += cnt;",
+                "    }",
+            ])
+    plines.extend([
+        '    err = cudaStreamSynchronize(stream);',
+        '    if (err != cudaSuccess) { rc = arena_record_err(err, "paritySync", err_buf, err_buf_len); goto cleanup; }',
+        "cleanup:",
+    ])
+    for _, (arg_idx, _) in enumerate(ptr_args):
+        plines.append(f"    if (d_{arg_idx}) cudaFree(d_{arg_idx});")
+    plines.extend([
+        "    if (stream) cudaStreamDestroy(stream);",
+        "    return rc;",
+        "}",
+        "",
+    ])
+    lines.extend(plines)
     return "\n".join(lines)
 
 
@@ -1214,6 +1298,225 @@ def execute_cuda_runner(
         "bench_shape_used": active_shape,
         "attempted_shape": active_shape,
     }
+
+
+def execute_cuda_parity(
+    so_path: Path,
+    spec: dict[str, Any],
+    parity_shape: dict[str, Any],
+) -> dict[str, Any]:
+    """Replay the timing-shape workload once, outside any timed region, and return the
+    bitwise output. Inputs are allocated and refilled on device with the exact fill
+    kernels and seeds the timing loop uses, and host-side input buffers never reach the
+    kernel, so a mutating kernel cannot corrupt caller state or later replays.
+    """
+    arg_specs = spec.get("c_abi", {}).get("args", [])
+    out_elems = 0
+    for arg in arg_specs:
+        if arg.get("role") == "output":
+            out_elems += eval_len_expr(arg["len_expr"], dict(parity_shape))
+
+    try:
+        lib = ctypes.CDLL(str(so_path))
+    except OSError as exc:
+        return {
+            "device_available": True,
+            "ok": False,
+            "runtime_error": True,
+            "reason": f"runner library load failed: {exc}",
+        }
+    try:
+        parity_fn = lib.arena_run_parity
+    except AttributeError:
+        return {
+            "device_available": True,
+            "ok": False,
+            "parity_unavailable": True,
+            "reason": "runner library does not export arena_run_parity (stale runner build)",
+        }
+
+    parity_fn.argtypes = [
+        *[CTYPE_MAP[a["type"]] for a in arg_specs if a["type"] in ("int", "float")],
+        ctypes.POINTER(ctypes.c_uint64),
+        ctypes.POINTER(ctypes.c_longlong),
+        ctypes.POINTER(ctypes.c_float),
+        ctypes.c_char_p,
+        ctypes.c_int,
+    ]
+    parity_fn.restype = ctypes.c_int
+
+    scalar_vals, elem_counts, init_mod_vals = _build_bench_shape_params(spec, dict(parity_shape))
+    p_counts_arr = (ctypes.c_uint64 * len(elem_counts))(*elem_counts)
+    p_mods_arr = (ctypes.c_longlong * len(init_mod_vals))(*init_mod_vals)
+    parity_buf = (ctypes.c_float * max(1, out_elems))()
+    err_buf = ctypes.create_string_buffer(512)
+    rc = parity_fn(
+        *scalar_vals,
+        p_counts_arr,
+        p_mods_arr,
+        parity_buf,
+        err_buf,
+        ctypes.c_int(512),
+    )
+    reason = err_buf.value.decode("utf-8", errors="replace")
+    if rc == 2:
+        return {"device_available": False, "ok": False, "reason": reason}
+    if rc == 3:
+        return {
+            "device_available": True,
+            "ok": False,
+            "oom": True,
+            "attempted_shape": dict(parity_shape),
+            "reason": reason,
+        }
+    if rc != 0:
+        return {"device_available": True, "ok": False, "runtime_error": True, "reason": reason}
+
+    raw = bytes(parity_buf)[: out_elems * 4]
+    out_arr = array.array("f")
+    out_arr.frombytes(raw)
+    return {
+        "device_available": True,
+        "ok": True,
+        "out": out_arr,
+        "raw": raw,
+        "out_elems": out_elems,
+        "out_sha256": hashlib.sha256(raw).hexdigest(),
+        "reason": "ok",
+    }
+
+
+def _bitwise_diff_summary(a: bytes, b: bytes) -> tuple[int, int]:
+    """(first differing float32 element index, number of differing elements); index -1 == equal."""
+    if len(a) != len(b):
+        return 0, -1
+    first = -1
+    count = 0
+    for i in range(len(a) // 4):
+        j = i * 4
+        if a[j : j + 4] != b[j : j + 4]:
+            count += 1
+            if first < 0:
+                first = i
+    return first, count
+
+
+_PARITY_OK_STATUSES = (
+    "bitwise_equal_to_champion",
+    "self_deterministic",
+    "baseline_missing_self_deterministic",
+)
+
+
+def run_dispatch_parity_gate(
+    cand_so: Path,
+    champ_so: Path | None,
+    spec: dict[str, Any],
+    parity_shape: dict[str, Any],
+    missing_baseline: bool = False,
+) -> dict[str, Any]:
+    """Exact bitwise differential gate on the actual timed workload, outside timed regions.
+
+    Each binary replays the timing-shape launch twice on freshly allocated, deterministically
+    refilled identical inputs; per-binary replays must be bitwise equal (a binary whose output
+    moves on byte-identical fresh inputs is stateful or nondeterministic and is rejected), and
+    the challenger and frozen champion outputs must be bitwise equal element-for-element.
+    No tolerance, no substituted shape, no approximate acceptance: a missing, skipped, failed
+    or non-bitwise-equal replay keeps the path uncertified.
+    """
+    gate: dict[str, Any] = {"shape": dict(parity_shape), "replays_per_side": 2}
+
+    def _first_replay(tag: str, so: Path) -> dict[str, Any] | None:
+        first = execute_cuda_parity(so, spec, parity_shape)
+        if first.get("ok"):
+            return first
+        if first.get("parity_unavailable"):
+            gate["status"] = f"{tag}_parity_unavailable"
+        elif first.get("oom"):
+            gate["status"] = f"{tag}_oom"
+            gate["attempted_shape"] = first.get("attempted_shape", dict(parity_shape))
+        elif not first.get("device_available", True):
+            gate["status"] = f"{tag}_device_unavailable"
+        else:
+            gate["status"] = f"{tag}_runtime_error"
+        gate["reason"] = first.get("reason", "unknown parity replay failure")
+        return None
+
+    cand_first = _first_replay("challenger", cand_so)
+    if cand_first is None:
+        return gate
+    cand_second = execute_cuda_parity(cand_so, spec, parity_shape)
+    if not cand_second.get("ok"):
+        gate["status"] = "challenger_nondeterministic"
+        gate["reason"] = (
+            "challenger parity replay failed after a first success: "
+            + str(cand_second.get("reason", "unknown"))
+        )
+        return gate
+    first, count = _bitwise_diff_summary(cand_first["raw"], cand_second["raw"])
+    if first >= 0 or count:
+        gate["status"] = "challenger_nondeterministic"
+        gate["reason"] = (
+            f"challenger replays on the timed shape diverge bitwise "
+            f"({count} differing element(s), first at index {first}) although inputs were identical; "
+            "output depends on mutated input or device-resident state"
+        )
+        return gate
+    gate["out_elems"] = cand_first["out_elems"]
+    gate["out_sha256"] = cand_first["out_sha256"]
+
+    if champ_so is None:
+        gate["status"] = (
+            "baseline_missing_self_deterministic" if missing_baseline else "self_deterministic"
+        )
+        gate["reason"] = "ok"
+        return gate
+
+    champ_first = _first_replay("champion", champ_so)
+    if champ_first is None:
+        return gate
+    champ_second = execute_cuda_parity(champ_so, spec, parity_shape)
+    if not champ_second.get("ok"):
+        gate["status"] = "champion_nondeterministic"
+        gate["reason"] = (
+            "champion parity replay failed after a first success: "
+            + str(champ_second.get("reason", "unknown"))
+        )
+        return gate
+    first, count = _bitwise_diff_summary(champ_first["raw"], champ_second["raw"])
+    if first >= 0 or count:
+        gate["status"] = "champion_nondeterministic"
+        gate["reason"] = (
+            f"champion replays on the timed shape diverge bitwise ({count} differing element(s), "
+            f"first at index {first}); the frozen baseline cannot certify parity"
+        )
+        return gate
+    gate["champion_out_sha256"] = champ_first["out_sha256"]
+
+    first, count = _bitwise_diff_summary(cand_first["raw"], champ_first["raw"])
+    if first >= 0 or count:
+        gate["status"] = "mismatch"
+        gate["reason"] = (
+            f"Bitwise dispatch parity mismatch on the timed shape {gate['shape']}: "
+            f"{count} of {gate['out_elems']} output elements differ bitwise, first at index {first} "
+            f"(challenger {cand_first['out_sha256'][:16]}... != champion {champ_first['out_sha256'][:16]}...)"
+        )
+        return gate
+    gate["status"] = "bitwise_equal_to_champion"
+    gate["reason"] = "ok"
+    return gate
+
+
+def _parity_reject_mode(norm_backend: str, status: str) -> tuple[str, str]:
+    if status.endswith("_oom"):
+        return f"{norm_backend}_parity_oom_error", "oom"
+    if status.endswith("_parity_unavailable"):
+        return f"{norm_backend}_parity_unavailable", "unavailable"
+    if status.endswith("_device_unavailable") or status.endswith("_runtime_error"):
+        return f"{norm_backend}_parity_runtime_error", "runtime"
+    if "nondeterministic" in status:
+        return f"{norm_backend}_parity_nondeterministic", "nondeterministic"
+    return f"{norm_backend}_dispatch_parity_mismatch", "mismatch"
 
 
 def compile_gpu_kernel(
@@ -1677,6 +1980,29 @@ def run_benchmark(
                     )
                 champ_gpu_us = float(champ_exec["bench_gpu_us"])
 
+            # Promotion gate: exact bitwise differential replay of the timed workload on the
+            # frozen baseline, run outside every timed region and before any score is computed.
+            differential_parity = champion_path.exists() and not is_self
+            parity_gate = run_dispatch_parity_gate(
+                Path(compile_info["so_path"]),
+                Path(champ_compile["so_path"]) if differential_parity else None,
+                spec,
+                bench_shape,
+                missing_baseline=not champion_path.exists(),
+            )
+            parity_status = str(parity_gate.get("status", ""))
+            if parity_status not in _PARITY_OK_STATUSES:
+                err_mode, _kind = _parity_reject_mode(norm_backend, parity_status)
+                rejection = _cuda_reject(
+                    "Dispatch parity gate failed on the timed specialization: "
+                    + str(parity_gate.get("reason", "unknown parity failure")),
+                    err_mode,
+                )
+                if parity_gate.get("attempted_shape"):
+                    rejection["attempted_shape"] = parity_gate["attempted_shape"]
+                rejection["dispatch_parity"] = parity_gate
+                return rejection
+
             finite_ok, max_abs_err, rel_l2, err_reason = compute_errors(cand_out, ref_out)
             passed = finite_ok and (max_abs_err <= tol_abs) and (rel_l2 <= tol_l2)
             cand_us = cand_gpu_us
@@ -1808,6 +2134,12 @@ def run_benchmark(
         result["champ_gpu_us"] = round(champ_gpu_us, 3)
         result["cand_gpu_us"] = round(cand_gpu_us, 3)
         result["bench_shape"] = bench_shape_used
+    if cuda_real_mode:
+        result["dispatch_parity"] = {
+            k: parity_gate[k]
+            for k in ("status", "shape", "replays_per_side", "out_elems", "out_sha256", "champion_out_sha256", "reason")
+            if k in parity_gate
+        }
     return result
 
 
