@@ -43,20 +43,23 @@ _EXPECTED_CASES = 6
 
 
 def _frozen_champion_src() -> str:
-    """Frozen pre-fix kernel, namespaced so both revisions live in one TU."""
+    """Whole frozen champion inside a named namespace so its launcher binds the
+    frozen kernels, not the identically-named current ones (the unnamed
+    namespace of champion.cu leaks those names into the TU). Bodies unchanged;
+    only the exported C symbol is renamed (extern "C" ignores namespaces)."""
     src = subprocess.run(
         ["git", "-C", str(ARENA_ROOT), "show", f"{FROZEN_REV}:{KERNEL_REL}"],
         capture_output=True, text=True, check=True,
     ).stdout
-    assert src.count("namespace {") == 1 and src.count("}  // namespace") == 1, "frozen layout changed"
     assert src.count('extern "C" void qsa_verify_sparse_cuda_launch(') == 1, "frozen launcher layout changed"
-    src = src.replace("namespace {", "namespace frozen_pre_fix {", 1)
-    src = src.replace("}  // namespace", "}  // namespace frozen_pre_fix", 1)
-    return src.replace(
+    src = src.replace(
         'extern "C" void qsa_verify_sparse_cuda_launch(',
         'extern "C" void frozen_qsa_verify_sparse_cuda_launch(',
         1,
     )
+    # Top-of-file headers are already processed via champion.cu (include
+    # guards), so wrapping the whole file adds no declarations to the namespace.
+    return "namespace frozen_pre_fix {\n" + src + "\n}  // namespace frozen_pre_fix\n"
 
 
 def _run_cuda_harness(src: str, extra_files: dict[str, str]) -> subprocess.CompletedProcess[str]:
@@ -111,6 +114,12 @@ HARNESS = r"""
 #include <math.h>
 #include <stdint.h>
 #include "champion.cu"
+/* First declaration of the wrapped frozen launcher at global scope (C
+   linkage); the namespaced definition in frozen_champion.cu binds to it. */
+extern "C" void frozen_qsa_verify_sparse_cuda_launch(
+    int q_tokens, int Q_heads, int KV_heads, int D, int n_pages, int page_tokens, int n_sel_pages,
+    const float* q, const float* k_pages, const float* v_pages, const int32_t* sel_pages,
+    float* out, cudaStream_t stream);
 #include "frozen_champion.cu"
 #include "c99_oracle.c"
 
