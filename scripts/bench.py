@@ -1373,12 +1373,9 @@ def execute_cuda_parity(
         return {"device_available": True, "ok": False, "runtime_error": True, "reason": reason}
 
     raw = bytes(parity_buf)[: out_elems * 4]
-    out_arr = array.array("f")
-    out_arr.frombytes(raw)
     return {
         "device_available": True,
         "ok": True,
-        "out": out_arr,
         "raw": raw,
         "out_elems": out_elems,
         "out_sha256": hashlib.sha256(raw).hexdigest(),
@@ -1387,7 +1384,13 @@ def execute_cuda_parity(
 
 
 def _bitwise_diff_summary(a: bytes, b: bytes) -> tuple[int, int]:
-    """(first differing float32 element index, number of differing elements); index -1 == equal."""
+    """(first differing float32 element index, number of differing elements); index -1 == equal.
+
+    Byte comparison decides equality; the per-element scan runs only to diagnose a found
+    mismatch, so identical replays never pay a Python loop.
+    """
+    if a == b:
+        return -1, 0
     if len(a) != len(b):
         return 0, -1
     first = -1
@@ -1401,11 +1404,20 @@ def _bitwise_diff_summary(a: bytes, b: bytes) -> tuple[int, int]:
     return first, count
 
 
-_PARITY_OK_STATUSES = (
-    "bitwise_equal_to_champion",
-    "self_deterministic",
-    "baseline_missing_self_deterministic",
-)
+def _first_nonfinite(raw: bytes) -> int:
+    """First float32 element index holding Inf/NaN (all-ones exponent), or -1.
+
+    Little-endian f32: exponent occupies byte3 bits 7..1 and byte2 bit 7; exponent is
+    all-ones exactly when byte3 is 0x7F/0xFF and byte2 has its top bit set.
+    """
+    for i in range(len(raw) // 4):
+        j = i * 4
+        if (raw[j + 3] == 0x7F or raw[j + 3] == 0xFF) and (raw[j + 2] & 0x80):
+            return i
+    return -1
+
+
+_PARITY_OK_STATUSES = ("bitwise_equal_to_champion", "self_deterministic")
 
 
 def run_dispatch_parity_gate(
@@ -1414,6 +1426,7 @@ def run_dispatch_parity_gate(
     spec: dict[str, Any],
     parity_shape: dict[str, Any],
     missing_baseline: bool = False,
+    require_finite: bool = True,
 ) -> dict[str, Any]:
     """Exact bitwise differential gate on the actual timed workload, outside timed regions.
 
@@ -1425,6 +1438,17 @@ def run_dispatch_parity_gate(
     or non-bitwise-equal replay keeps the path uncertified.
     """
     gate: dict[str, Any] = {"shape": dict(parity_shape), "replays_per_side": 2}
+
+    if champ_so is None and missing_baseline:
+        # Nothing to diff against: a missing frozen baseline can never be certified
+        # lossless, no matter how repeatable the replay is. Stay ineligible without
+        # spending device work on a comparison that cannot exist.
+        gate["status"] = "baseline_missing"
+        gate["reason"] = (
+            "no frozen baseline champion on this backend: losslessness cannot be certified "
+            "without a differential comparison on the timed workload; path stays ineligible"
+        )
+        return gate
 
     def _first_replay(tag: str, so: Path) -> dict[str, Any] | None:
         first = execute_cuda_parity(so, spec, parity_shape)
@@ -1454,7 +1478,7 @@ def run_dispatch_parity_gate(
         )
         return gate
     first, count = _bitwise_diff_summary(cand_first["raw"], cand_second["raw"])
-    if first >= 0 or count:
+    if first >= 0:
         gate["status"] = "challenger_nondeterministic"
         gate["reason"] = (
             f"challenger replays on the timed shape diverge bitwise "
@@ -1466,9 +1490,16 @@ def run_dispatch_parity_gate(
     gate["out_sha256"] = cand_first["out_sha256"]
 
     if champ_so is None:
-        gate["status"] = (
-            "baseline_missing_self_deterministic" if missing_baseline else "self_deterministic"
-        )
+        if require_finite:
+            bad = _first_nonfinite(cand_first["raw"])
+            if bad >= 0:
+                gate["status"] = "nonfinite_output"
+                gate["reason"] = (
+                    f"timed-shape replay output is non-finite at element {bad}; the spec's "
+                    "numeric tolerances require finite results"
+                )
+                return gate
+        gate["status"] = "self_deterministic"
         gate["reason"] = "ok"
         return gate
 
@@ -1484,7 +1515,7 @@ def run_dispatch_parity_gate(
         )
         return gate
     first, count = _bitwise_diff_summary(champ_first["raw"], champ_second["raw"])
-    if first >= 0 or count:
+    if first >= 0:
         gate["status"] = "champion_nondeterministic"
         gate["reason"] = (
             f"champion replays on the timed shape diverge bitwise ({count} differing element(s), "
@@ -1494,7 +1525,7 @@ def run_dispatch_parity_gate(
     gate["champion_out_sha256"] = champ_first["out_sha256"]
 
     first, count = _bitwise_diff_summary(cand_first["raw"], champ_first["raw"])
-    if first >= 0 or count:
+    if first >= 0:
         gate["status"] = "mismatch"
         gate["reason"] = (
             f"Bitwise dispatch parity mismatch on the timed shape {gate['shape']}: "
@@ -1502,12 +1533,25 @@ def run_dispatch_parity_gate(
             f"(challenger {cand_first['out_sha256'][:16]}... != champion {champ_first['out_sha256'][:16]}...)"
         )
         return gate
+    if require_finite:
+        bad = _first_nonfinite(champ_first["raw"])
+        if bad >= 0:
+            gate["status"] = "nonfinite_output"
+            gate["reason"] = (
+                f"timed-shape replay output is non-finite at element {bad}; the spec's "
+                "numeric tolerances require finite results"
+            )
+            return gate
     gate["status"] = "bitwise_equal_to_champion"
     gate["reason"] = "ok"
     return gate
 
 
 def _parity_reject_mode(norm_backend: str, status: str) -> tuple[str, str]:
+    if status == "baseline_missing":
+        return f"{norm_backend}_parity_baseline_missing", "baseline_missing"
+    if status == "nonfinite_output":
+        return f"{norm_backend}_parity_nonfinite_output", "nonfinite"
     if status.endswith("_oom"):
         return f"{norm_backend}_parity_oom_error", "oom"
     if status.endswith("_parity_unavailable"):
@@ -1989,6 +2033,7 @@ def run_benchmark(
                 spec,
                 bench_shape,
                 missing_baseline=not champion_path.exists(),
+                require_finite=bool(spec.get("tolerances")),
             )
             parity_status = str(parity_gate.get("status", ""))
             if parity_status not in _PARITY_OK_STATUSES:

@@ -261,7 +261,7 @@ class TestDispatchParityOffline(_GateFixture):
         self.assertIn("dispatch_parity_mismatch", result["exec_mode"])
         self.assertIn("1 of ", result["dispatch_parity"]["reason"])
 
-    def test_nan_payloads_compared_bitwise(self) -> None:
+    def test_nan_payloads_compared_bitwise_and_nonfinite_rejected(self) -> None:
         import struct
 
         def writer_nan_equal(tag: str, scalars: tuple[Any, ...], idx: int, buf: Any) -> None:
@@ -270,11 +270,21 @@ class TestDispatchParityOffline(_GateFixture):
                 floats[i] = float("nan")
             _write_floats(buf, floats)
 
-        result, _ = self._run(
-            {"cand": 8.0, "champ": 20.0}, writer_nan_equal
-        )
-        self.assertTrue(result["passed"], "identical bitwise NaN patterns must not false-reject")
-        self.assertEqual(result["dispatch_parity"]["status"], "bitwise_equal_to_champion")
+        # Bit-identical NaN replays compare equal (no false reject from NaN != NaN), but a
+        # non-finite timed-shape result stays uncertifiable under the spec's finite
+        # tolerances: equality must never promote garbage.
+        result, _ = self._run({"cand": 8.0, "champ": 20.0}, writer_nan_equal)
+        self._assert_no_score(result)
+        self.assertEqual(result["exec_mode"], "cuda_sm121_parity_nonfinite_output")
+
+        def writer_inf_output(tag: str, scalars: tuple[Any, ...], idx: int, buf: Any) -> None:
+            floats = _default_payload(scalars, int(buf._length_))
+            floats[1] = float("inf")
+            _write_floats(buf, floats)
+
+        result, _ = self._run({"cand": 8.0, "champ": 20.0}, writer_inf_output)
+        self._assert_no_score(result)
+        self.assertIn("non-finite at element 1", result["reason"])
 
         def writer_nan_payload(tag: str, scalars: tuple[Any, ...], idx: int, buf: Any) -> None:
             n = int(buf._length_)
@@ -290,6 +300,8 @@ class TestDispatchParityOffline(_GateFixture):
                 raw[j : j + 4] = payload
                 ctypes.memmove(buf, bytes(raw), len(raw))
 
+        # Differential mismatch outranks the finiteness verdict: bitwise comparison is the
+        # primary gate and sees NaN payloads as data.
         result, _ = self._run({"cand": 8.0, "champ": 20.0}, writer_nan_payload)
         self._assert_no_score(result)
         self.assertIn("dispatch_parity_mismatch", result["exec_mode"])
@@ -376,15 +388,19 @@ class TestDispatchParityOffline(_GateFixture):
         self.assertEqual(len(calls), 2)
 
     def test_missing_baseline_stays_ineligible_for_promotion(self) -> None:
-        result, _calls = self._run(
+        # A repeatable, deterministic result with no frozen baseline to diff against must
+        # never reach passed=True / NEW_BACKEND_TARGET: ci_bot turns those rows into
+        # champions, and nothing here has proven losslessness.
+        result, calls = self._run(
             {"cand": 8.0, "champ": 8.0},
             lambda tag, scalars, idx, buf: _write_floats(buf, _default_payload(scalars, int(buf._length_))),
             champion_override="champion_absent_for_this_test.cu",
         )
-        self.assertTrue(result["passed"])
-        self.assertEqual(result["verdict"], "NEW_BACKEND_TARGET")
-        self.assertFalse(result["beats_champion"])
-        self.assertEqual(result["dispatch_parity"]["status"], "baseline_missing_self_deterministic")
+        self._assert_no_score(result)
+        self.assertEqual(result["exec_mode"], "cuda_sm121_parity_baseline_missing")
+        self.assertNotEqual(result["verdict"], "NEW_BACKEND_TARGET")
+        self.assertEqual(result["dispatch_parity"]["status"], "baseline_missing")
+        self.assertEqual(len(calls), 0, "no baseline means no comparison to replay")
 
     def test_execute_cuda_parity_reports_oom_flag(self) -> None:
         calls_seen: list[int] = []

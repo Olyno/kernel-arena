@@ -93,12 +93,21 @@ def make_fake_cdll(
             args[-3]._obj.value = float(decision[1])
             return 0
 
+        def _parity(*args: Any) -> int:
+            # Unmeasured timed-shape replay for the dispatch-parity gate. Trailing args:
+            # counts*, mods*, parity_out*, err_buf*, capacity. Leaving the harness's
+            # zero-filled output buffer untouched makes every replay (both tags) bitwise
+            # identical and finite: the gate's equality/finiteness checks pass and the
+            # verdict stays decided by the injected policy above.
+            return 0
+
         class _Lib:
             pass
 
         lib = _Lib()
         lib.arena_run_verify = _FakeFn(_verify)
         lib.arena_run_bench = _FakeFn(_run_bench)
+        lib.arena_run_parity = _FakeFn(_parity)
         return lib
 
     return _load
