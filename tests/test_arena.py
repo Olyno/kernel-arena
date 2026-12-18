@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ctypes
 import json
 import os
 import re
@@ -611,6 +612,28 @@ class TestCudaRunnerAndSpillPolicy(unittest.TestCase):
                 }
             return _exec
 
+        _real_cdll = ctypes.CDLL
+
+        def _fake_parity_lib(so_path: str = "", *args: Any, **kw: Any) -> Any:
+            # Runner double for the dispatch-parity boundary only: rc 0 with the
+            # zero-filled output buffer the harness hands in (deterministic, bitwise-equal
+            # per replay). Real shared objects (the C oracle) load untouched.
+            p = str(so_path)
+            if not p.endswith("_gpu.so"):
+                return _real_cdll(p, *args, **kw)
+
+            class _ParityFn:
+                def __init__(self) -> None:
+                    self.argtypes: list = []
+                    self.restype = None
+
+                def __call__(self, *args2: Any) -> int:
+                    return 0
+
+            lib = type("_FakeParityLib", (), {})()
+            lib.arena_run_parity = _ParityFn()
+            return lib
+
         with tempfile.TemporaryDirectory() as td:
             wht_sub = Path(td) / "cand.cu"
             wht_sub.write_text(
@@ -619,7 +642,9 @@ class TestCudaRunnerAndSpillPolicy(unittest.TestCase):
             )
             with mock.patch("bench.shutil.which", side_effect=fake_which_nvcc), mock.patch(
                 "bench.compile_cuda_shared_runner", side_effect=fake_compile_runner
-            ), mock.patch("bench.execute_cuda_runner", side_effect=make_exec(20.0, 10.0)):
+            ), mock.patch("bench.execute_cuda_runner", side_effect=make_exec(20.0, 10.0)), mock.patch(
+                "bench.ctypes.CDLL", side_effect=_fake_parity_lib
+            ):
                 res_win = bench.run_benchmark(
                     algo_id="quantization/wht_hadamard",
                     submission_path=wht_sub,
@@ -641,7 +666,9 @@ class TestCudaRunnerAndSpillPolicy(unittest.TestCase):
             # Verify zero-con +0.7% gain (4.608 -> 4.576 us) promotes as NEW_CHAMPION (>= 1.001x)
             with mock.patch("bench.shutil.which", side_effect=fake_which_nvcc), mock.patch(
                 "bench.compile_cuda_shared_runner", side_effect=fake_compile_runner
-            ), mock.patch("bench.execute_cuda_runner", side_effect=make_exec(4.608, 4.576)):
+            ), mock.patch("bench.execute_cuda_runner", side_effect=make_exec(4.608, 4.576)), mock.patch(
+                "bench.ctypes.CDLL", side_effect=_fake_parity_lib
+            ):
                 res_free_gain = bench.run_benchmark(
                     algo_id="quantization/wht_hadamard",
                     submission_path=wht_sub,
@@ -657,7 +684,9 @@ class TestCudaRunnerAndSpillPolicy(unittest.TestCase):
             # Verify within-noise +0.05% (10.005 -> 10.000 us) stays VERIFIED
             with mock.patch("bench.shutil.which", side_effect=fake_which_nvcc), mock.patch(
                 "bench.compile_cuda_shared_runner", side_effect=fake_compile_runner
-            ), mock.patch("bench.execute_cuda_runner", side_effect=make_exec(10.005, 10.000)):
+            ), mock.patch("bench.execute_cuda_runner", side_effect=make_exec(10.005, 10.000)), mock.patch(
+                "bench.ctypes.CDLL", side_effect=_fake_parity_lib
+            ):
                 res_noise = bench.run_benchmark(
                     algo_id="quantization/wht_hadamard",
                     submission_path=wht_sub,
