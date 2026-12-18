@@ -390,6 +390,7 @@ extern "C" void qsa_verify_sparse_cuda_launch(
     float* out, cudaStream_t stream
 ) {
     (void)n_pages;
+    if (KV_heads <= 0 || Q_heads < KV_heads || (Q_heads % KV_heads) != 0) return;  // invalid grouped-query geometry
     const int gqa = Q_heads / KV_heads;
     const int total_slots = q_tokens * Q_heads;
     const bool aligned16 = ((((uintptr_t)q | (uintptr_t)k_pages | (uintptr_t)v_pages) & 15u) == 0u);
