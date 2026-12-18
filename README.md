@@ -1,6 +1,6 @@
 # Kernel Arena
 
-An **Arena-First**, kernel-language-only optimization benchmark and Neo-Brutalist Astro leaderboard covering **21 real engine kernel domains across 9 categories** (`gemm`, `moe`, `attention`, `recurrence`, `norms`, `sampling`, `quantization`, `spec`, `vision_media`), with a highlighted **`SM121 (DGX Spark)` high-priority** tier alongside **CUDA**, **ROCm**, **Metal**, **SYCL**, and **CPU**.
+An **Arena-First**, kernel-language-only optimization benchmark and Neo-Brutalist Astro leaderboard covering **real engine kernel domains across the categories** (`gemm`, `moe`, `attention`, `recurrence`, `norms`, `sampling`, `quantization`, `spec`, `vision_media`), with a highlighted **`SM121 (DGX Spark)` high-priority** tier alongside **CUDA**, **ROCm**, **Metal**, **SYCL**, and **CPU**. The table below lists example algorithms, not an exhaustive set — run `python3 scripts/bench.py --list` for the current inventory.
 
 ## Arena-First Kernel Policy
 
@@ -8,7 +8,7 @@ An **Arena-First**, kernel-language-only optimization benchmark and Neo-Brutalis
 2. **Kernel Languages Only:** Submissions and champions MUST be written in kernel languages (`.cu`, `.cuh`, `.c`, `.hip`, `.metal`, `.hpp`, `.comp`). Python (`.py`) submissions and templates are strictly rejected.
 3. **Head-to-Head vs Current Champion:** Every challenger in `submissions/<category>/<algo_id>/<backend>/<handle>/submission.<ext>` is compiled natively and benchmarked head-to-head against the current arena champion (`backends/<backend>/champion.<ext>`) and verified against the C99 reference oracle (`backends/cpu/champion.c`) before entering the engine.
 
-## Active Engine Algorithms (21 across 9 Categories)
+## Active Engine Algorithms (Examples)
 
 | Category / ID | Kernel | Priority | Backends |
 | :--- | :--- | :--- | :--- |
@@ -36,7 +36,7 @@ An **Arena-First**, kernel-language-only optimization benchmark and Neo-Brutalis
 
 ## Local Testing & Workflow
 
-1. **Sync-check all 20 algorithms & `engine_sources`:**
+1. **Sync-check all algorithms & `engine_sources`:**
    ```bash
    python3 scripts/bench.py --sync-check
    python3 scripts/bench.py --list
