@@ -43,20 +43,23 @@ _EXPECTED_CASES = 6
 
 
 def _frozen_champion_src() -> str:
-    """Frozen pre-fix kernel, namespaced so both revisions live in one TU."""
+    """Whole frozen champion inside a named namespace so its launcher binds the
+    frozen kernels, not the identically-named current ones (the unnamed
+    namespace of champion.cu leaks those names into the TU). Bodies unchanged;
+    only the exported C symbol is renamed (extern "C" ignores namespaces)."""
     src = subprocess.run(
         ["git", "-C", str(ARENA_ROOT), "show", f"{FROZEN_REV}:{KERNEL_REL}"],
         capture_output=True, text=True, check=True,
     ).stdout
-    assert src.count("namespace {") == 1 and src.count("}  // namespace") == 1, "frozen layout changed"
     assert src.count('extern "C" void qsa_verify_sparse_cuda_launch(') == 1, "frozen launcher layout changed"
-    src = src.replace("namespace {", "namespace frozen_pre_fix {", 1)
-    src = src.replace("}  // namespace", "}  // namespace frozen_pre_fix", 1)
-    return src.replace(
+    src = src.replace(
         'extern "C" void qsa_verify_sparse_cuda_launch(',
         'extern "C" void frozen_qsa_verify_sparse_cuda_launch(',
         1,
     )
+    # Top-of-file headers are already processed via champion.cu (include
+    # guards), so wrapping the whole file adds no declarations to the namespace.
+    return "namespace frozen_pre_fix {\n" + src + "\n}  // namespace frozen_pre_fix\n"
 
 
 def _run_cuda_harness(src: str, extra_files: dict[str, str]) -> subprocess.CompletedProcess[str]:
@@ -111,6 +114,12 @@ HARNESS = r"""
 #include <math.h>
 #include <stdint.h>
 #include "champion.cu"
+/* First declaration of the wrapped frozen launcher at global scope (C
+   linkage); the namespaced definition in frozen_champion.cu binds to it. */
+extern "C" void frozen_qsa_verify_sparse_cuda_launch(
+    int q_tokens, int Q_heads, int KV_heads, int D, int n_pages, int page_tokens, int n_sel_pages,
+    const float* q, const float* k_pages, const float* v_pages, const int32_t* sel_pages,
+    float* out, cudaStream_t stream);
 #include "frozen_champion.cu"
 #include "c99_oracle.c"
 
@@ -316,6 +325,19 @@ class TestVerifyBoundsIntegration(unittest.TestCase):
         spills = [int(x) for x in re.findall(r"(\d+)\s+bytes\s+spill\s+(?:stores|loads)", combined)]
         self.assertGreater(len(spills), 0, msg=combined)
         self.assertEqual(sum(spills), 0, msg=combined)
+        # Lasting binding guard: the frozen kernels must compile as separate
+        # named PTX entries under frozen_pre_fix; without them the frozen
+        # launcher would (mis)bind to the identically-named current kernels
+        # and the bit-parity gates above would be vacuous.
+        frozen_entries = re.findall(
+            r"Compiling entry function '([^']*frozen_pre_fix[^']*)'", combined)
+        self.assertGreaterEqual(len(frozen_entries), 4, msg=combined)
+        for kernel in ("qsa_verify_fallback_kernel", "qsa_verify_combine_ex2_kernel",
+                       "qsa_verify_mma_qt8_overlap_kernel"):
+            self.assertTrue(
+                any(kernel in name for name in frozen_entries),
+                msg=f"no separately compiled frozen entry for {kernel}: {frozen_entries}",
+            )
         self.assertIn("ALL_VERIFY_BOUNDS_INTEGRATION_PASS", combined, msg=combined)
 
 
