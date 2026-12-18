@@ -492,6 +492,7 @@ extern "C" void qsa_decode_cuda_launch(
     const float* k_scale, const float* v_scale, float* out,
     cudaStream_t stream
 ) {
+    if (KV_heads <= 0 || Q_heads < KV_heads || (Q_heads % KV_heads) != 0) return;  // invalid grouped-query geometry
     const int gqa = Q_heads / KV_heads;
     const int total_bh = B * Q_heads;
     const bool aligned16 = ((((uintptr_t)q | (uintptr_t)k_q | (uintptr_t)v_q) & 15u) == 0u);
