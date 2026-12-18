@@ -534,6 +534,517 @@ def resolve_cuda_launch_symbol(
     return matches[0]
 
 
+WORKSPACE_DEFAULT_ALIGNMENT = 256
+WORKSPACE_MAX_ALIGNMENT = 1 << 24
+WORKSPACE_INSUFFICIENT_RC = 4
+WORKSPACE_INVALID_RC = 5
+# The runner evaluates a declared byte count in signed 64-bit with checked arithmetic, so a
+# declaration whose value leaves this range is a contract error rather than a wrapped capacity.
+WORKSPACE_INT64_MAX = (1 << 63) - 1
+WORKSPACE_ADDRESS_MAX = (1 << 64) - 1
+# The largest negative value a long long holds, spelled so the literal itself stays in range.
+WORKSPACE_INT64_MIN_C = "(-9223372036854775807ll - 1)"
+
+
+def _workspace_int(value: Any, what: str) -> int:
+    if isinstance(value, (bool, str)) or (isinstance(value, float) and not float(value).is_integer()):
+        raise RuntimeError(f"{what} must be an integer, got {value!r}")
+    try:
+        return int(value)
+    except (TypeError, ValueError) as exc:
+        raise RuntimeError(f"{what} must be an integer, got {value!r}") from exc
+
+
+def _workspace_handle(value: Any, what: str, limit: int) -> int:
+    """A device address or byte count the caller owns, checked before ctypes can wrap it.
+
+    ``ctypes`` happily converts ``-1`` and ``2 ** 64`` into plausible 64-bit values, so an
+    unchecked argument would look like a satisfied contract -- an enormous capacity, a valid
+    pointer -- instead of the caller bug it is. Fractional values are refused rather than
+    truncated.
+    """
+    if isinstance(value, (bool, str)) or (isinstance(value, float) and not float(value).is_integer()):
+        raise RuntimeError(f"{what} must be an integer, got {value!r}")
+    try:
+        number = int(value)
+    except (TypeError, ValueError) as exc:
+        raise RuntimeError(f"{what} must be an integer, got {value!r}") from exc
+    if number < 0 or number > limit:
+        raise RuntimeError(f"{what} must be within [0, {limit}], got {value!r}")
+    return number
+
+
+def _workspace_program(raw: Any, names: set[str], algo_id: str) -> list[tuple[Any, ...]]:
+    """Compile the declared byte count into a checked RPN program.
+
+    The same program drives the Python-side sizing and the generated C, so both evaluators
+    agree step by step on every shape -- including the shapes where the arithmetic overflows,
+    divides by zero or turns negative, which neither side may silently reinterpret.
+    """
+    if not isinstance(raw, str):
+        return [("const", _workspace_int(raw, "c_abi.workspace.bytes"))]
+    ops: list[tuple[Any, ...]] = []
+
+    def walk(node: ast.AST) -> None:
+        if isinstance(node, ast.Expression):
+            walk(node.body)
+        elif isinstance(node, ast.Constant) and isinstance(node.value, int) and not isinstance(node.value, bool):
+            ops.append(("const", int(node.value)))
+        elif isinstance(node, ast.Name):
+            if node.id not in names:
+                raise RuntimeError(
+                    f"c_abi.workspace.bytes for '{algo_id}' references '{node.id}',"
+                    " which is not a scalar argument of the challenger"
+                )
+            ops.append(("var", node.id))
+        elif isinstance(node, ast.UnaryOp) and isinstance(node.op, ast.USub):
+            walk(node.operand)
+            ops.append(("neg",))
+        elif isinstance(node, ast.UnaryOp) and isinstance(node.op, ast.UAdd):
+            walk(node.operand)
+        elif isinstance(node, ast.BinOp) and isinstance(node.op, (ast.Add, ast.Sub, ast.Mult, ast.FloorDiv, ast.Div)):
+            walk(node.left)
+            walk(node.right)
+            for op_type, op_name in (
+                (ast.Add, "add"), (ast.Sub, "sub"), (ast.Mult, "mul"), (ast.FloorDiv, "div"), (ast.Div, "div"),
+            ):
+                if isinstance(node.op, op_type):
+                    ops.append((op_name,))
+                    break
+        else:
+            raise RuntimeError(
+                f"c_abi.workspace.bytes for '{algo_id}' is not a supported length expression: {raw!r}"
+            )
+
+    walk(ast.parse(str(raw), mode="eval"))
+    return ops
+
+
+def _workspace_eval(program: list[tuple[Any, ...]], env: dict[str, Any]) -> tuple[int, str]:
+    """Evaluate a workspace program the way the generated C does, or explain why it cannot.
+
+    Returns ``(value, fault)``; ``fault`` is empty when the value is usable. Division truncates
+    toward zero and every step is range-checked, mirroring the builtins the runner emits.
+    """
+    stack: list[int] = []
+    for op in program:
+        kind = op[0]
+        if kind == "const":
+            stack.append(int(op[1]))
+            continue
+        if kind == "var":
+            value = env.get(op[1])
+            if value is None:
+                return 0, f"has no value for '{op[1]}' in this shape"
+            stack.append(int(value))
+            continue
+        if kind == "neg":
+            operand = -stack.pop()
+        else:
+            right = stack.pop()
+            left = stack.pop()
+            if kind == "div":
+                if right == 0:
+                    return 0, "divides by zero"
+                quotient = abs(left) // abs(right)
+                operand = -quotient if (left < 0) != (right < 0) else quotient
+            elif kind == "add":
+                operand = left + right
+            elif kind == "sub":
+                operand = left - right
+            else:
+                operand = left * right
+        if operand < -WORKSPACE_INT64_MAX - 1 or operand > WORKSPACE_INT64_MAX:
+            return 0, f"steps outside the signed 64-bit range the runner evaluates in ({operand})"
+        stack.append(operand)
+    value = stack[-1]
+    if value < 0:
+        return value, f"evaluates to {value} bytes for shape {env}"
+    if value > WORKSPACE_INT64_MAX:
+        return value, f"exceeds the representable byte count for shape {env}"
+    return value, ""
+
+
+def resolve_cuda_workspace(spec: dict[str, Any]) -> dict[str, Any] | None:
+    """Optional per-invocation scratch contract declared by ``c_abi.workspace``.
+
+    A challenger that needs scratch declares
+    ``{"bytes": <int | length expression>, "alignment": <power-of-two bytes>}``. ``bytes``
+    uses the same grammar as ``len_expr`` and is evaluated against the launch shape, so the
+    workspace is sized by geometry before anything is launched or graph-captured. No
+    declaration means a stateless challenger: the generated runner carries no workspace
+    plumbing whatsoever and every entry point keeps its existing behaviour and ABI.
+    """
+    decl = spec.get("c_abi", {}).get("workspace")
+    if decl is None:
+        return None
+    if not isinstance(decl, dict):
+        raise RuntimeError("c_abi.workspace must be an object with 'bytes' and optional 'alignment'")
+    align = _workspace_int(decl.get("alignment", WORKSPACE_DEFAULT_ALIGNMENT), "c_abi.workspace.alignment")
+    if align < 16 or align > WORKSPACE_MAX_ALIGNMENT or (align & (align - 1)) != 0:
+        raise RuntimeError(
+            "c_abi.workspace.alignment must be a power of two within"
+            f" [16, {WORKSPACE_MAX_ALIGNMENT}], got {align}"
+        )
+    raw = decl.get("bytes", 0)
+    if isinstance(raw, bool) or (isinstance(raw, float) and not float(raw).is_integer()):
+        raise RuntimeError("c_abi.workspace.bytes must be an integer or a length expression")
+    scalars = tuple(
+        str(arg.get("name")) for arg in spec.get("c_abi", {}).get("args", []) if arg.get("type") in ("int", "float")
+    )
+    # Compiling the declaration here means an unusable expression fails the challenger at
+    # generation time, and the name set below is exactly what the generated C may read.
+    _workspace_program(raw, set(scalars), str(spec.get("id", "challenger")))
+    return {"bytes": raw, "alignment": align, "scalars": scalars}
+
+
+def cuda_workspace_bytes(workspace: dict[str, Any], shape: dict[str, Any]) -> int:
+    raw = workspace["bytes"]
+    names = set(workspace.get("scalars") or shape.keys())
+    program = _workspace_program(raw, names, str(workspace.get("algo_id", "challenger")))
+    value, fault = _workspace_eval(program, shape)
+    if fault:
+        raise RuntimeError(f"c_abi.workspace.bytes {fault}")
+    return value
+
+
+def cuda_workspace_requirement(spec: dict[str, Any], shape: dict[str, Any]) -> dict[str, int]:
+    """Bytes and alignment a caller must own for ``shape``; ``declared`` is 0 if stateless."""
+    workspace = resolve_cuda_workspace(spec)
+    if workspace is None:
+        return {"declared": 0, "bytes": 0, "alignment": WORKSPACE_DEFAULT_ALIGNMENT}
+    return {
+        "declared": 1,
+        "bytes": cuda_workspace_bytes(workspace, shape),
+        "alignment": int(workspace["alignment"]),
+    }
+
+
+def _workspace_checked_lines(
+    raw: Any,
+    arg_specs: list[dict[str, Any]],
+    prefix: str,
+    algo_id: str,
+) -> tuple[list[str], int]:
+    """Emit the declared byte count as checked arithmetic in C, against one entry point's locals.
+
+    ``prefix`` is the parameter prefix that entry point uses for its scalar arguments
+    (``h_`` for verification, ``s_`` for bench/parity, ``a_`` for the launch contract), so the
+    same declaration yields the identical requirement wherever it is evaluated. Every step runs
+    through an overflow builtin and the divisor is tested, so a geometry expression can never
+    wrap into a small capacity, divide by zero, or reach an unsigned cast as a negative.
+
+    Returns the operation lines, the temporary holding the result, and how many temporaries
+    the caller must declare at the top of the function -- ``goto cleanup`` may not jump over a
+    declaration, so nothing here introduces one.
+    """
+    scalar_index = {a["name"]: idx for idx, a in enumerate(arg_specs) if a["type"] in ("int", "float")}
+    program = _workspace_program(raw, set(scalar_index), algo_id)
+    lines: list[str] = []
+    stack: list[int] = []
+    slots = 0
+
+    def push(line: str) -> int:
+        nonlocal slots
+        slot = slots
+        slots += 1
+        stack.append(slot)
+        lines.append(f"    ws_v[{slot}] = {line};")
+        return slot
+
+    def combine(left: int, right: int, statement: str) -> int:
+        nonlocal slots
+        slot = slots
+        slots += 1
+        stack.append(slot)
+        lines.append(statement.format(a=left, b=right, r=slot))
+        return slot
+
+    for op in program:
+        kind = op[0]
+        if kind == "const":
+            push(f"{op[1]}ll")
+        elif kind == "var":
+            push(f"static_cast<long long>({prefix}{scalar_index[op[1]]})")
+        elif kind == "neg":
+            operand = stack.pop()
+            slot = slots
+            slots += 1
+            stack.append(slot)
+            lines.append(
+                f"    ws_ok = !__builtin_sub_overflow(0ll, ws_v[{operand}], &ws_v[{slot}]) && ws_ok;"
+            )
+        elif kind == "add":
+            right, left = stack.pop(), stack.pop()
+            combine(
+                left, right,
+                "    ws_ok = !__builtin_add_overflow(ws_v[{a}], ws_v[{b}], &ws_v[{r}]) && ws_ok;",
+            )
+        elif kind == "sub":
+            right, left = stack.pop(), stack.pop()
+            combine(
+                left, right,
+                "    ws_ok = !__builtin_sub_overflow(ws_v[{a}], ws_v[{b}], &ws_v[{r}]) && ws_ok;",
+            )
+        elif kind == "mul":
+            right, left = stack.pop(), stack.pop()
+            combine(
+                left, right,
+                "    ws_ok = !__builtin_mul_overflow(ws_v[{a}], ws_v[{b}], &ws_v[{r}]) && ws_ok;",
+            )
+        else:
+            right, left = stack.pop(), stack.pop()
+            slot = slots
+            slots += 1
+            stack.append(slot)
+            # Division is the one operation the builtins cannot make safe: a zero divisor
+            # traps, and the largest negative value overflows when divided by -1. Both are
+            # tested before dividing, and a division is never attempted once the evaluation
+            # has already failed, so a wrapped intermediate cannot trap on the way out.
+            lines.append(
+                f"    if (!ws_ok || ws_v[{right}] == 0ll"
+                f" || (ws_v[{right}] == -1ll && ws_v[{left}] == {WORKSPACE_INT64_MIN_C})) {{"
+                f" ws_ok = false; ws_v[{slot}] = 0ll; }}"
+                f" else {{ ws_v[{slot}] = ws_v[{left}] / ws_v[{right}]; }}"
+            )
+    if slots != len(program):
+        raise RuntimeError(
+            f"c_abi.workspace.bytes for '{algo_id}' needs {slots} temporaries for"
+            f" {len(program)} operations; the emitter and the declaration disagree"
+        )
+    return lines, stack[-1]
+
+
+def _workspace_header(raw: Any, arg_specs: list[dict[str, Any]], algo_id: str) -> list[str]:
+    """Declarations for the temporaries a checked requirement needs, valid at a function top.
+
+    One temporary per operation, which is exactly what the emitter is allowed to allocate --
+    the check in the emitter keeps the two halves honest.
+    """
+    names = {str(a["name"]) for a in arg_specs if a["type"] in ("int", "float")}
+    slots = max(len(_workspace_program(raw, names, algo_id)), 1)
+    return [f"    long long ws_v[{slots}];", "    bool ws_ok = true;"]
+
+
+def _workspace_range_guard_lines(top: int, assign: str, failure: str) -> list[str]:
+    """Refuse a requirement whose checked evaluation failed or came out negative.
+
+    The builtins already keep every step inside ``long long``, so the only way a value can
+    still be unsuitable is a negative byte count -- which must never reach an unsigned cast.
+    """
+    return [
+        f"    if (!ws_ok || ws_v[{top}] < 0ll) {{",
+        f"        {failure}",
+        "    }",
+        f"    {assign} static_cast<unsigned long long>(ws_v[{top}]);",
+    ]
+
+
+def _cuda_workspace_helper_lines() -> list[str]:
+    return [
+        "inline cudaError_t arena_alloc_workspace(",
+        "    void** base, void** aligned, size_t bytes, size_t align, cudaStream_t stream",
+        ") {",
+        "    // An alignment that cannot be honoured by masking, or a request that wraps size_t,",
+        "    // would hand back a block too small for the scratch: refuse before allocating.",
+        "    if (align < 16u || (align & (align - 1u)) != 0u || align > (size_t)(1u << 24)",
+        "        || bytes > SIZE_MAX - align) {",
+        "        *base = nullptr; *aligned = nullptr; return cudaErrorInvalidValue;",
+        "    }",
+        "    // Stream-ordered: no device-wide sync, and the pool only recycles the block",
+        "    // once this stream has passed every launch that referenced it.",
+        "    const size_t request = bytes + align;  // headroom so the pointer honours align",
+        "    const cudaError_t err = cudaMallocAsync(base, request, stream);",
+        "    if (err != cudaSuccess) { *base = nullptr; *aligned = nullptr; return err; }",
+        "    const uintptr_t raw = reinterpret_cast<uintptr_t>(*base);",
+        "    *aligned = reinterpret_cast<void*>((raw + (align - 1u)) & ~(uintptr_t)(align - 1u));",
+        "    return cudaSuccess;",
+        "}",
+        "",
+    ]
+
+
+def _cuda_workspace_decl_lines(header: list[str]) -> list[str]:
+    return [
+        "    void* ws_base = nullptr;",
+        "    void* ws = nullptr;",
+        "    unsigned long long ws_bytes = 0ull;",
+    ] + header
+
+
+def _cuda_workspace_alloc_lines(
+    raw: Any, arg_specs: list[dict[str, Any]], prefix: str, alignment: int, algo_id: str
+) -> list[str]:
+    checked, top = _workspace_checked_lines(raw, arg_specs, prefix, algo_id)
+    return checked + _workspace_range_guard_lines(
+        top,
+        "ws_bytes =",
+        'rc = arena_record_err(cudaErrorInvalidValue, "workspaceRange", err_buf, err_buf_len); goto cleanup;',
+    ) + [
+        "    if (ws_bytes > 0ull) {",
+        "        err = arena_alloc_workspace(&ws_base, &ws, static_cast<size_t>(ws_bytes),"
+        f" {alignment}ull, stream);",
+        "        if (err != cudaSuccess) {"
+        ' rc = arena_record_err(err, "workspaceAlloc", err_buf, err_buf_len); goto cleanup; }',
+        "    }",
+    ]
+
+
+def _cuda_workspace_release_lines() -> list[str]:
+    return [
+        "    if (ws_base) cudaFreeAsync(ws_base, stream);",
+    ]
+
+
+def _cuda_launch_ws_source(
+    algo_id: str,
+    launch_symbol: str,
+    workspace: dict[str, Any],
+    arg_specs: list[dict[str, Any]],
+    launch_core: list[str],
+) -> list[str]:
+    """Capture-safe launch contract: caller owns the stream and the scratch."""
+    align = int(workspace["alignment"])
+    checked, top = _workspace_checked_lines(workspace["bytes"], arg_specs, "a_", algo_id)
+    range_failure = "\n".join(
+        [
+            "if (err_buf && err_buf_len > 0) {",
+            "            snprintf(err_buf, static_cast<size_t>(err_buf_len),",
+            f'                         "workspace contract needs a representable byte count for'
+            f' this shape (alignment {align})");',
+            "        }",
+            f"        return {WORKSPACE_INVALID_RC};",
+        ]
+    )
+    params = ", ".join(
+        launch_core
+        + ["void* ws", "unsigned long long ws_bytes", "cudaStream_t stream", "char* err_buf", "int err_buf_len"]
+    )
+    call_args = ", ".join(f"a_{idx}" for idx in range(len(arg_specs)))
+    return [
+        "/* Launch contract for a caller-owned workspace: sizes the scratch by geometry with",
+        "   checked arithmetic, refuses a capacity, null pointer or misalignment that does not",
+        "   satisfy the declaration, and performs no allocation, copy, event or synchronisation",
+        "   of its own, which makes the launch legal to capture into a CUDA graph. */",
+        f'extern "C" int arena_launch_ws({params}) {{',
+    ] + _workspace_header(workspace["bytes"], arg_specs, algo_id) + checked + _workspace_range_guard_lines(top, "const unsigned long long ws_need =", range_failure) + [
+        "    const uintptr_t ws_addr = reinterpret_cast<uintptr_t>(ws);",
+        f"    if (ws_bytes < ws_need || (ws_need > 0ull"
+        f" && (ws_addr == 0ull || (ws_addr & {align - 1}ull) != 0ull))) {{",
+        "        if (err_buf && err_buf_len > 0) {",
+        '            snprintf(err_buf, static_cast<size_t>(err_buf_len),',
+        '                     "workspace contract unsatisfied: %llu bytes at ptr %p (alignment'
+        f' {align} required), %llu bytes required",'
+        "                     ws_bytes, ws, ws_need);",
+        "        }",
+        f"        return {WORKSPACE_INSUFFICIENT_RC};",
+        "    }",
+        # Past the refusal the entry point clears the ambient CUDA error state, so the status
+        # it returns describes this launch and nothing the caller left behind.
+        "    (void)cudaGetLastError();",
+        f"    {launch_symbol}({call_args}, ws, ws_bytes, stream);",
+        "    const cudaError_t lerr = cudaGetLastError();",
+        '    if (lerr != cudaSuccess) { return arena_record_err(lerr, "launchWs", err_buf, err_buf_len); }',
+        "    return 0;",
+        "}",
+        "",
+    ]
+
+
+def execute_cuda_launch_ws(
+    so_path: Path,
+    spec: dict[str, Any],
+    shape: dict[str, Any],
+    buffers: dict[str, int],
+    workspace_ptr: int,
+    workspace_bytes: int,
+    stream: int = 0,
+) -> dict[str, Any]:
+    """Launch the challenger once on a caller-owned stream with a caller-owned workspace.
+
+    Nothing is allocated, copied, timed or synchronised here, so the caller can size the
+    scratch by geometry before a graph capture and release it after its own stream
+    completes. ``buffers`` maps every pointer argument name to its device address.
+    """
+    arg_specs = spec.get("c_abi", {}).get("args", [])
+    # The Python-side requirement is guidance for the caller; the entry point enforces the
+    # same declaration itself, so an expression Python cannot size is still handed over for
+    # the C-side verdict instead of failing before the challenger is reached.
+    requirement_fault = ""
+    try:
+        requirement = cuda_workspace_requirement(spec, shape)
+    except RuntimeError as exc:
+        declared = resolve_cuda_workspace(spec)
+        if declared is None:
+            return {
+                "declared": 0,
+                "bytes": 0,
+                "alignment": WORKSPACE_DEFAULT_ALIGNMENT,
+                "ok": False,
+                "stateless": True,
+                "reason": str(exc),
+            }
+        requirement = {"declared": 1, "bytes": 0, "alignment": int(declared["alignment"])}
+        requirement_fault = str(exc)
+    if not requirement["declared"]:
+        return {
+            **requirement,
+            "ok": False,
+            "stateless": True,
+            "reason": "challenger declares no workspace contract; its stateless entry points apply",
+        }
+    lib = ctypes.CDLL(str(so_path))
+    launch_fn = lib.arena_launch_ws
+    launch_fn.argtypes = [
+        *[
+            CTYPE_MAP[a["type"]] if a["type"] in ("int", "float") else ctypes.c_void_p
+            for a in arg_specs
+        ],
+        ctypes.c_void_p,
+        ctypes.c_ulonglong,
+        ctypes.c_void_p,
+        ctypes.c_char_p,
+        ctypes.c_int,
+    ]
+    launch_fn.restype = ctypes.c_int
+
+    scalar_vals, _counts, _mods = _build_bench_shape_params(spec, dict(shape))
+    call_args: list[Any] = []
+    scalar_at = 0
+    for arg in arg_specs:
+        if arg["type"] in ("int", "float"):
+            call_args.append(scalar_vals[scalar_at])
+            scalar_at += 1
+        else:
+            ptr = _workspace_handle(
+                buffers[arg["name"]], f"buffer '{arg['name']}'", WORKSPACE_ADDRESS_MAX
+            )
+            call_args.append(ctypes.c_void_p(ptr))
+    ws_ptr = _workspace_handle(workspace_ptr, "workspace_ptr", WORKSPACE_ADDRESS_MAX)
+    ws_capacity = _workspace_handle(workspace_bytes, "workspace_bytes", WORKSPACE_INT64_MAX)
+    ws_stream = _workspace_handle(stream, "stream", WORKSPACE_ADDRESS_MAX)
+
+    err_buf = ctypes.create_string_buffer(512)
+    rc = launch_fn(
+        *call_args,
+        ctypes.c_void_p(ws_ptr),
+        ctypes.c_ulonglong(ws_capacity),
+        ctypes.c_void_p(ws_stream),
+        err_buf,
+        ctypes.c_int(512),
+    )
+    reason = err_buf.value.decode("utf-8", errors="replace")
+    return {
+        **requirement,
+        "ok": rc == 0,
+        "rc": int(rc),
+        "insufficient": rc == WORKSPACE_INSUFFICIENT_RC,
+        "invalid": rc == WORKSPACE_INVALID_RC,
+        "requirement_fault": requirement_fault,
+        "reason": reason or "ok",
+    }
+
+
 def generate_cuda_runner_source(
     algo_id: str,
     spec: dict[str, Any],
@@ -551,6 +1062,31 @@ def generate_cuda_runner_source(
     if not out_ptrs:
         raise RuntimeError(f"c_abi for '{algo_id}' must declare an output buffer with role='output'")
 
+    # A challenger without a workspace declaration keeps the stateless contract: every list
+    # below stays empty and the generated source is exactly what it always was.
+    workspace = resolve_cuda_workspace(spec)
+    ws_call_args = ["ws", "ws_bytes"] if workspace is not None else []
+    ws_decls = (
+        _cuda_workspace_decl_lines(_workspace_header(workspace["bytes"], arg_specs, algo_id))
+        if workspace is not None
+        else []
+    )
+    ws_release = _cuda_workspace_release_lines() if workspace is not None else []
+    ws_alloc_verify = (
+        _cuda_workspace_alloc_lines(
+            workspace["bytes"], arg_specs, "h_", int(workspace["alignment"]), algo_id
+        )
+        if workspace is not None
+        else []
+    )
+    ws_alloc_timing = (
+        _cuda_workspace_alloc_lines(
+            workspace["bytes"], arg_specs, "s_", int(workspace["alignment"]), algo_id
+        )
+        if workspace is not None
+        else []
+    )
+
     launch_params: list[str] = []
     verify_params: list[str] = []
     for idx, arg in enumerate(arg_specs):
@@ -562,6 +1098,11 @@ def generate_cuda_runner_source(
         c_type = mut_t if is_out else const_t
         launch_params.append(f"{c_type} a_{idx}")
         verify_params.append(f"{c_type} h_{idx}")
+    # A challenger with a workspace contract is entered with its scratch pointer and the
+    # byte count the arena honoured, ahead of the launch stream.
+    launch_core = list(launch_params)
+    if workspace is not None:
+        launch_params.extend(["void* ws", "unsigned long long ws_bytes"])
     launch_params.append("cudaStream_t stream")
 
     verify_params.extend([
@@ -711,6 +1252,10 @@ def generate_cuda_runner_source(
         "    return 1;",
         "}",
         "",
+    ]
+    if workspace is not None:
+        lines.extend(_cuda_workspace_helper_lines())
+    lines.extend([
         "}  // namespace",
         "",
         f'extern "C" int arena_run_verify({", ".join(verify_params)}) {{',
@@ -721,7 +1266,8 @@ def generate_cuda_runner_source(
         "    cudaEvent_t ev_start = nullptr;",
         "    cudaEvent_t ev_stop = nullptr;",
         "    float elapsed_ms = 0.0f;",
-    ]
+        *ws_decls,
+    ])
 
     for p_idx, (arg_idx, arg) in enumerate(ptr_args):
         mut_t = CUDA_C_TYPE_MAP[arg["type"]][0]
@@ -759,9 +1305,12 @@ def generate_cuda_runner_source(
     verify_call_args = [
         f"d_{idx}" if a["type"] not in ("int", "float") else f"h_{idx}"
         for idx, a in enumerate(arg_specs)
-    ] + ["stream"]
+    ] + ws_call_args + ["stream"]
 
     lines.extend([
+        # Sized by geometry and allocated before the first launch (and therefore before
+        # any capture the caller may wrap around it).
+        *ws_alloc_verify,
         '    err = cudaEventRecord(ev_start, stream);',
         '    if (err != cudaSuccess) { rc = arena_record_err(err, "cudaEventRecord(start)", err_buf, err_buf_len); goto cleanup; }',
         f'    {launch_symbol}({", ".join(verify_call_args)});',
@@ -790,6 +1339,7 @@ def generate_cuda_runner_source(
     for _, (arg_idx, _) in enumerate(ptr_args):
         lines.append(f"    if (d_{arg_idx}) cudaFree(d_{arg_idx});")
     lines.extend([
+        *ws_release,
         "    if (ev_start) cudaEventDestroy(ev_start);",
         "    if (ev_stop) cudaEventDestroy(ev_stop);",
         "    if (stream) cudaStreamDestroy(stream);",
@@ -810,6 +1360,7 @@ def generate_cuda_runner_source(
     ])
 
     lines.extend(_cuda_dev_ptr_lines(ptr_args))
+    lines.extend(ws_decls)
 
     lines.extend([
         '    err = cudaGetDeviceCount(&dev_count);',
@@ -828,13 +1379,15 @@ def generate_cuda_runner_source(
     bench_call_args = [
         f"d_{idx}" if a["type"] not in ("int", "float") else f"s_{idx}"
         for idx, a in enumerate(arg_specs)
-    ] + ["stream"]
+    ] + ws_call_args + ["stream"]
 
     lines.extend([
         '    err = cudaPeekAtLastError();',
         '    if (err != cudaSuccess) { rc = arena_record_err(err, "initFill", err_buf, err_buf_len); goto cleanup; }',
         '    err = cudaStreamSynchronize(stream);',
         '    if (err != cudaSuccess) { rc = arena_record_err(err, "initSync", err_buf, err_buf_len); goto cleanup; }',
+        # Geometry-sized scratch, allocated once for the whole warmup+timing sequence.
+        *ws_alloc_timing,
         '    for (int w = 0; w < warmup_n; ++w) {',
         f'        {launch_symbol}({", ".join(bench_call_args)});',
         '    }',
@@ -870,6 +1423,7 @@ def generate_cuda_runner_source(
     for _, (arg_idx, _) in enumerate(ptr_args):
         lines.append(f"    if (d_{arg_idx}) cudaFree(d_{arg_idx});")
     lines.extend([
+        *ws_release,
         "    if (ev_start) cudaEventDestroy(ev_start);",
         "    if (ev_stop) cudaEventDestroy(ev_stop);",
         "    if (stream) cudaStreamDestroy(stream);",
@@ -903,6 +1457,7 @@ def generate_cuda_runner_source(
         "    (void)init_mod_vals;",
     ]
     plines.extend(_cuda_dev_ptr_lines(ptr_args))
+    plines.extend(ws_decls)
     plines.extend([
         '    err = cudaGetDeviceCount(&dev_count);',
         '    if (err != cudaSuccess) { rc = arena_record_err(err, "cudaGetDeviceCount", err_buf, err_buf_len); goto cleanup; }',
@@ -916,6 +1471,7 @@ def generate_cuda_runner_source(
         '    if (err != cudaSuccess) { rc = arena_record_err(err, "initFill", err_buf, err_buf_len); goto cleanup; }',
         '    err = cudaStreamSynchronize(stream);',
         '    if (err != cudaSuccess) { rc = arena_record_err(err, "initSync", err_buf, err_buf_len); goto cleanup; }',
+        *ws_alloc_timing,
         f'    {launch_symbol}({", ".join(bench_call_args)});',
         '    err = cudaPeekAtLastError();',
         '    if (err != cudaSuccess) { rc = arena_record_err(err, "parityLaunch", err_buf, err_buf_len); goto cleanup; }',
@@ -938,6 +1494,7 @@ def generate_cuda_runner_source(
     ])
     for _, (arg_idx, _) in enumerate(ptr_args):
         plines.append(f"    if (d_{arg_idx}) cudaFree(d_{arg_idx});")
+    plines.extend(ws_release)
     plines.extend([
         "    if (stream) cudaStreamDestroy(stream);",
         "    return rc;",
@@ -945,6 +1502,12 @@ def generate_cuda_runner_source(
         "",
     ])
     lines.extend(plines)
+    if workspace is not None:
+        lines.extend(
+            _cuda_launch_ws_source(
+                algo_id, launch_symbol, workspace, arg_specs, launch_core
+            )
+        )
     return "\n".join(lines)
 
 
