@@ -1,0 +1,104 @@
+{
+  "id": "dflash2_nvfp4_block",
+  "category": "spec",
+  "title": "W4A16 NVFP4 Block-16 Speculative Drafter Kernel Trio",
+  "priority": "sm121_priority",
+  "summary": "Geometry-generic W4A16 ModelOpt NVFP4 (E2M1 nibble + E4M3FN group-16 scale + FP32 global scale) block-diffusion drafter trio: a packed-weight-register-reuse GEMM for token batches up to 16, a causal grouped dynamic convolution with optional previous-chunk history rows, and a sparse candidate-set NVFP4 vocabulary dot with optional logit softcap.",
+  "engine_sources": [],
+  "shapes": {
+    "target": {
+      "B": 16,
+      "N": 6656,
+      "K": 6656,
+      "group_size": 16
+    },
+    "verify": {
+      "B": 4,
+      "N": 64,
+      "K": 128,
+      "group_size": 16
+    }
+  },
+  "seed": 5137,
+  "bytes_moved_target": 25772032,
+  "tolerances": {
+    "max_abs_err": 0.05,
+    "rel_l2": 0.005
+  },
+  "metric_unit": "us",
+  "c_abi": {
+    "symbol": "dflash2_nvfp4_block_gemm_run",
+    "cuda_symbol": "dflash2_nvfp4_block_gemm_cuda_launch",
+    "args": [
+      {
+        "name": "B",
+        "type": "int"
+      },
+      {
+        "name": "N",
+        "type": "int"
+      },
+      {
+        "name": "K",
+        "type": "int"
+      },
+      {
+        "name": "group_size",
+        "type": "int"
+      },
+      {
+        "name": "x",
+        "type": "float*",
+        "len_expr": "B*K",
+        "init": {
+          "kind": "uniform",
+          "low": -0.5,
+          "high": 0.5
+        }
+      },
+      {
+        "name": "w_q",
+        "type": "uint8*",
+        "len_expr": "N*K/2",
+        "init": {
+          "kind": "randint",
+          "low": 0,
+          "high": 255
+        }
+      },
+      {
+        "name": "w_scale",
+        "type": "uint8*",
+        "len_expr": "N*K/group_size",
+        "init": {
+          "kind": "randint",
+          "low": 118,
+          "high": 126
+        }
+      },
+      {
+        "name": "scale2",
+        "type": "float",
+        "init": {
+          "kind": "uniform",
+          "low": 0.0004,
+          "high": 0.0008
+        }
+      },
+      {
+        "name": "out",
+        "type": "float*",
+        "role": "output",
+        "len_expr": "B*N"
+      }
+    ]
+  },
+  "companion_symbols": [
+    "dflash2_grouped_dyn_conv_run",
+    "dflash2_sparse_nvfp4_head_run"
+  ],
+  "target_backends": [
+    "cuda_sm121",
+    "cpu"
+  ]
+}
