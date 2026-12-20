@@ -1,0 +1,287 @@
+---
+import { CATEGORY_OPTIONS } from "../lib/arena";
+
+interface Props {
+  authorOptions: string[];
+  modelOptions: string[];
+  hasUnmodeled: boolean;
+  extraClass?: string;
+  regionLabel?: string;
+  searchPlaceholder?: string;
+}
+
+const {
+  authorOptions,
+  modelOptions,
+  hasUnmodeled,
+  extraClass = "",
+  regionLabel = "Global graph filters",
+  searchPlaceholder = "Search kernel...",
+} = Astro.props;
+---
+
+<div class={`inline-filter-bar${extraClass ? ` ${extraClass}` : ""}`} role="region" aria-label={regionLabel}>
+  <div class="inline-filter-controls">
+    <label class="filter-select-wrap">
+      <span>Backend</span>
+      <select class="filter-select" data-backend-select aria-label="Filter by backend">
+        <option value="All">All Backends</option>
+        <option value="cuda_sm121">SM121 (DGX Spark)</option>
+        <option value="cuda">CUDA</option>
+        <option value="rocm">ROCm</option>
+        <option value="metal">Metal</option>
+        <option value="cpu">CPU</option>
+      </select>
+    </label>
+
+    <label class="filter-select-wrap">
+      <span>Category</span>
+      <select class="filter-select" data-category-select aria-label="Filter by category">
+        {CATEGORY_OPTIONS.map((opt) => (
+          <option value={opt.id}>{opt.label}</option>
+        ))}
+      </select>
+    </label>
+
+    <label class="filter-select-wrap">
+      <span>Owner</span>
+      <select class="filter-select" data-author-select aria-label="Filter by owner">
+        <option value="All">All Owners</option>
+        {authorOptions.map((u) => (
+          <option value={u}>@{u}</option>
+        ))}
+      </select>
+    </label>
+
+    <label class="filter-select-wrap">
+      <span>Model</span>
+      <select class="filter-select" data-model-select aria-label="Filter by model">
+        <option value="All">All Models</option>
+        {modelOptions.map((m) => (
+          <option value={m}>{m}</option>
+        ))}
+        {hasUnmodeled && <option value="__none__">No model (Human)</option>}
+      </select>
+    </label>
+
+    <button type="button" class="prio-toggle" data-sm121-toggle aria-pressed="false">
+      <span class="dot" style="background: #FF4D00;"></span>
+      SM121 Priority Only
+    </button>
+
+    <label class="search-box" aria-label="Search kernels">
+      <svg viewBox="0 0 20 20" width="15" height="15" aria-hidden="true">
+        <circle cx="8.5" cy="8.5" r="5.5" fill="none" stroke="currentColor" stroke-width="1.8" />
+        <line x1="12.5" y1="12.5" x2="17" y2="17" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" />
+      </svg>
+      <input type="search" data-search-input placeholder={searchPlaceholder} autocomplete="off" />
+    </label>
+  </div>
+
+  <div class="active-filters-slot" data-active-filters></div>
+</div>
+
+<script>
+  import { BACKEND_INFO } from "../lib/arena";
+
+  const backendCardButtons = Array.from(document.querySelectorAll<HTMLButtonElement>("[data-backend-card]"));
+  const backendSelects = Array.from(document.querySelectorAll<HTMLSelectElement>("[data-backend-select]"));
+  const categorySelects = Array.from(document.querySelectorAll<HTMLSelectElement>("[data-category-select]"));
+  const authorSelects = Array.from(document.querySelectorAll<HTMLSelectElement>("[data-author-select]"));
+  const modelSelects = Array.from(document.querySelectorAll<HTMLSelectElement>("[data-model-select]"));
+  const sm121Toggles = Array.from(document.querySelectorAll<HTMLButtonElement>("[data-sm121-toggle]"));
+  const searchInputs = Array.from(document.querySelectorAll<HTMLInputElement>("[data-search-input]"));
+  const activeChipSlots = Array.from(document.querySelectorAll<HTMLElement>("[data-active-filters]"));
+
+  let selectedBackend = "All";
+  let selectedCategory = "All";
+  let selectedAuthor = "All";
+  let selectedModel = "All";
+  let onlySm121Priority = false;
+  let searchTerm = "";
+
+  function renderActiveChips() {
+    const parts: string[] = [];
+    if (selectedBackend !== "All") {
+      const lbl = BACKEND_INFO[selectedBackend]?.label ?? selectedBackend;
+      parts.push(`<button type="button" class="active-filter-chip" data-clear-field="backend">${lbl} <span>&times;</span></button>`);
+    }
+    if (selectedCategory !== "All") {
+      parts.push(`<button type="button" class="active-filter-chip" data-clear-field="category">${selectedCategory.replace("_", " ").toUpperCase()} <span>&times;</span></button>`);
+    }
+    if (selectedAuthor !== "All") {
+      parts.push(`<button type="button" class="active-filter-chip" data-clear-field="author">@${selectedAuthor.replaceAll("<", "&lt;")} <span>&times;</span></button>`);
+    }
+    if (selectedModel !== "All") {
+      const modelLabel = selectedModel === "__none__" ? "No model (Human)" : selectedModel;
+      parts.push(`<button type="button" class="active-filter-chip" data-clear-field="model">${modelLabel.replaceAll("<", "&lt;")} <span>&times;</span></button>`);
+    }
+    if (onlySm121Priority) {
+      parts.push(`<button type="button" class="active-filter-chip" data-clear-field="sm121">SM121 Priority <span>&times;</span></button>`);
+    }
+    if (searchTerm.trim() !== "") {
+      parts.push(`<button type="button" class="active-filter-chip" data-clear-field="search">"${searchTerm.trim().replaceAll("<", "&lt;")}" <span>&times;</span></button>`);
+    }
+    if (parts.length > 0) {
+      parts.push(`<button type="button" class="active-filter-reset" data-clear-field="all">Reset all</button>`);
+    } else {
+      parts.push(`<span class="active-filter-idle">Global filter: All backends &amp; domains</span>`);
+    }
+
+    const html = parts.join("");
+    activeChipSlots.forEach((slot) => {
+      slot.innerHTML = html;
+      slot.querySelectorAll<HTMLButtonElement>("[data-clear-field]").forEach((chip) => {
+        chip.addEventListener("click", () => {
+          const field = chip.dataset.clearField;
+          if (field === "backend") applyFilterUpdate({ backend: "All" });
+          else if (field === "category") applyFilterUpdate({ category: "All" });
+          else if (field === "author") applyFilterUpdate({ author: "All" });
+          else if (field === "model") applyFilterUpdate({ model: "All" });
+          else if (field === "sm121") applyFilterUpdate({ sm121Only: false });
+          else if (field === "search") applyFilterUpdate({ search: "" });
+          else if (field === "all") applyFilterUpdate({ reset: true });
+        });
+      });
+    });
+  }
+
+  function syncControlsAndEmit() {
+    backendCardButtons.forEach((btn) => {
+      const id = btn.dataset.backendCard || "All";
+      btn.setAttribute("aria-pressed", id === selectedBackend ? "true" : "false");
+    });
+    backendSelects.forEach((sel) => {
+      if (sel.value !== selectedBackend) sel.value = selectedBackend;
+    });
+    categorySelects.forEach((sel) => {
+      if (sel.value !== selectedCategory) sel.value = selectedCategory;
+    });
+    authorSelects.forEach((sel) => {
+      if (sel.value !== selectedAuthor) sel.value = selectedAuthor;
+    });
+    modelSelects.forEach((sel) => {
+      if (sel.value !== selectedModel) sel.value = selectedModel;
+    });
+    sm121Toggles.forEach((btn) => {
+      btn.setAttribute("aria-pressed", onlySm121Priority ? "true" : "false");
+    });
+    searchInputs.forEach((inp) => {
+      if (document.activeElement !== inp && inp.value !== searchTerm) {
+        inp.value = searchTerm;
+      }
+    });
+
+    renderActiveChips();
+
+    window.dispatchEvent(
+      new CustomEvent("arena:filter-change", {
+        detail: {
+          backend: selectedBackend,
+          category: selectedCategory,
+          author: selectedAuthor,
+          model: selectedModel,
+          sm121Only: onlySm121Priority,
+          search: searchTerm.trim(),
+        },
+      })
+    );
+  }
+
+  interface FilterPatch {
+    backend?: string;
+    toggleBackend?: string;
+    category?: string;
+    toggleCategory?: string;
+    author?: string;
+    model?: string;
+    sm121Only?: boolean;
+    search?: string;
+    reset?: boolean;
+  }
+
+  function applyFilterUpdate(patch: FilterPatch) {
+    if (patch.reset) {
+      selectedBackend = "All";
+      selectedCategory = "All";
+      selectedAuthor = "All";
+      selectedModel = "All";
+      onlySm121Priority = false;
+      searchTerm = "";
+    }
+    if (patch.toggleBackend !== undefined) {
+      const target = patch.toggleBackend || "All";
+      selectedBackend = target === "All" || selectedBackend === target ? "All" : target;
+    } else if (patch.backend !== undefined) {
+      selectedBackend = patch.backend || "All";
+    }
+    if (patch.toggleCategory !== undefined) {
+      const cat = patch.toggleCategory || "All";
+      selectedCategory = cat === "All" || selectedCategory === cat ? "All" : cat;
+    } else if (patch.category !== undefined) {
+      selectedCategory = patch.category || "All";
+    }
+    if (patch.author !== undefined) {
+      selectedAuthor = patch.author || "All";
+    }
+    if (patch.model !== undefined) {
+      selectedModel = patch.model || "All";
+    }
+    if (patch.sm121Only !== undefined) {
+      onlySm121Priority = Boolean(patch.sm121Only);
+    }
+    if (patch.search !== undefined) {
+      searchTerm = patch.search;
+    }
+    syncControlsAndEmit();
+  }
+
+  backendCardButtons.forEach((btn) => {
+    btn.addEventListener("click", () => {
+      applyFilterUpdate({ toggleBackend: btn.dataset.backendCard || "All" });
+    });
+  });
+
+  backendSelects.forEach((sel) => {
+    sel.addEventListener("change", () => {
+      applyFilterUpdate({ backend: sel.value || "All" });
+    });
+  });
+
+  categorySelects.forEach((sel) => {
+    sel.addEventListener("change", () => {
+      applyFilterUpdate({ category: sel.value || "All" });
+    });
+  });
+
+  authorSelects.forEach((sel) => {
+    sel.addEventListener("change", () => {
+      applyFilterUpdate({ author: sel.value || "All" });
+    });
+  });
+
+  modelSelects.forEach((sel) => {
+    sel.addEventListener("change", () => {
+      applyFilterUpdate({ model: sel.value || "All" });
+    });
+  });
+
+  sm121Toggles.forEach((btn) => {
+    btn.addEventListener("click", () => {
+      applyFilterUpdate({ sm121Only: !onlySm121Priority });
+    });
+  });
+
+  searchInputs.forEach((inp) => {
+    inp.addEventListener("input", () => {
+      applyFilterUpdate({ search: inp.value });
+    });
+  });
+
+  window.addEventListener("arena:set-filter", (e: Event) => {
+    const custom = e as CustomEvent<FilterPatch>;
+    if (custom.detail) applyFilterUpdate(custom.detail);
+  });
+
+  syncControlsAndEmit();
+</script>

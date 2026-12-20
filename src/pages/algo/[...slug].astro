@@ -1,5 +1,6 @@
 ---
-import "../../styles/arena.css";
+import BaseLayout from "../../layouts/BaseLayout.astro";
+import { BACKEND_INFO, formatLat, formatSpeed, normalizeUser, parseGbps, subOrderNum } from "../../lib/arena";
 import challenges from "../../data/challenges.json";
 import submissions from "../../data/submissions.json";
 import contextSweeps from "../../data/context_sweeps.json";
@@ -38,26 +39,6 @@ interface CtxPoint {
 
 const { ch } = Astro.props as { ch: ChallengeProp };
 
-const BACKEND_INFO: Record<string, { label: string; color: string }> = {
-  cuda_sm121: { label: "SM121 (GB10)", color: "#FF4D00" },
-  cuda: { label: "CUDA", color: "#16A34A" },
-  rocm: { label: "ROCm", color: "#6D28D9" },
-  metal: { label: "Metal", color: "#0096C7" },
-  sycl: { label: "SYCL", color: "#2563EB" },
-  cpu: { label: "CPU", color: "#4B5563" },
-};
-
-const normalizeUser = (raw: string) => {
-  const c = (raw || "Olyno").trim();
-  if (c === "@engine-champion" || c === "@Olyno" || c === "Olyno") return "Olyno";
-  return c.replace(/^@+/, "");
-};
-
-const subOrderNum = (id: string) => {
-  const m = String(id || "").match(/(\d+)/);
-  return m ? Number.parseInt(m[1], 10) : 0;
-};
-
 const algoSubs = submissions
   .filter((s) => s.challenge === ch.id)
   .map((s) => ({
@@ -78,11 +59,6 @@ const timelineBackends = Array.from(new Set(chronoSubs.map((s) => s.backendKey))
 const peakSub = [...algoSubs].sort((a, b) => b.speedup_x - a.speedup_x)[0];
 const sm121Champ = algoSubs.find((s) => s.backendKey === "cuda_sm121" && s.is_champion);
 const activeChamps = algoSubs.filter((s) => s.is_champion);
-
-function parseGbps(raw: string): number {
-  const m = String(raw || "").match(/([0-9]+(?:\.[0-9]+)?)/);
-  return m ? Number.parseFloat(m[1]) : 0;
-}
 
 const peakBwSub = [...algoSubs].sort((a, b) => parseGbps(b.throughput) - parseGbps(a.throughput))[0];
 
@@ -110,18 +86,6 @@ const contributors = Array.from(contribMap.values()).sort(
   (a, b) => b.bestSpeedup - a.bestSpeedup || b.count - a.count
 );
 
-function formatSpeed(val: number): string {
-  if (val >= 100) return `${val.toFixed(0)}×`;
-  if (val >= 10) return `${val.toFixed(1)}×`;
-  return `${val.toFixed(2)}×`;
-}
-
-function formatLat(us: number): string {
-  if (us >= 10000) return `${(us / 1000).toFixed(1)} ms`;
-  if (us >= 1000) return `${(us / 1000).toFixed(2)} ms`;
-  return `${us.toFixed(2)} µs`;
-}
-
 function formatCtx(ctx: number): string {
   if (ctx >= 1024) return `${Math.round(ctx / 1024)}K`;
   return String(ctx);
@@ -146,39 +110,51 @@ const algoPayload = JSON.stringify({
     max_abs_err: s.max_abs_err,
     is_champion: Boolean(s.is_champion),
     authorSlug: s.authorSlug,
+    modelName: s.modelName,
     notes: s.notes,
   })),
   ctxPoints,
 });
 
 const defaultBenchCmd = `python3 scripts/bench.py --algo ${ch.algo} --backend ${sm121Champ ? "cuda_sm121" : "cpu"} --submission algorithms/${ch.algo}/backends/${sm121Champ ? "cuda_sm121/champion.cu" : "cpu/champion.c"}`;
+
+const canonicalPath = `/algo/${ch.algo}/`;
+const pageTitle = `${ch.title} - Kernel Arena`;
+const siteBase = Astro.site ?? new URL("https://olyno.github.io");
+const jsonLd = [
+  {
+    "@context": "https://schema.org",
+    "@type": "TechArticle",
+    "headline": ch.title,
+    "description": ch.subtitle,
+    "url": new URL(canonicalPath, siteBase).href,
+    "about": { "@type": "SoftwareSourceCode", "name": ch.algo, "codeRepository": "https://github.com/Olyno/kernel-arena" },
+    "dateModified": algoSubs[0]?.date,
+    "isPartOf": { "@type": "WebSite", "name": "Kernel Arena", "url": siteBase.href },
+  },
+  {
+    "@context": "https://schema.org",
+    "@type": "BreadcrumbList",
+    "itemListElement": [
+      { "@type": "ListItem", "position": 1, "name": "Kernel Arena", "item": new URL("/", siteBase).href },
+      { "@type": "ListItem", "position": 2, "name": ch.title, "item": new URL(canonicalPath, siteBase).href },
+    ],
+  },
+];
 ---
 
-<html lang="en">
-  <head>
-    <meta charset="utf-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
-    <title>{ch.title} — Kernel Arena</title>
-    <meta name="description" content={ch.subtitle} />
-  </head>
-  <body>
-    <header class="topbar">
-      <div class="container topbar-inner">
-        <a href="/" class="brand-mark">
-          <span class="brand-square" aria-hidden="true">KA</span>
-          <span>KERNEL ARENA</span>
-          <span class="brand-sub tnum">/ {ch.algo}</span>
-        </a>
-        <nav class="topbar-nav" aria-label="Subpage navigation">
-          <a href="/">&larr; All Algorithms</a>
-          <a href={`https://github.com/Olyno/kernel-arena/tree/main/algorithms/${ch.algo}`} target="_blank" rel="noreferrer">Source Tree &#8599;</a>
-          <a href="https://github.com/Olyno/kernel-arena" target="_blank" rel="noreferrer">GitHub &#8599;</a>
-        </nav>
-      </div>
-    </header>
-
-    <main>
+<BaseLayout
+  title={pageTitle}
+  description={ch.subtitle}
+  canonicalPath={canonicalPath}
+  jsonLd={jsonLd}
+  ogType="article"
+  brandSub={`/ ${ch.algo}`}
+  navItems={[
+    { href: "/", label: "← All Algorithms" },
+    { href: `https://github.com/Olyno/kernel-arena/tree/main/algorithms/${ch.algo}`, label: "Source Tree ↗", external: true },
+  ]}
+>
       <section class="hero-section">
         <div class="container">
           <div class="algo-sub-head">
@@ -203,7 +179,7 @@ const defaultBenchCmd = `python3 scripts/bench.py --algo ${ch.algo} --backend ${
             </div>
             <div class="kpi-card">
               <span class="kpi-label">Peak Bandwidth</span>
-              <span class="kpi-val tnum">{peakBwSub ? peakBwSub.throughput : "—"}</span>
+              <span class="kpi-val tnum">{peakBwSub ? peakBwSub.throughput : "-"}</span>
             </div>
             <div class="kpi-card">
               <span class="kpi-label">Contributions</span>
@@ -227,7 +203,7 @@ const defaultBenchCmd = `python3 scripts/bench.py --algo ${ch.algo} --backend ${
             <div>
               <h2 class="section-title">Improvement Over Time</h2>
               <p class="section-subtitle">
-                Chronological evolution across recorded runs for <code>{ch.algo}</code> — click a backend pill to filter or hover any point for full run telemetry.
+                Chronological evolution across recorded runs for <code>{ch.algo}</code> - click a backend pill to filter or hover any bar for full run telemetry.
               </p>
             </div>
             <div style="display: flex; flex-wrap: wrap; align-items: center; gap: 0.65rem;">
@@ -279,7 +255,7 @@ const defaultBenchCmd = `python3 scripts/bench.py --algo ${ch.algo} --backend ${
               <div>
                 <h2 class="section-title">SM121 Context-Length Scaling (64 &rarr; 256K)</h2>
                 <p class="section-subtitle">
-                  Measured on NVIDIA GB10 with <code>NIE_STRICT_PTX=1</code> (0 register spills) from 64 tokens through 256K tokens.
+                  Measured on NVIDIA GB10 under the arena's zero PTX register-spill gate. Latency (µs, log) - lower &amp; flatter = better scaling as context grows from 64 to 256K tokens.
                 </p>
               </div>
             </div>
@@ -314,8 +290,8 @@ const defaultBenchCmd = `python3 scripts/bench.py --algo ${ch.algo} --backend ${
                       {ctxPoints.map((pt) => (
                         <tr>
                           <td class="tnum"><strong>{formatCtx(pt.ctx)}</strong> ({pt.ctx.toLocaleString()})</td>
-                          <td class="num-col tnum">{pt.latency_us !== null ? formatLat(pt.latency_us) : "—"}</td>
-                          <td class="num-col tnum">{pt.gbps !== null ? `${pt.gbps} GB/s` : "—"}</td>
+                          <td class="num-col tnum">{pt.latency_us !== null ? formatLat(pt.latency_us) : "-"}</td>
+                          <td class="num-col tnum">{pt.gbps !== null ? `${pt.gbps} GB/s` : "-"}</td>
                           <td class="tnum" style="font-size: 0.74rem; color: var(--ink-muted);">
                             {pt.status === "ok" ? "0 spills" : pt.note ?? pt.status}
                           </td>
@@ -382,12 +358,6 @@ const defaultBenchCmd = `python3 scripts/bench.py --algo ${ch.algo} --backend ${
               <span class="kv-chip tnum">rel_l2: <strong>{ch.tolerances.rel_l2}</strong></span>
               <span class="kv-chip tnum">target: <strong>{ch.roofline_target}</strong></span>
             </div>
-
-            {ch.engine_sources && ch.engine_sources.length > 0 && (
-              <div class="detail-meta-links" style="margin-top: 0.85rem;">
-                <span>Engine Integration: {ch.engine_sources.map((src) => <code>{src}</code>)}</span>
-              </div>
-            )}
 
             <div class="detail-cmd-row" style="margin-top: 0.95rem;">
               <code class="cmd-code">{defaultBenchCmd}</code>
@@ -483,18 +453,12 @@ const defaultBenchCmd = `python3 scripts/bench.py --algo ${ch.algo} --backend ${
           </div>
         </div>
       </section>
-    </main>
-
-    <footer class="arena-footer">
-      <div class="container footer-inner">
-        <span><strong>KERNEL ARENA</strong> · <a href="/">Overview</a> · <a href="https://github.com/Olyno/kernel-arena" target="_blank" rel="noreferrer">github.com/Olyno/kernel-arena</a></span>
-        <span class="tnum">Spec &amp; CI Rules: <a href="https://github.com/Olyno/kernel-arena/blob/main/ADD_ALGORITHM.md" target="_blank" rel="noreferrer"><code>ADD_ALGORITHM.md</code></a></span>
-      </div>
-    </footer>
-
     <script type="application/json" id="algo-chart-payload" set:html={algoPayload} />
 
     <script>
+      import { BACKEND_INFO, formatLat as fmtLat, formatSpeed as fmtSpeed } from "../../lib/arena";
+      import { escapeHtml as esc, positionTip, renderBarTimeline, sampleDateLabels, svgEl } from "../../lib/charts";
+
       interface AlgoSub {
         id: string;
         subOrder: number;
@@ -519,15 +483,6 @@ const defaultBenchCmd = `python3 scripts/bench.py --algo ${ch.algo} --backend ${
         gbps: number | null;
       }
 
-      const BACKEND_INFO: Record<string, { label: string; color: string }> = {
-        cuda_sm121: { label: "SM121 (GB10)", color: "#FF4D00" },
-        cuda: { label: "CUDA", color: "#16A34A" },
-        rocm: { label: "ROCm", color: "#6D28D9" },
-        metal: { label: "Metal", color: "#0096C7" },
-        sycl: { label: "SYCL", color: "#2563EB" },
-        cpu: { label: "CPU", color: "#4B5563" },
-      };
-
       const rawEl = document.getElementById("algo-chart-payload");
       const parsed = rawEl ? JSON.parse(rawEl.textContent || "{}") : { title: "", subs: [], ctxPoints: [] };
       const allSubs: AlgoSub[] = parsed.subs || [];
@@ -535,48 +490,6 @@ const defaultBenchCmd = `python3 scripts/bench.py --algo ${ch.algo} --backend ${
 
       let chartMetric: "cumulative" | "latency" | "step" = "cumulative";
       let activeBackend = "All";
-
-      function esc(t: string): string {
-        return String(t).replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;").replaceAll('"', "&quot;");
-      }
-
-      function svgEl(tag: string, attrs: Record<string, string | number>, text?: string): SVGElement {
-        const el = document.createElementNS("http://www.w3.org/2000/svg", tag);
-        for (const [k, v] of Object.entries(attrs)) el.setAttribute(k, String(v));
-        if (text !== undefined) el.textContent = text;
-        return el;
-      }
-
-      function fmtLat(us: number): string {
-        if (us >= 10000) return `${(us / 1000).toFixed(1)} ms`;
-        if (us >= 1000) return `${(us / 1000).toFixed(2)} ms`;
-        return `${us.toFixed(2)} µs`;
-      }
-
-      function fmtSpeed(v: number): string {
-        if (v >= 100) return `${v.toFixed(0)}×`;
-        if (v >= 10) return `${v.toFixed(1)}×`;
-        return `${v.toFixed(2)}×`;
-      }
-
-      function positionTip(tip: HTMLElement, cx: number, cy: number, W: number, H: number, accent: string) {
-        tip.style.setProperty("--tip-accent", accent);
-        tip.hidden = false;
-        const xPct = (cx / W) * 100;
-        const yPct = (cy / H) * 100;
-        if (xPct > 58) {
-          tip.style.left = "auto";
-          tip.style.right = `${Math.max(2, 100 - xPct + 2)}%`;
-        } else {
-          tip.style.right = "auto";
-          tip.style.left = `${Math.max(2, xPct + 2)}%`;
-        }
-        if (yPct < 38) {
-          tip.style.top = `${Math.min(68, yPct + 6)}%`;
-        } else {
-          tip.style.top = `${Math.max(4, yPct - 34)}%`;
-        }
-      }
 
       // Per-backend baseline latency (slowest initial baseline recorded on hardware) for Cumulative Speedup
       const baselineLatByBackend = new Map<string, number>();
@@ -598,8 +511,6 @@ const defaultBenchCmd = `python3 scripts/bench.py --algo ${ch.algo} --backend ${
         const svg = document.getElementById("algo-timeline-svg") as SVGSVGElement | null;
         const tip = document.getElementById("algo-timeline-tip");
         if (!svg) return;
-        svg.innerHTML = "";
-        if (tip) tip.hidden = true;
 
         const pts = activeBackend === "All" ? allSubs : allSubs.filter((s) => s.backendKey === activeBackend);
         const W = 820;
@@ -610,21 +521,14 @@ const defaultBenchCmd = `python3 scripts/bench.py --algo ${ch.algo} --backend ${
         const PAD_B = 42;
         const PW = W - PAD_L - PAD_R;
         const PH = H - PAD_T - PAD_B;
-
-        if (pts.length === 0) {
-          svg.appendChild(svgEl("text", { x: W / 2, y: H / 2, "text-anchor": "middle", fill: "#52525B", "font-size": 14 }, "No runs match the selected backend filter."));
-          return;
-        }
-
-        const nSpan = Math.max(pts.length - 1, 1);
-        const xAt = (i: number) => (pts.length === 1 ? PAD_L + PW * 0.5 : PAD_L + (i / nSpan) * PW);
         const values = pts.map(valForMetric);
 
         let yAt: (v: number) => number;
+        let ticks: Array<{ v: number; label: string; strong?: boolean }> = [];
         if (chartMetric === "latency") {
           const logs = values.map((v) => Math.log10(Math.max(v, 0.1)));
-          const yMin = Math.floor(Math.min(...logs) * 2) / 2;
-          const yMax = Math.ceil(Math.max(...logs) * 2) / 2;
+          const yMin = logs.length > 0 ? Math.floor(Math.min(...logs) * 2) / 2 : 0;
+          const yMax = logs.length > 0 ? Math.ceil(Math.max(...logs) * 2) / 2 : 1;
           const span = Math.max(yMax - yMin, 0.5);
           yAt = (v: number) => PAD_T + PH - ((Math.log10(Math.max(v, 0.1)) - yMin) / span) * PH;
 
@@ -635,9 +539,7 @@ const defaultBenchCmd = `python3 scripts/bench.py --algo ${ch.algo} --backend ${
               const tick = Math.pow(10, e) * mult;
               const l = Math.log10(tick);
               if (l < yMin - 0.05 || l > yMax + 0.05) return;
-              const y = yAt(tick);
-              svg.appendChild(svgEl("line", { x1: PAD_L, y1: y.toFixed(1), x2: W - PAD_R, y2: y.toFixed(1), stroke: "#E4E4E7", "stroke-width": 1, "stroke-dasharray": "4 4" }));
-              svg.appendChild(svgEl("text", { x: PAD_L - 10, y: (y + 4).toFixed(1), "text-anchor": "end", fill: "#52525B", "font-family": "monospace", "font-size": 10.5 }, tick >= 1000 ? `${tick / 1000}ms` : `${tick}µs`));
+              ticks.push({ v: tick, label: tick >= 1000 ? `${tick / 1000}ms` : `${tick}µs` });
             });
           }
         } else {
@@ -647,59 +549,40 @@ const defaultBenchCmd = `python3 scripts/bench.py --algo ${ch.algo} --backend ${
           const maxLog = Math.max(Math.log10(maxV) * 1.08, minLog + 0.35);
           yAt = (v: number) => PAD_T + PH - ((Math.log10(Math.max(v, 0.1)) - minLog) / (maxLog - minLog)) * PH;
 
-          const ticks = [0.5, 1, 1.5, 2, 3, 5, 10, 25, 50, 100, 250, 1000, 2500].filter((t) => Math.log10(t) >= minLog - 0.02 && Math.log10(t) <= maxLog + 0.02);
-          ticks.forEach((tick) => {
-            const y = yAt(tick);
-            svg.appendChild(svgEl("line", { x1: PAD_L, y1: y.toFixed(1), x2: W - PAD_R, y2: y.toFixed(1), stroke: tick === 1 ? "#111111" : "#E4E4E7", "stroke-width": tick === 1 ? 1.5 : 1, "stroke-dasharray": tick === 1 ? "" : "4 4" }));
-            svg.appendChild(svgEl("text", { x: PAD_L - 10, y: (y + 4).toFixed(1), "text-anchor": "end", fill: "#52525B", "font-family": "monospace", "font-size": 11 }, `${tick}×`));
-          });
+          ticks = [0.5, 1, 1.5, 2, 3, 5, 10, 25, 50, 100, 250, 1000, 2500]
+            .filter((t) => Math.log10(t) >= minLog - 0.02 && Math.log10(t) <= maxLog + 0.02)
+            .map((t) => ({ v: t, label: `${t}×`, strong: t === 1 }));
         }
 
-        // Draw crisp polyline per visible backend whenever >= 2 chronological points exist (never extend to right edge)
-        const visibleBackends = Array.from(new Set(pts.map((p) => p.backendKey)));
-        visibleBackends.forEach((bk) => {
-          const color = BACKEND_INFO[bk]?.color ?? "#111111";
-          const lineCoords: string[] = [];
-          pts.forEach((p, idx) => {
-            if (p.backendKey === bk) {
-              lineCoords.push(`${xAt(idx).toFixed(1)},${yAt(values[idx]).toFixed(1)}`);
-            }
-          });
-          if (lineCoords.length >= 2) {
-            svg.appendChild(
-              svgEl("polyline", {
-                fill: "none",
-                stroke: color,
-                "stroke-width": 2.6,
-                "stroke-linejoin": "round",
-                "stroke-linecap": "round",
-                points: lineCoords.join(" "),
-              })
-            );
-          }
-        });
+        const slotW = PW / Math.max(pts.length, 1);
+        const xCenter = (i: number) => PAD_L + slotW * (i + 0.5);
 
-        pts.forEach((p, idx) => {
-          const cx = xAt(idx);
-          const cy = yAt(values[idx]);
-          const meta = BACKEND_INFO[p.backendKey] ?? { label: p.backendKey, color: "#111111" };
-          const cumGain = baselineLatByBackend.get(p.backendKey) && p.latency_us > 0
-            ? (baselineLatByBackend.get(p.backendKey)! / p.latency_us)
-            : p.speedup_x;
-          const g = svgEl("g", { class: "scatter-node", tabindex: 0 });
-          g.appendChild(
-            svgEl("circle", {
-              cx: cx.toFixed(1),
-              cy: cy.toFixed(1),
-              r: p.is_champion ? 6 : 4.8,
-              fill: meta.color,
-              stroke: "#FFFFFF",
-              "stroke-width": 1.6,
-            })
-          );
-          const showTip = () => {
-            if (!tip) return;
-            tip.innerHTML = `
+        renderBarTimeline(svg, {
+          W,
+          H,
+          padL: PAD_L,
+          padR: PAD_R,
+          padT: PAD_T,
+          padB: PAD_B,
+          floorY: PAD_T + PH,
+          yAt,
+          ticks,
+          tip,
+          emptyText: "No runs match the selected backend filter.",
+          dateLabels: pts.length > 0 ? sampleDateLabels(pts.length, 4, xCenter, (i) => pts[i].date) : [],
+          bars: pts.map((p, idx) => {
+            const meta = BACKEND_INFO[p.backendKey] ?? { label: p.backendKey, color: "#111111" };
+            const cumGain = baselineLatByBackend.get(p.backendKey) && p.latency_us > 0
+              ? (baselineLatByBackend.get(p.backendKey)! / p.latency_us)
+              : p.speedup_x;
+            return {
+              value: values[idx],
+              color: meta.color,
+              accent: meta.color,
+              onClick: () => {
+                window.location.href = `/contributor/${p.authorSlug}/`;
+              },
+              tipHtml: () => `
               <div class="tip-head">
                 <span class="tip-title">${esc(parsed.title)}</span>
                 <span class="tip-badges">
@@ -714,22 +597,10 @@ const defaultBenchCmd = `python3 scripts/bench.py --algo ${ch.algo} --backend ${
                 <div class="tip-kv"><span>Cum. vs Base</span><strong>${fmtSpeed(cumGain)}</strong></div>
               </div>
               <div class="tip-footer"><span>@${esc(p.authorSlug)}${p.modelName ? ` (${esc(p.modelName)})` : ""} · ${esc(p.id)}</span><span>${esc(p.date)}</span></div>
-              <div class="tip-note">${esc(p.notes)}</div>`;
-            positionTip(tip, cx, cy, W, H, meta.color);
-          };
-          g.addEventListener("mouseenter", showTip);
-          g.addEventListener("focus", showTip);
-          g.addEventListener("mouseleave", () => { if (tip) tip.hidden = true; });
-          g.addEventListener("click", () => { window.location.href = `/contributor/${p.authorSlug}/`; });
-          svg.appendChild(g);
+              <div class="tip-note">${esc(p.notes)}</div>`,
+            };
+          }),
         });
-
-        const labelCount = Math.min(4, pts.length);
-        for (let k = 0; k < labelCount; k++) {
-          const idx = labelCount === 1 ? 0 : Math.round((k / (labelCount - 1)) * (pts.length - 1));
-          const anchor = pts.length === 1 ? "middle" : k === 0 ? "start" : k === labelCount - 1 ? "end" : "middle";
-          svg.appendChild(svgEl("text", { x: xAt(idx).toFixed(1), y: H - 12, "text-anchor": anchor, fill: "#52525B", "font-family": "monospace", "font-size": 11 }, pts[idx].date));
-        }
       }
 
       function renderCtxChart() {
@@ -775,6 +646,24 @@ const defaultBenchCmd = `python3 scripts/bench.py --algo ${ch.algo} --backend ${
           svg.appendChild(svgEl("polyline", { fill: "none", stroke: "#FF4D00", "stroke-width": 2.6, "stroke-linejoin": "round", points: poly }));
         }
 
+        // Explicit axis titles
+        svg.appendChild(svgEl("text", { x: PAD_L + PW / 2, y: H - 1, "text-anchor": "middle", fill: "#18181B", "font-size": 10.5, "font-weight": 700 }, "Context Length (tokens, log)"));
+        svg.appendChild(
+          svgEl(
+            "text",
+            {
+              x: 14,
+              y: PAD_T + PH / 2,
+              "text-anchor": "middle",
+              fill: "#18181B",
+              "font-size": 10.5,
+              "font-weight": 700,
+              transform: `rotate(-90 14 ${PAD_T + PH / 2})`,
+            },
+            "Latency (µs, log)"
+          )
+        );
+
         valid.forEach((pt) => {
           const cx = xAt(pt.ctx);
           const cy = yAt(pt.latency_us ?? 1);
@@ -790,11 +679,11 @@ const defaultBenchCmd = `python3 scripts/bench.py --algo ${ch.algo} --backend ${
               <div class="tip-grid">
                 <div class="tip-kv"><span>Context</span><strong>${pt.ctx.toLocaleString()} tok</strong></div>
                 <div class="tip-kv"><span>Latency</span><strong>${fmtLat(pt.latency_us ?? 0)}</strong></div>
-                <div class="tip-kv"><span>Bandwidth</span><strong>${pt.gbps !== null ? `${pt.gbps} GB/s` : "—"}</strong></div>
+                <div class="tip-kv"><span>Bandwidth</span><strong>${pt.gbps !== null ? `${pt.gbps} GB/s` : "-"}</strong></div>
                 <div class="tip-kv"><span>PTX Spills</span><strong>0 bytes</strong></div>
               </div>
-              <div class="tip-footer"><span>SM121 (GB10)</span><span>NIE_STRICT_PTX=1</span></div>`;
-            positionTip(tip, cx, cy, W, H, "#FF4D00");
+              <div class="tip-footer"><span>SM121 (GB10)</span><span>0 PTX spills gate</span></div>`;
+            positionTip(tip, (cx / W) * 100, (cy / H) * 100, "#FF4D00");
           };
           g.addEventListener("mouseenter", showTip);
           g.addEventListener("focus", showTip);
@@ -893,5 +782,4 @@ const defaultBenchCmd = `python3 scripts/bench.py --algo ${ch.algo} --backend ${
       renderCtxChart();
       sortSubTable();
     </script>
-  </body>
-</html>
+</BaseLayout>

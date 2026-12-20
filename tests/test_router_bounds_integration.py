@@ -5,7 +5,7 @@ reference). This module pins the bounds fix from three independent angles in one
 session:
 
 1. Same-path bit-for-bit identity against the frozen pre-fix kernel (``git show`` at
-   an immutable revision, kernel body untouched) — identical inputs, device and
+   an immutable revision, kernel body untouched) - identical inputs, device and
    compiler settings. The float4 and scalar paths distribute a row across lanes
    differently, so the softmax normalization groups sums differently and the two
    paths legitimately differ by up to one ULP; bit identity is therefore demanded
@@ -15,7 +15,7 @@ session:
    the trusted scalar path (guarded on both kernels, byte-identical source below
    the load) anchors every other width end to end.
 2. The unchanged C99 oracle (backends/cpu/champion.c, compiled verbatim) for exact
-   selected IDs, tie order and bounded weight agreement — tolerances alone never
+   selected IDs, tie order and bounded weight agreement - tolerances alone never
    certify a result here; the bit lattice above does.
 3. compute-sanitizer memcheck over single and last rows at experts {4,60,64,124,128}
    and non-vector widths {63,127}, with exact-size (no-slop) allocations, plus zero

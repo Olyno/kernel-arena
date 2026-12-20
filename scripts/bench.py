@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Portable head-to-head benchmark & correctness verifier for Kernel Arena.
 
-Arena-First Kernel Policy:
+Kernel Arena contribution policy:
 - Accepts ONLY kernel-language submissions (.cu, .cuh, .c, .hip, .metal, .comp, .hpp).
 - Rejects Python (.py) or other non-kernel-language submissions.
 - Compiles & runs the C99 oracle (backends/cpu/champion.c) and benchmarks the challenger
@@ -1433,7 +1433,7 @@ def generate_cuda_runner_source(
     ])
 
     # Parity replay: one unmeasured launch on freshly allocated, deterministically refilled
-    # inputs at the timing shape, outputs copied bitwise to host. No CUDA events anywhere —
+    # inputs at the timing shape, outputs copied bitwise to host. No CUDA events anywhere -
     # the replay never sits inside a timed region and never shares buffers with timing.
     parity_params: list[str] = []
     for idx, arg in scalar_args:
@@ -2754,30 +2754,34 @@ def run_benchmark(
 def run_sync_check(arena_root: Path = ARENA_ROOT, repo_root: Path = REPO_ROOT) -> dict[str, Any]:
     algos = discover_algorithms(arena_root)
     errors: list[str] = []
+    engine_tree_present = (repo_root / "engine").is_dir()
 
     for sub_dir in (arena_root / "algorithms", arena_root / "submissions"):
-        if sub_dir.exists():
-            for py_file in sorted(sub_dir.rglob("*.py")):
-                errors.append(f"Disallowed Python file under {sub_dir.name}/: {py_file.relative_to(arena_root)}")
+        if not sub_dir.exists():
+            continue
+
+        for py_file in sorted(sub_dir.rglob("*.py")):
+            errors.append(f"Disallowed Python file under {sub_dir.name}/: {py_file.relative_to(arena_root)}")
 
     for entry in algos:
         algo_name = entry["algo"]
         spec = entry["spec"]
         algo_dir: Path = entry["dir"]
-        sources = spec.get("engine_sources", [])
-        if not sources:
-            errors.append(f"{algo_name}: missing non-empty 'engine_sources'")
-        for rel in sources:
-            src_path = repo_root / rel
-            if not src_path.exists():
-                errors.append(f"{algo_name}: missing engine_source '{rel}'")
 
-        for b in spec.get("target_backends", []):
-            champ_name = BACKEND_CHAMPION_FILE.get(b)
+        # engine_sources is optional metadata; its paths only resolve next to a full
+        # workspace clone, so standalone clones skip the existence check entirely.
+        if engine_tree_present:
+            for rel in spec.get("engine_sources", []):
+                if not (repo_root / rel).exists():
+                    errors.append(f"{algo_name}: missing engine_source '{rel}'")
+
+        for backend in spec.get("target_backends", []):
+            champ_name = BACKEND_CHAMPION_FILE.get(backend)
             if not champ_name:
-                errors.append(f"{algo_name}: unknown target_backend '{b}'")
+                errors.append(f"{algo_name}: unknown target_backend '{backend}'")
                 continue
-            champ_path = algo_dir / "backends" / b / champ_name
+
+            champ_path = algo_dir / "backends" / backend / champ_name
             if not champ_path.exists():
                 errors.append(f"{algo_name}: missing champion file {champ_path.relative_to(arena_root)}")
 
@@ -2999,8 +3003,8 @@ def _run_remote_benchmark(
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Kernel Arena head-to-head benchmark & verifier")
-    parser.add_argument("--list", action="store_true", help="List all registered engine algorithms and backends")
-    parser.add_argument("--sync-check", action="store_true", help="Verify all engine_sources and champion files exist")
+    parser.add_argument("--list", action="store_true", help="List all registered arena algorithms and backends")
+    parser.add_argument("--sync-check", action="store_true", help="Verify champion files exist (engine_sources checked only next to an engine tree)")
     parser.add_argument(
         "--algo",
         "--challenge",

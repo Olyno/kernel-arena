@@ -2,9 +2,9 @@
 
 Companion to ``tests/test_decode_bounds.py`` (which owns the nvcc + Compute Sanitizer
 runner and the single-binary bounds sweep). This module keeps the *whole* comparison
-chain real — the live SM121 champion, the frozen pre-bounds-fix champion read straight
+chain real - the live SM121 champion, the frozen pre-bounds-fix champion read straight
 from the immutable revision below, the untouched C99 oracle and an independent scalar
-reference — and adds what the sibling test does not check:
+reference - and adds what the sibling test does not check:
 
 * **Bit-for-bit parity on the previously-valid domain.** Every case whose head dimension
   was already inside the pre-fix register budget (``D <= 128``) is executed by both the
@@ -18,7 +18,7 @@ reference — and adds what the sibling test does not check:
   scalar reference), never against a pre-fix read.
 * **Guard domain.** Out-of-contract geometry (``D == 0``, ``D > 256``, ``KV_heads == 0``,
   ``Q_heads < KV_heads``) must leave the output buffer byte-identical to its sentinel
-  fill while staying memcheck-clean — the absence of an invalid read is asserted, not
+  fill while staying memcheck-clean - the absence of an invalid read is asserted, not
   assumed.
 * **No silent skips.** The matrix size, the device identity (SM121 / compute 12.1), the
   ptxas spill report and the Compute Sanitizer summary are all asserted; under

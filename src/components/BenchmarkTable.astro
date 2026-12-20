@@ -1,4 +1,7 @@
 ---
+import GlobalFilterBar from "./GlobalFilterBar.astro";
+import { BACKEND_INFO, formatLat, formatSpeed, normalizeUser, subOrderNum } from "../lib/arena";
+
 interface ChallengeItem {
   id: string;
   algo: string;
@@ -49,26 +52,6 @@ interface Props {
 
 const { challenges, submissions } = Astro.props;
 
-const BACKEND_LABEL: Record<string, string> = {
-  cuda_sm121: "SM121 · GB10",
-  cuda: "CUDA",
-  rocm: "ROCm",
-  metal: "Metal",
-  sycl: "SYCL",
-  cpu: "CPU",
-};
-
-const normalizeUser = (raw: string) => {
-  const c = (raw || "Olyno").trim();
-  if (c === "@engine-champion" || c === "@Olyno" || c === "Olyno") return "Olyno";
-  return c.replace(/^@+/, "");
-};
-
-const subOrderNum = (id: string) => {
-  const m = String(id || "").match(/(\d+)/);
-  return m ? Number.parseInt(m[1], 10) : 0;
-};
-
 const AUTHOR_OPTIONS = Array.from(new Set(submissions.map((s) => normalizeUser(s.owner || s.contributor)))).sort();
 const MODEL_OPTIONS = Array.from(new Set(submissions.map((s) => (s.model || "").trim()).filter(Boolean))).sort();
 const HAS_UNMODELED = submissions.some((s) => !(s.model || "").trim());
@@ -85,7 +68,7 @@ for (const s of submissions) {
   const list = backendRosterByChallenge.get(s.challenge) ?? [];
   list.push({
     backend: s.backend.toLowerCase(),
-    label: BACKEND_LABEL[s.backend.toLowerCase()] ?? s.backend,
+    label: BACKEND_INFO[s.backend.toLowerCase()]?.label ?? s.backend,
     hardware: s.hardware,
     latency_us: s.latency_us,
     throughput: s.throughput,
@@ -108,32 +91,7 @@ for (const c of challenges) {
   }
 }
 
-const CATEGORY_OPTIONS = [
-  { id: "All", label: "All Categories" },
-  { id: "gemm", label: "GEMM" },
-  { id: "moe", label: "MoE" },
-  { id: "attention", label: "Attention" },
-  { id: "recurrence", label: "Recurrence" },
-  { id: "norms", label: "Norms" },
-  { id: "sampling", label: "Sampling" },
-  { id: "quantization", label: "Quantization" },
-  { id: "spec", label: "Speculative" },
-  { id: "vision_media", label: "Vision" },
-];
-
 const peakLog = Math.log10(Math.max(...sortedAll.map((s) => Math.max(s.speedup_x, 1)), 2));
-
-function formatSpeed(val: number): string {
-  if (val >= 100) return `${val.toFixed(0)}×`;
-  if (val >= 10) return `${val.toFixed(1)}×`;
-  return `${val.toFixed(2)}×`;
-}
-
-function formatLat(us: number): string {
-  if (us >= 10000) return `${(us / 1000).toFixed(1)} ms`;
-  if (us >= 1000) return `${(us / 1000).toFixed(2)} ms`;
-  return `${us.toFixed(2)} µs`;
-}
 ---
 
 <section id="benchmarks" class="section-band">
@@ -157,66 +115,14 @@ function formatLat(us: number): string {
     </div>
 
     <div class="aa-panel table-shell">
-      <div class="inline-filter-bar table-filter-bar" role="region" aria-label="Leaderboard global filters">
-        <div class="inline-filter-controls">
-          <label class="filter-select-wrap">
-            <span>Backend</span>
-            <select class="filter-select" data-backend-select aria-label="Filter leaderboard by backend">
-              <option value="All">All Backends</option>
-              <option value="cuda_sm121">SM121 (DGX Spark)</option>
-              <option value="cuda">CUDA</option>
-              <option value="rocm">ROCm</option>
-              <option value="metal">Metal</option>
-              <option value="cpu">CPU</option>
-            </select>
-          </label>
-
-          <label class="filter-select-wrap">
-            <span>Category</span>
-            <select class="filter-select" data-category-select aria-label="Filter leaderboard by category">
-              {CATEGORY_OPTIONS.map((opt) => (
-                <option value={opt.id}>{opt.label}</option>
-              ))}
-            </select>
-          </label>
-
-          <label class="filter-select-wrap">
-            <span>Owner</span>
-            <select class="filter-select" data-author-select aria-label="Filter leaderboard by owner">
-              <option value="All">All Owners</option>
-              {AUTHOR_OPTIONS.map((u) => (
-                <option value={u}>@{u}</option>
-              ))}
-            </select>
-          </label>
-
-          <label class="filter-select-wrap">
-            <span>Model</span>
-            <select class="filter-select" data-model-select aria-label="Filter leaderboard by model">
-              <option value="All">All Models</option>
-              {MODEL_OPTIONS.map((m) => (
-                <option value={m}>{m}</option>
-              ))}
-              {HAS_UNMODELED && <option value="__none__">No model (Human)</option>}
-            </select>
-          </label>
-
-          <button type="button" class="prio-toggle" data-sm121-toggle aria-pressed="false">
-            <span class="dot" style="background: #FF4D00;"></span>
-            SM121 Priority Only
-          </button>
-
-          <label class="search-box" aria-label="Search kernels in leaderboard">
-            <svg viewBox="0 0 20 20" width="15" height="15" aria-hidden="true">
-              <circle cx="8.5" cy="8.5" r="5.5" fill="none" stroke="currentColor" stroke-width="1.8" />
-              <line x1="12.5" y1="12.5" x2="17" y2="17" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" />
-            </svg>
-            <input type="search" data-search-input placeholder="Search kernel or domain..." autocomplete="off" />
-          </label>
-        </div>
-
-        <div class="active-filters-slot" data-active-filters></div>
-      </div>
+      <GlobalFilterBar
+        authorOptions={AUTHOR_OPTIONS}
+        modelOptions={MODEL_OPTIONS}
+        hasUnmodeled={HAS_UNMODELED}
+        extraClass="table-filter-bar"
+        regionLabel="Leaderboard global filters"
+        searchPlaceholder="Search kernel or domain..."
+      />
 
       <div class="table-meta-bar">
         <span id="table-row-counter" class="tnum">Showing {challenges.length} primary SM121 champions</span>
@@ -285,7 +191,7 @@ function formatLat(us: number): string {
                     aria-expanded="false"
                     tabindex="0"
                   >
-                    <td class="col-rank tnum rank-cell">—</td>
+                    <td class="col-rank tnum rank-cell">-</td>
                     <td>
                       <div class="algo-cell">
                         <a
@@ -307,7 +213,7 @@ function formatLat(us: number): string {
                     <td>
                       <div class="backend-cell">
                         <span class={`backend-dot b-${bKey}`}></span>
-                        <span class="tnum">{BACKEND_LABEL[bKey] ?? row.backend}</span>
+                        <span class="tnum">{BACKEND_INFO[bKey]?.label ?? row.backend}</span>
                       </div>
                     </td>
                     <td>
@@ -338,7 +244,7 @@ function formatLat(us: number): string {
                       <div class="detail-drawer">
                         <div class="detail-grid">
                           <div class="detail-block">
-                            <h4>Specification &amp; Tolerances</h4>
+                            <h3>Specification &amp; Tolerances</h3>
                             <p class="detail-desc">{ch?.subtitle ?? row.notes}</p>
                             <div class="kv-chips">
                               {geomEntries.map(([k, v]) => (
@@ -355,7 +261,7 @@ function formatLat(us: number): string {
                           </div>
 
                           <div class="detail-block">
-                            <h4>Active Backend Champions</h4>
+                            <h3>Active Backend Champions</h3>
                             <div class="backend-roster">
                               {roster.map((item) => (
                                 <div class="roster-chip">
@@ -388,9 +294,6 @@ function formatLat(us: number): string {
                                 </a>
                               </span>
                               <span>Date: <span class="tnum">{row.date}</span></span>
-                              {ch?.engine_sources && ch.engine_sources.length > 0 && (
-                                <span>Engine: <code>{ch.engine_sources[0]}</code></span>
-                              )}
                             </div>
                           </div>
                         </div>

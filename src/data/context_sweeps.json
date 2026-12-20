@@ -1,4 +1,8 @@
 {
+  "metadata": {
+    "hardware": "NVIDIA GB10 (SM121, 121.69 GiB UMA)",
+    "model_note": "Reference MoE engine sweep (model identifier not recorded in historical sweep)"
+  },
   "algo_sweeps": {
     "attention/qsa_decode": [
       {

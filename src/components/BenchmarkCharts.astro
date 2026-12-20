@@ -1,4 +1,7 @@
 ---
+import GlobalFilterBar from "./GlobalFilterBar.astro";
+import { BACKEND_INFO, CATEGORY_OPTIONS, normalizeUser, parseGbps, subOrderNum } from "../lib/arena";
+
 interface ChallengeItem {
   id: string;
   algo: string;
@@ -51,22 +54,6 @@ interface Props {
 
 const { challenges, submissions, history } = Astro.props;
 
-function parseGbps(raw: string): number {
-  const m = String(raw || "").match(/([0-9]+(?:\.[0-9]+)?)/);
-  return m ? Number.parseFloat(m[1]) : 0;
-}
-
-const normalizeUser = (raw: string) => {
-  const c = (raw || "Olyno").trim();
-  if (c === "@engine-champion" || c === "@Olyno" || c === "Olyno") return "Olyno";
-  return c.replace(/^@+/, "");
-};
-
-const subOrderNum = (id: string) => {
-  const m = String(id || "").match(/(\d+)/);
-  return m ? Number.parseInt(m[1], 10) : 0;
-};
-
 const titleById = Object.fromEntries(challenges.map((c) => [c.id, c.title]));
 
 const cleanSubs = submissions.map((s) => ({
@@ -117,26 +104,7 @@ const defaultBars = cleanSubs
 
 const maxLogSpeed = Math.log10(Math.max(...defaultBars.map((b) => Math.max(b.speedup_x, 1)), 2));
 
-const BACKEND_SUMMARY = [
-  { id: "cuda_sm121", label: "SM121 (GB10)", color: "#FF4D00" },
-  { id: "cuda", label: "CUDA", color: "#16A34A" },
-  { id: "rocm", label: "ROCm", color: "#6D28D9" },
-  { id: "metal", label: "Metal", color: "#0096C7" },
-  { id: "cpu", label: "CPU", color: "#4B5563" },
-];
-
-const CATEGORY_OPTIONS = [
-  { id: "All", label: "All Categories" },
-  { id: "gemm", label: "GEMM" },
-  { id: "moe", label: "MoE" },
-  { id: "attention", label: "Attention" },
-  { id: "recurrence", label: "Recurrence" },
-  { id: "norms", label: "Norms" },
-  { id: "sampling", label: "Sampling" },
-  { id: "quantization", label: "Quantization" },
-  { id: "spec", label: "Speculative" },
-  { id: "vision_media", label: "Vision" },
-];
+const BACKEND_SUMMARY = ["cuda_sm121", "cuda", "rocm", "metal", "cpu"].map((id) => ({ id, ...BACKEND_INFO[id] }));
 
 const peakLogDenominator = Math.log10(
   Math.max(...cleanSubs.filter((s) => s.is_champion).map((s) => Math.max(s.speedup_x, 1)), 2)
@@ -163,7 +131,7 @@ const payload = JSON.stringify({ subs: cleanSubs, history: cleanHistory, backend
       <div>
         <h2 class="section-title">Performance Overview</h2>
         <p class="section-subtitle">
-          Logarithmic comparison across all verified engine kernels — click any backend card below or use the inline graph filters to slice every chart and the leaderboard together.
+          Logarithmic comparison across all verified kernels - click any backend card below or use the inline graph filters to slice every chart and the leaderboard together.
         </p>
       </div>
       <div class="backend-summary-strip" role="group" aria-label="Filter all charts by backend">
@@ -234,66 +202,13 @@ const payload = JSON.stringify({ subs: cleanSubs, history: cleanHistory, backend
       </div>
 
       <!-- Inline Global Filter Bar inside Performance Overview -->
-      <div class="inline-filter-bar" role="region" aria-label="Global graph filters">
-        <div class="inline-filter-controls">
-          <label class="filter-select-wrap">
-            <span>Backend</span>
-            <select class="filter-select" data-backend-select aria-label="Filter by backend">
-              <option value="All">All Backends</option>
-              <option value="cuda_sm121">SM121 (DGX Spark)</option>
-              <option value="cuda">CUDA</option>
-              <option value="rocm">ROCm</option>
-              <option value="metal">Metal</option>
-              <option value="cpu">CPU</option>
-            </select>
-          </label>
-
-          <label class="filter-select-wrap">
-            <span>Category</span>
-            <select class="filter-select" data-category-select aria-label="Filter by category">
-              {CATEGORY_OPTIONS.map((opt) => (
-                <option value={opt.id}>{opt.label}</option>
-              ))}
-            </select>
-          </label>
-
-          <label class="filter-select-wrap">
-            <span>Owner</span>
-            <select class="filter-select" data-author-select aria-label="Filter by owner">
-              <option value="All">All Owners</option>
-              {AUTHOR_OPTIONS.map((u) => (
-                <option value={u}>@{u}</option>
-              ))}
-            </select>
-          </label>
-
-          <label class="filter-select-wrap">
-            <span>Model</span>
-            <select class="filter-select" data-model-select aria-label="Filter by model">
-              <option value="All">All Models</option>
-              {MODEL_OPTIONS.map((m) => (
-                <option value={m}>{m}</option>
-              ))}
-              {HAS_UNMODELED && <option value="__none__">No model (Human)</option>}
-            </select>
-          </label>
-
-          <button type="button" class="prio-toggle" data-sm121-toggle aria-pressed="false">
-            <span class="dot" style="background: #FF4D00;"></span>
-            SM121 Priority Only
-          </button>
-
-          <label class="search-box" aria-label="Search kernels">
-            <svg viewBox="0 0 20 20" width="15" height="15" aria-hidden="true">
-              <circle cx="8.5" cy="8.5" r="5.5" fill="none" stroke="currentColor" stroke-width="1.8" />
-              <line x1="12.5" y1="12.5" x2="17" y2="17" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" />
-            </svg>
-            <input type="search" data-search-input placeholder="Search kernel..." autocomplete="off" />
-          </label>
-        </div>
-
-        <div class="active-filters-slot" data-active-filters></div>
-      </div>
+      <GlobalFilterBar
+        authorOptions={AUTHOR_OPTIONS}
+        modelOptions={MODEL_OPTIONS}
+        hasUnmodeled={HAS_UNMODELED}
+        regionLabel="Global graph filters"
+        searchPlaceholder="Search kernel..."
+      />
 
       <!-- TAB 1: Horizontal Champion Comparison Bars -->
       <div class="chart-pane is-active" data-chart-pane="bars" role="tabpanel">
@@ -341,7 +256,7 @@ const payload = JSON.stringify({ subs: cleanSubs, history: cleanHistory, backend
       <!-- TAB 2: Log-Log Scatter (Latency us vs Throughput GB/s) with Optimal & Bottleneck Quadrants -->
       <div class="chart-pane" data-chart-pane="scatter" role="tabpanel" hidden>
         <div class="chart-subnote">
-          <span>Roofline Quadrants — Optimal performance resides top-left (low latency, high bandwidth); bottleneck kernels sit bottom-right</span>
+          <span>Roofline Quadrants - Optimal performance resides top-left (low latency, high bandwidth); bottleneck kernels sit bottom-right</span>
         </div>
         <div class="svg-stage">
           <svg
@@ -359,7 +274,7 @@ const payload = JSON.stringify({ subs: cleanSubs, history: cleanHistory, backend
       <!-- TAB 3: Log-Scale Progress Timeline -->
       <div class="chart-pane" data-chart-pane="timeline" role="tabpanel" hidden>
         <div class="chart-subnote">
-          <span>Verified peak progression over time (log₁₀ speedup scale; flat baseline-only series shown as single points)</span>
+          <span>Verified peak progression over time (log₁₀ speedup scale · each verified run is one discrete column)</span>
           <span class="legend-inline">
             <button type="button" class="legend-chip" data-backend-card="cuda_sm121" aria-pressed="false"><i class="dot" style="background: #FF4D00;"></i>SM121 (GB10)</button>
             <button type="button" class="legend-chip" data-backend-card="cuda" aria-pressed="false"><i class="dot" style="background: #16A34A;"></i>CUDA</button>
@@ -395,7 +310,7 @@ const payload = JSON.stringify({ subs: cleanSubs, history: cleanHistory, backend
       <!-- TAB 5: Cross-Backend Matrix -->
       <div class="chart-pane" data-chart-pane="matrix" role="tabpanel" hidden>
         <div class="chart-subnote">
-          <span>Side-by-side backend comparison per kernel — switch Speedup / Throughput / Latency above or click any cluster for its subpage</span>
+          <span>Side-by-side backend comparison per kernel - switch Speedup / Throughput / Latency above or click any cluster for its subpage</span>
           <span class="legend-inline">
             <button type="button" class="legend-chip" data-backend-card="cuda_sm121" aria-pressed="false"><i class="dot" style="background: #FF4D00;"></i>SM121</button>
             <button type="button" class="legend-chip" data-backend-card="cuda" aria-pressed="false"><i class="dot" style="background: #16A34A;"></i>CUDA</button>
@@ -420,7 +335,7 @@ const payload = JSON.stringify({ subs: cleanSubs, history: cleanHistory, backend
       <!-- TAB 6: GitHub Contributors -->
       <div class="chart-pane" data-chart-pane="contributors" role="tabpanel" hidden>
         <div class="chart-subnote">
-          <span id="contributors-context-label">Verified GitHub contributors — open any profile to inspect their contributions &amp; speedups over time</span>
+          <span id="contributors-context-label">Verified GitHub contributors - open any profile to inspect their contributions &amp; speedups over time</span>
         </div>
         <div id="contributors-host" class="contrib-cards-grid"></div>
       </div>
@@ -431,6 +346,9 @@ const payload = JSON.stringify({ subs: cleanSubs, history: cleanHistory, backend
 </section>
 
 <script>
+  import { BACKEND_INFO, formatLat, formatSpeed } from "../lib/arena";
+  import { escapeHtml, positionTip, renderBarTimeline, sampleDateLabels, svgEl } from "../lib/charts";
+
   interface SubItem {
     id: string;
     subOrder: number;
@@ -476,15 +394,6 @@ const payload = JSON.stringify({ subs: cleanSubs, history: cleanHistory, backend
     y2: number;
   }
 
-  const BACKEND_INFO: Record<string, { label: string; color: string }> = {
-    cuda_sm121: { label: "SM121 (GB10)", color: "#FF4D00" },
-    cuda: { label: "CUDA", color: "#16A34A" },
-    rocm: { label: "ROCm", color: "#6D28D9" },
-    metal: { label: "Metal", color: "#0096C7" },
-    sycl: { label: "SYCL", color: "#2563EB" },
-    cpu: { label: "CPU", color: "#4B5563" },
-  };
-
   const CAT_COLORS: Record<string, string> = {
     gemm: "#FF4D00",
     moe: "#7C3AED",
@@ -511,31 +420,6 @@ const payload = JSON.stringify({ subs: cleanSubs, history: cleanHistory, backend
   const metricButtons = Array.from(document.querySelectorAll<HTMLButtonElement>("[data-bar-metric]"));
   const metricControls = document.getElementById("bar-metric-controls");
 
-  function positionTip(tip: HTMLElement, xPct: number, yPct: number, accent: string) {
-    tip.style.setProperty("--tip-accent", accent);
-    tip.hidden = false;
-    if (xPct > 58) {
-      tip.style.left = "auto";
-      tip.style.right = `${Math.max(2, 100 - xPct + 2)}%`;
-    } else {
-      tip.style.right = "auto";
-      tip.style.left = `${Math.max(2, xPct + 2)}%`;
-    }
-    if (yPct < 36) {
-      tip.style.top = `${Math.min(72, yPct + 5)}%`;
-    } else {
-      tip.style.top = `${Math.max(4, yPct - 32)}%`;
-    }
-  }
-
-  function escapeHtml(text: string): string {
-    return String(text)
-      .replaceAll("&", "&amp;")
-      .replaceAll("<", "&lt;")
-      .replaceAll(">", "&gt;")
-      .replaceAll('"', "&quot;");
-  }
-
   function matchesFilter<T extends { backend: string; category: string; priority: string; algo: string; challenge: string; title: string; contributor?: string; model?: string }>(
     item: T,
     ignoreBackend = false
@@ -554,18 +438,6 @@ const payload = JSON.stringify({ subs: cleanSubs, history: cleanHistory, backend
       if (!hay.includes(q)) return false;
     }
     return true;
-  }
-
-  function formatSpeed(val: number): string {
-    if (val >= 100) return `${val.toFixed(0)}×`;
-    if (val >= 10) return `${val.toFixed(1)}×`;
-    return `${val.toFixed(2)}×`;
-  }
-
-  function formatLatency(us: number): string {
-    if (us >= 10000) return `${(us / 1000).toFixed(1)} ms`;
-    if (us >= 1000) return `${(us / 1000).toFixed(2)} ms`;
-    return `${us.toFixed(1)} µs`;
   }
 
   function renderBars() {
@@ -649,10 +521,10 @@ const payload = JSON.stringify({ subs: cleanSubs, history: cleanHistory, backend
             ? formatSpeed(row.speedup_x)
             : barMetric === "throughput"
             ? `${row.throughput_gbps.toFixed(1)} GB/s`
-            : formatLatency(row.latency_us);
+            : formatLat(row.latency_us);
         const subVal =
           barMetric === "speedup" || barMetric === "latest"
-            ? `${formatLatency(row.latency_us)} · ${row.throughput_raw} · @${row.contributor}`
+            ? `${formatLat(row.latency_us)} · ${row.throughput_raw} · @${row.contributor}`
             : `${formatSpeed(row.speedup_x)} · ${bMeta.label} · ${row.date}`;
         return `
           <div class="bar-row" data-bar-idx="${idx}" style="--stagger: ${Math.min(idx * 20, 260)}ms;">
@@ -689,7 +561,7 @@ const payload = JSON.stringify({ subs: cleanSubs, history: cleanHistory, backend
           </div>
           <div class="tip-grid">
             <div class="tip-kv"><span>Speedup</span><strong>${formatSpeed(r.speedup_x)} (${escapeHtml(r.gain_label)})</strong></div>
-            <div class="tip-kv"><span>Latency</span><strong>${formatLatency(r.latency_us)}</strong></div>
+            <div class="tip-kv"><span>Latency</span><strong>${formatLat(r.latency_us)}</strong></div>
             <div class="tip-kv"><span>Throughput</span><strong>${escapeHtml(r.throughput_raw)}</strong></div>
             <div class="tip-kv"><span>Owner</span><strong>@${escapeHtml(r.contributor)}${r.model ? ` · ${escapeHtml(r.model)}` : ""}</strong></div>
           </div>
@@ -704,13 +576,6 @@ const payload = JSON.stringify({ subs: cleanSubs, history: cleanHistory, backend
       rowEl.addEventListener("mouseenter", show);
       rowEl.addEventListener("mouseleave", () => { barTip.hidden = true; });
     });
-  }
-
-  function svgEl(tag: string, attrs: Record<string, string | number>, text?: string): SVGElement {
-    const el = document.createElementNS("http://www.w3.org/2000/svg", tag);
-    for (const [k, v] of Object.entries(attrs)) el.setAttribute(k, String(v));
-    if (text !== undefined) el.textContent = text;
-    return el;
   }
 
   function boxesOverlap(a: Box, b: Box, pad = 3): boolean {
@@ -832,7 +697,7 @@ const payload = JSON.stringify({ subs: cleanSubs, history: cleanHistory, backend
 
     // Axis titles
     svg.appendChild(
-      svgEl("text", { x: PAD_L + PW / 2, y: H - 6, "text-anchor": "middle", fill: "#18181B", "font-size": 11.5, "font-weight": 700 }, "Latency (log scale — lower is faster) →")
+      svgEl("text", { x: PAD_L + PW / 2, y: H - 6, "text-anchor": "middle", fill: "#18181B", "font-size": 11.5, "font-weight": 700 }, "Latency (log scale - lower is faster) →")
     );
     svg.appendChild(
       svgEl("text", {
@@ -888,7 +753,7 @@ const payload = JSON.stringify({ subs: cleanSubs, history: cleanHistory, backend
             </span>
           </div>
           <div class="tip-grid">
-            <div class="tip-kv"><span>Latency</span><strong>${formatLatency(pt.latency_us)}</strong></div>
+            <div class="tip-kv"><span>Latency</span><strong>${formatLat(pt.latency_us)}</strong></div>
             <div class="tip-kv"><span>Throughput</span><strong>${escapeHtml(pt.throughput_raw)}</strong></div>
             <div class="tip-kv"><span>Speedup</span><strong>${formatSpeed(pt.speedup_x)} (${escapeHtml(pt.gain_label)})</strong></div>
             <div class="tip-kv"><span>Owner</span><strong>@${escapeHtml(pt.contributor)}${pt.model ? ` · ${escapeHtml(pt.model)}` : ""}</strong></div>
@@ -973,8 +838,6 @@ const payload = JSON.stringify({ subs: cleanSubs, history: cleanHistory, backend
     const svg = document.getElementById("timeline-svg") as SVGSVGElement | null;
     const tip = document.getElementById("timeline-tooltip");
     if (!svg) return;
-    svg.innerHTML = "";
-    if (tip) tip.hidden = true;
 
     const pts = allHistory.filter((h) => matchesFilter(h, false));
     const W = 860;
@@ -986,90 +849,41 @@ const payload = JSON.stringify({ subs: cleanSubs, history: cleanHistory, backend
     const PW = W - PAD_L - PAD_R;
     const PH = H - PAD_T - PAD_B;
 
-    if (pts.length === 0) {
-      svg.appendChild(
-        svgEl("text", { x: W / 2, y: H / 2, "text-anchor": "middle", fill: "#52525B", "font-size": 14 }, "No historical runs match the active filter.")
-      );
-      return;
-    }
-
     const maxSpeed = Math.max(...pts.map((p) => p.speedup_x), 2.5);
     const maxLog = Math.max(Math.log10(maxSpeed) * 1.06, 0.5);
-    const yPos = (spd: number) =>
-      PAD_T + PH - (Math.log10(Math.max(spd, 1.0)) / maxLog) * PH;
-    const nSpan = Math.max(pts.length - 1, 1);
-    const xPos = (i: number) => PAD_L + (i / nSpan) * PW;
+    const yAt = (spd: number) => PAD_T + PH - (Math.log10(Math.max(spd, 1.0)) / maxLog) * PH;
 
-    const candidateTicks = [1, 2, 5, 10, 25, 100, 250, 1000, 2500].filter((t) => t <= maxSpeed * 1.15);
-    candidateTicks.forEach((tick) => {
-      const y = yPos(tick);
-      svg.appendChild(
-        svgEl("line", {
-          x1: PAD_L,
-          y1: y,
-          x2: W - PAD_R,
-          y2: y,
-          stroke: tick === 1 ? "#111111" : "#E4E4E7",
-          "stroke-width": tick === 1 ? 1.5 : 1,
-          "stroke-dasharray": tick === 1 ? "" : "4 4",
-        })
-      );
-      svg.appendChild(
-        svgEl("text", {
-          x: PAD_L - 10,
-          y: y + 4,
-          "text-anchor": "end",
-          fill: "#52525B",
-          "font-family": "monospace",
-          "font-size": 11,
-          "font-weight": tick === 1 ? 700 : 500,
-        }, `${tick}×`)
-      );
-    });
+    const ticks = [1, 2, 5, 10, 25, 100, 250, 1000, 2500]
+      .filter((t) => t <= maxSpeed * 1.15)
+      .map((t) => ({ v: t, label: `${t}×`, strong: t === 1 }));
 
-    const backendsPresent = Array.from(new Set(pts.map((p) => p.backend)));
-    backendsPresent.forEach((b) => {
-      const color = BACKEND_INFO[b]?.color ?? "#111111";
-      const lineCoords: string[] = [];
-      pts.forEach((p, idx) => {
-        if (p.backend === b) {
-          lineCoords.push(`${xPos(idx).toFixed(1)},${yPos(p.speedup_x).toFixed(1)}`);
-        }
-      });
-      if (lineCoords.length > 1) {
-        svg.appendChild(
-          svgEl("polyline", {
-            fill: "none",
-            stroke: color,
-            "stroke-width": 2.1,
-            "stroke-linejoin": "round",
-            "stroke-linecap": "round",
-            "stroke-opacity": "0.78",
-            points: lineCoords.join(" "),
-          })
-        );
-      }
-    });
+    const slotW = PW / Math.max(pts.length, 1);
+    const xCenter = (i: number) => PAD_L + slotW * (i + 0.5);
 
-    pts.forEach((p, idx) => {
-      const cx = xPos(idx);
-      const cy = yPos(p.speedup_x);
-      const color = BACKEND_INFO[p.backend]?.color ?? "#111111";
-      const g = svgEl("g", { class: "scatter-node", tabindex: 0 });
-      g.appendChild(
-        svgEl("circle", {
-          cx: cx.toFixed(1),
-          cy: cy.toFixed(1),
-          r: p.speedup_x >= 3 ? 5.2 : 3.8,
-          fill: color,
-          stroke: "#FFFFFF",
-          "stroke-width": 1.3,
-        })
-      );
-      const showTip = () => {
-        if (!tip) return;
+    renderBarTimeline(svg, {
+      W,
+      H,
+      padL: PAD_L,
+      padR: PAD_R,
+      padT: PAD_T,
+      padB: PAD_B,
+      floorY: PAD_T + PH,
+      yAt,
+      ticks,
+      tip,
+      emptyText: "No historical runs match the active filter.",
+      dateLabels: pts.length > 0 ? sampleDateLabels(pts.length, 5, xCenter, (i) => pts[i].date) : [],
+      bars: pts.map((p) => {
+        const color = BACKEND_INFO[p.backend]?.color ?? "#111111";
         const bMeta = BACKEND_INFO[p.backend] || { label: p.backend, color };
-        tip.innerHTML = `
+        return {
+          value: Math.max(p.speedup_x, 1.0),
+          color,
+          accent: bMeta.color,
+          onClick: () => {
+            window.location.href = `/algo/${p.algo}/`;
+          },
+          tipHtml: () => `
           <div class="tip-head">
             <span class="tip-title">${escapeHtml(p.title)}</span>
             <span class="tip-badges">
@@ -1083,35 +897,10 @@ const payload = JSON.stringify({ subs: cleanSubs, history: cleanHistory, backend
             <div class="tip-kv"><span>Date</span><strong>${escapeHtml(p.date)}</strong></div>
           </div>
           <div class="tip-note">${escapeHtml(p.label)}</div>
-          <div class="tip-footer"><span>Recorded history</span><span>Click for subpage &rarr;</span></div>`;
-        positionTip(tip, (cx / W) * 100, (cy / H) * 100, bMeta.color);
-      };
-      g.addEventListener("mouseenter", showTip);
-      g.addEventListener("focus", showTip);
-      g.addEventListener("mouseleave", () => {
-        if (tip) tip.hidden = true;
-      });
-      g.addEventListener("click", () => {
-        window.location.href = `/algo/${p.algo}/`;
-      });
-      svg.appendChild(g);
+          <div class="tip-footer"><span>Recorded history</span><span>Click for subpage &rarr;</span></div>`,
+        };
+      }),
     });
-
-    const labelCount = Math.min(5, pts.length);
-    for (let k = 0; k < labelCount; k++) {
-      const idx = labelCount === 1 ? 0 : Math.round((k / (labelCount - 1)) * (pts.length - 1));
-      const anchor = k === 0 ? "start" : k === labelCount - 1 ? "end" : "middle";
-      svg.appendChild(
-        svgEl("text", {
-          x: xPos(idx).toFixed(1),
-          y: H - 14,
-          "text-anchor": anchor,
-          fill: "#52525B",
-          "font-family": "monospace",
-          "font-size": 11,
-        }, pts[idx].date)
-      );
-    }
   }
 
   function renderCategories() {
@@ -1311,7 +1100,7 @@ const payload = JSON.stringify({ subs: cleanSubs, history: cleanHistory, backend
             </div>
             <div class="tip-grid">
               <div class="tip-kv"><span>Speedup</span><strong>${formatSpeed(sub.speedup_x)} (${escapeHtml(sub.gain_label)})</strong></div>
-              <div class="tip-kv"><span>Latency</span><strong>${formatLatency(sub.latency_us)}</strong></div>
+              <div class="tip-kv"><span>Latency</span><strong>${formatLat(sub.latency_us)}</strong></div>
               <div class="tip-kv"><span>Throughput</span><strong>${escapeHtml(sub.throughput_raw)}</strong></div>
               <div class="tip-kv"><span>Owner</span><strong>@${escapeHtml(sub.contributor)}${sub.model ? ` · ${escapeHtml(sub.model)}` : ""}</strong></div>
             </div>
@@ -1400,7 +1189,7 @@ const payload = JSON.stringify({ subs: cleanSubs, history: cleanHistory, backend
               <div style="display:flex;align-items:center;gap:0.65rem;">
                 <div class="contrib-avatar-wrap" style="width:42px;height:42px;font-size:0.9rem;box-shadow:2px 2px 0 #111111;">
                   <span>${initials}</span>
-                  <img src="https://github.com/${encodeURIComponent(c.user)}.png?size=96" alt="@${escapeHtml(c.user)}" loading="lazy" onerror="this.style.display='none'" />
+                  <img src="https://github.com/${encodeURIComponent(c.user)}.png?size=96" alt="@${escapeHtml(c.user)}" width="42" height="42" loading="lazy" onerror="this.style.display='none'" />
                 </div>
                 <div>
                   <a href="/contributor/${encodeURIComponent(c.user)}/" class="algo-title-link">@${escapeHtml(c.user)}</a>

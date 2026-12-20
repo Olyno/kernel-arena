@@ -2,9 +2,9 @@
 
 Companion to tests/test_oom_reporting.py (which stubs ``execute_cuda_runner`` and the
 sweep executor at the Python-function seam). This module keeps the integrated pipeline
-real — ``bench.execute_cuda_runner`` with its ctypes packing, ``run_benchmark``'s
+real - ``bench.execute_cuda_runner`` with its ctypes packing, ``run_benchmark``'s
 champion/challenger comparison and verdict logic, and ``context_sweep.sweep_context_lengths``'
-per-context accounting — and injects failures only at the true external boundaries:
+per-context accounting - and injects failures only at the true external boundaries:
 
 * the ctypes-loaded arena runner library (what the compiled CUDA ``.so`` would expose),
 * the nvcc toolchain + oracle, which cannot run on a GPU-less host anyway.
@@ -338,7 +338,7 @@ class IntegratedContextSweepTest(unittest.TestCase):
         return sweeps[self.ALGO], [c[1][self.seq_index] for c in bench_calls]
 
     def test_oom_point_has_no_latency_and_next_valid_context_still_runs(self) -> None:
-        # Fully integrated: no executor stub — the OOM arrives as rc=3 from the
+        # Fully integrated: no executor stub - the OOM arrives as rc=3 from the
         # injected device boundary and the real sweep loop must absorb it.
         points, timed_seqs = self._sweep([self.POISON_CTX, self.VALID_CTX])
 

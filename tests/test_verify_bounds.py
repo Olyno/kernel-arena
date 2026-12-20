@@ -22,6 +22,7 @@ def _run_cuda_test(src: str) -> subprocess.CompletedProcess[str]:
             cu_path = Path(td) / "test_verify.cu"
             bin_path = Path(td) / "test_verify"
             cu_path.write_text(src, encoding="utf-8")
+            shutil.copy(CHAMPION_CU, Path(td) / "champion.cu")
             comp = subprocess.run(
                 ["nvcc", "-O3", "--use_fast_math", "-arch=sm_121a", "-Xptxas", "-v", str(cu_path), "-o", str(bin_path)],
                 capture_output=True,

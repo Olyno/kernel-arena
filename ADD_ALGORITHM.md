@@ -1,24 +1,32 @@
-# Arena-First Kernel Workflow & Contributor Guide
+# Contributor Guide: Adding & Beating Arena Algorithms
 
-Kernel Arena is the **gatekeeper** for every kernel entering the engine across all 9 categories (`gemm`, `moe`, `attention`, `recurrence`, `norms`, `sampling`, `quantization`, `spec`, `vision_media`) and hardware backends (`cuda_sm121`, `cuda`, `rocm`, `metal`, `sycl`, `cpu`).
+Kernel Arena keeps one champion kernel per backend for every algorithm, plus a CPU C99
+reference oracle. Two things you can do here: **beat an existing champion** with one
+submission file, or **add a new algorithm** end to end.
 
-## The 4-Step Arena-First Lifecycle
+The full lifecycle for any contribution:
 
-1. **Existing Engine Algo Sync:**
-   Every algorithm under `algorithms/<category>/<algo_id>/` declares `"engine_sources"` in `spec.json` pointing to its exact engine files and keeps standalone kernel-language champions (`backends/<backend>/champion.<ext>`).
-2. **New / Better Algo in Arena:**
-   Scope a new candidate with `scripts/new_algorithm.py` or copy an existing backend champion into `submissions/<category>/<algo_id>/<backend>/<handle>/submission.<ext>`.
-   - **Kernel Languages Only:** Allowed extensions are `.cu`, `.cuh`, `.c`, `.hip`, `.metal`, `.hpp`, `.comp`. Python (`.py`) submissions are rejected.
-3. **Head-to-Head Benchmark vs Current Best:**
-   `scripts/bench.py` compiles both the current arena champion (`backends/<backend>/champion.<ext>`) and the challenger using native toolchains (`gcc -O3` for C99, `nvcc -O3 --use_fast_math -arch=sm_121a -Xptxas -v` for SM121 with 0-spill enforcement when `NIE_STRICT_PTX=1`, `hipcc` for ROCm), verifies numerical tolerances + zero NaN/Inf against `backends/cpu/champion.c`, and reports head-to-head speedup (`+X.X% faster`).
-4. **Engine Integration:**
-   Every challenger that passes tolerances with `0` PTX spills and reproduces any clean positive gain (`>= 1.001x` / `> +0.1%`, zero regressions or cons — zero-con free gains like `+0.7%` are promoted) is promoted into `champion.<ext>` and integrated into the engine.
+1. **Write a kernel-language challenger.** Allowed extensions: `.cu`, `.cuh`, `.c`,
+   `.hip`, `.metal`, `.hpp`, `.comp`. Python (`.py`) submissions are rejected by the CI
+   gate, always and without exceptions.
+2. **Verify head-to-head locally** with `scripts/bench.py`: it compiles the challenger
+   and the current champion with native toolchains (`gcc -O3` for C99,
+   `nvcc -O3 --use_fast_math -arch=sm_121a` for SM121 with zero PTX register-spill
+   enforcement, `hipcc` for ROCm), checks numerical tolerances and zero NaN/Inf against
+   `backends/cpu/champion.c`, and reports the measured speedup (`+X.X% faster`).
+3. **Open a PR.** `.github/workflows/arena-ci.yml` re-runs the unit tests and sync-check,
+   benchmarks the changed submission, posts a verification report on the PR via
+   `scripts/ci_bot.py`, and rebuilds the leaderboard site.
+4. **Promotion.** A challenger that passes tolerances (with zero PTX spills on GPU
+   targets) and reproduces a clean positive gain (`>= 1.001x`, i.e. more than +0.1%,
+   with no regressions) is flagged `NEW_CHAMPION` and replaces `champion.<ext>` on
+   merge. Maintainers promote; CI never edits champion files by itself.
 
 ---
 
-## Option A: Submit a Challenger to Beat a Champion
+## Option A: Submit a challenger to beat a champion
 
-1. **Copy the backend champion** into `submissions/<category>/<algo_id>/<backend>/<handle>/`:
+1. Copy the backend champion into the submission drop zone:
 
    ```bash
    mkdir -p submissions/gemm/nvfp4_gemv/cuda_sm121/my_handle
@@ -26,7 +34,7 @@ Kernel Arena is the **gatekeeper** for every kernel entering the engine across a
      submissions/gemm/nvfp4_gemv/cuda_sm121/my_handle/submission.cu
    ```
 
-2. **Benchmark head-to-head locally:**
+2. Benchmark it head-to-head locally (CPU needs only gcc/clang):
 
    ```bash
    python3 scripts/bench.py \
@@ -37,11 +45,10 @@ Kernel Arena is the **gatekeeper** for every kernel entering the engine across a
      --strict
    ```
 
-3. **Open a PR:** `.github/workflows/arena-ci.yml` runs `python3 -m unittest discover -s tests -v`, `python3 scripts/bench.py --sync-check`, benchmarks changed submissions, posts the PR report via `scripts/ci_bot.py`, and rebuilds the Astro leaderboard.
+3. Open a PR containing the submission file. Nothing else is required - the CI report
+   shows the verdict, latency, throughput, and gain vs the current champion.
 
----
-
-## Option B: Scope a New Algorithm
+## Option B: Scope a new algorithm
 
 ```bash
 python3 scripts/new_algorithm.py \
@@ -52,4 +59,17 @@ python3 scripts/new_algorithm.py \
   --backends cuda_sm121 rocm
 ```
 
-This creates ONLY kernel-language files (`spec.json`, `backends/cpu/champion.c`, plus the requested backend `champion.<ext>` files) — zero Python templates. Register the card in `src/data/challenges.json`, verify `python3 scripts/bench.py --sync-check`, and run `python3 -m unittest discover -s tests -v`.
+This creates only kernel-language files (`spec.json`, `backends/cpu/champion.c`, plus a
+`champion.<ext>` per requested backend) - zero Python templates. Then:
+
+1. Define the geometry in `spec.json`: `shapes` (target + verify), `tolerances`,
+   `c_abi` argument list, `target_backends`.
+2. Implement the CPU oracle (`backends/cpu/champion.c`) first - it is the ground truth
+   every backend is verified against - then the GPU champions.
+3. Register a card in `src/data/challenges.json` so the leaderboard shows it.
+4. Validate: `python3 scripts/bench.py --sync-check` and
+   `python3 -m unittest discover -s tests -v`.
+
+`engine_sources` in `spec.json` is optional bookkeeping metadata pointing at files in a
+downstream project; the arena never syncs from it, and standalone clones skip its path
+resolution entirely.

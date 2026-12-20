@@ -8,7 +8,7 @@ submissions/<category>/<algo_id>/<backend>/<handle>/submission.<ext>
 
 Supported backends: `cuda_sm121`, `cuda`, `rocm`, `metal`, `sycl`, `cpu`.
 Supported kernel-language extensions: `.cu`, `.cuh`, `.c`, `.hip`, `.metal`, `.hpp`, `.comp`.
-(Python `.py` submissions are strictly rejected under the Arena-First Kernel Policy.)
+(Python `.py` submissions are rejected; kernel-language files only.)
 
 ## Quick Head-to-Head Verification
 

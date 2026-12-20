@@ -1,13 +1,13 @@
 ---
-import "../styles/arena.css";
-import challenges from "../data/challenges.json";
-import submissions from "../data/submissions.json";
-import history from "../data/history.json";
-import contextSweeps from "../data/context_sweeps.json";
+import BaseLayout from "../layouts/BaseLayout.astro";
 import HeroVisual from "../components/HeroVisual.astro";
 import BenchmarkCharts from "../components/BenchmarkCharts.astro";
 import ScalingCharts from "../components/ScalingCharts.astro";
 import BenchmarkTable from "../components/BenchmarkTable.astro";
+import challenges from "../data/challenges.json";
+import submissions from "../data/submissions.json";
+import history from "../data/history.json";
+import contextSweeps from "../data/context_sweeps.json";
 
 interface EngineCtxRow {
   target: string;
@@ -29,428 +29,227 @@ interface DraftingRow {
   mean_ttft_ms: number;
 }
 
-const engineCtxRows: EngineCtxRow[] = (contextSweeps as { engine_ctx_sweep?: EngineCtxRow[] }).engine_ctx_sweep ?? [];
-const draftingRows: DraftingRow[] = (contextSweeps as { drafting_ab?: DraftingRow[] }).drafting_ab ?? [];
+interface SweepMetadata {
+  hardware?: string;
+  model_note?: string;
+}
+
+const sweeps = contextSweeps as {
+  engine_ctx_sweep?: EngineCtxRow[];
+  drafting_ab?: DraftingRow[];
+  metadata?: SweepMetadata;
+};
+const engineCtxRows: EngineCtxRow[] = sweeps.engine_ctx_sweep ?? [];
+const draftingRows: DraftingRow[] = sweeps.drafting_ab ?? [];
+const sweepMeta: SweepMetadata = sweeps.metadata ?? {};
 
 const topSubmission = [...submissions].sort((a, b) => b.speedup_x - a.speedup_x)[0];
 const sm121Count = challenges.filter((c) => c.priority === "sm121_priority").length;
 const activeChamps = submissions.filter((s) => s.is_champion).length;
+
+const pageTitle = "Kernel Arena - Hardware Kernel Benchmarks & SM121 Leaderboard";
+const pageDescription =
+  "Open, deterministic benchmark for native GPU and CPU inference kernels across SM121 (DGX Spark), CUDA, ROCm, Metal, and CPU.";
+const site = Astro.site ?? new URL("https://olyno.github.io");
+
+const jsonLd = [
+  {
+    "@context": "https://schema.org",
+    "@type": "WebSite",
+    "name": "Kernel Arena",
+    "url": site.href,
+    "description": pageDescription,
+  },
+  {
+    "@context": "https://schema.org",
+    "@type": "Dataset",
+    "name": "Kernel Arena Verified Kernel Benchmarks",
+    "description":
+      "Head-to-head verified kernel benchmarks with per-backend champions, step speedups, latency and bandwidth telemetry across CUDA (SM121), ROCm, Metal, SYCL, and CPU.",
+    "url": new URL("/", site).href,
+    "sameAs": "https://github.com/Olyno/kernel-arena",
+    "measurementTechnique": "Head-to-head native compilation against a C99 reference oracle with numerical tolerance verification",
+    "variableMeasured": ["Latency (µs)", "Throughput (GB/s)", "Speedup vs champion (x)"],
+    "creator": { "@type": "Organization", "name": "Kernel Arena contributors" },
+  },
+];
 ---
 
-<html lang="en">
-  <head>
-    <meta charset="utf-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
-    <title>Kernel Arena — Hardware Kernel Benchmarks &amp; SM121 Leaderboard</title>
-    <meta
-      name="description"
-      content="Open, deterministic benchmark for native GPU and CPU inference kernels across SM121 (DGX Spark), CUDA, ROCm, Metal, and CPU."
-    />
-  </head>
-  <body>
-    <header class="topbar">
-      <div class="container topbar-inner">
-        <a href="#" class="brand-mark">
-          <span class="brand-square" aria-hidden="true">KA</span>
-          <span>KERNEL ARENA</span>
-          <span class="brand-sub tnum">v0.5</span>
-        </a>
-        <nav class="topbar-nav" aria-label="Primary navigation">
-          <a href="#overview">Overview</a>
-          <a href="#scaling">Scaling</a>
-          <a href="#benchmarks">Leaderboard</a>
-          <a href="#contribute">Contribute</a>
-          <a href="https://github.com/Olyno/kernel-arena" target="_blank" rel="noreferrer">GitHub &#8599;</a>
-        </nav>
-      </div>
-    </header>
+<BaseLayout
+  title={pageTitle}
+  description={pageDescription}
+  canonicalPath="/"
+  jsonLd={jsonLd}
+  brandSub="v0.5"
+>
+  <section class="hero-section">
+    <div class="container hero-grid">
+      <div class="hero-copy">
+        <span class="eyebrow">OPEN KERNEL BENCHMARK · ZERO-SPILL VERIFIED</span>
+        <h1 class="hero-title">
+          Every Inference Kernel, <span class="title-accent">Benchmarked Head-to-Head.</span>
+        </h1>
+        <p class="hero-lead">
+          A reproducible kernel-language arena (<code class="tnum">.cu · .hip · .metal · .c</code>) comparing native implementations directly against C99 oracles and active hardware champions - prioritizing <strong>SM121 (DGX Spark)</strong> with portable CUDA, ROCm, Metal, and CPU parity.
+        </p>
 
-    <main>
-      <section class="hero-section">
-        <div class="container hero-grid">
-          <div class="hero-copy">
-            <span class="eyebrow">OPEN KERNEL BENCHMARK · ZERO-SPILL VERIFIED</span>
-            <h1 class="hero-title">
-              Every Inference Kernel, <span class="title-accent">Benchmarked Head-to-Head.</span>
-            </h1>
-            <p class="hero-lead">
-              A reproducible kernel-language arena (<code class="tnum">.cu · .hip · .metal · .c</code>) comparing native implementations directly against C99 oracles and active hardware champions — prioritizing <strong>SM121 (DGX Spark)</strong> with portable CUDA, ROCm, Metal, and CPU parity.
+        <div class="hero-actions">
+          <a class="btn btn-primary" href="#overview">Explore Charts</a>
+          <a class="btn btn-secondary" href="#benchmarks">Browse Leaderboard ({challenges.length})</a>
+        </div>
+
+        <div class="kpi-strip">
+          <div class="kpi-card">
+            <span class="kpi-label">Peak Speedup</span>
+            <span class="kpi-val tnum">{topSubmission ? `${topSubmission.speedup_x.toFixed(1)}×` : "1.0×"}</span>
+          </div>
+          <div class="kpi-card">
+            <span class="kpi-label">Kernel Domains</span>
+            <span class="kpi-val tnum">{challenges.length}</span>
+          </div>
+          <div class="kpi-card">
+            <span class="kpi-label">SM121 Priority</span>
+            <span class="kpi-val tnum">{sm121Count}</span>
+          </div>
+          <div class="kpi-card">
+            <span class="kpi-label">Active Champions</span>
+            <span class="kpi-val tnum">{activeChamps}</span>
+          </div>
+        </div>
+      </div>
+
+      <HeroVisual
+        topGainLabel={topSubmission ? `${topSubmission.speedup_x.toFixed(1)}× PEAK` : "1.0× PEAK"}
+        sm121Count={sm121Count}
+        algoCount={challenges.length}
+      />
+    </div>
+  </section>
+
+  <BenchmarkCharts challenges={challenges} submissions={submissions} history={history} />
+  {(engineCtxRows.length > 0 || draftingRows.length > 0) && (
+    <section id="scaling" class="section-band">
+      <div class="container">
+        <div class="section-head">
+          <div>
+            <h2 class="section-title">End-to-End Context Scaling (64 &rarr; 256K) &amp; Drafting A/B</h2>
+            <p class="section-subtitle">
+              Live cold prefill TTFT, kernel scaling sweeps, and decode throughput on NVIDIA GB10 (DGX Spark) alongside CUDA-graphed speculative drafter comparison.
             </p>
-
-            <div class="hero-actions">
-              <a class="btn btn-primary" href="#overview">Explore Charts</a>
-              <a class="btn btn-secondary" href="#benchmarks">Browse Leaderboard ({challenges.length})</a>
-            </div>
-
-            <div class="kpi-strip">
-              <div class="kpi-card">
-                <span class="kpi-label">Peak Speedup</span>
-                <span class="kpi-val tnum">{topSubmission ? `${topSubmission.speedup_x.toFixed(1)}×` : "1.0×"}</span>
-              </div>
-              <div class="kpi-card">
-                <span class="kpi-label">Kernel Domains</span>
-                <span class="kpi-val tnum">{challenges.length}</span>
-              </div>
-              <div class="kpi-card">
-                <span class="kpi-label">SM121 Priority</span>
-                <span class="kpi-val tnum">{sm121Count}</span>
-              </div>
-              <div class="kpi-card">
-                <span class="kpi-label">Active Champions</span>
-                <span class="kpi-val tnum">{activeChamps}</span>
-              </div>
-            </div>
-          </div>
-
-          <HeroVisual
-            topGainLabel={topSubmission ? `${topSubmission.speedup_x.toFixed(1)}× PEAK` : "1.0× PEAK"}
-            sm121Count={sm121Count}
-            algoCount={challenges.length}
-          />
-        </div>
-      </section>
-
-      <BenchmarkCharts challenges={challenges} submissions={submissions} history={history} />
-      {(engineCtxRows.length > 0 || draftingRows.length > 0) && (
-        <section id="scaling" class="section-band">
-          <div class="container">
-            <div class="section-head">
-              <div>
-                <h2 class="section-title">End-to-End Context Scaling (64 &rarr; 256K) &amp; Drafting A/B</h2>
-                <p class="section-subtitle">
-                  Live cold prefill TTFT, kernel scaling sweeps, and decode throughput on NVIDIA GB10 (DGX Spark) alongside CUDA-graphed speculative drafter comparison.
-                </p>
-              </div>
-            </div>
-
-            <ScalingCharts contextSweeps={contextSweeps} />
-
-            <div class="subpage-two-col" style="margin-top: 1.25rem;">
-              {engineCtxRows.length > 0 && (
-                <div class="aa-panel table-shell">
-                  <div class="table-meta-bar">
-                    <strong class="tnum">Cold Context Sweep (OptOverlay2, C=1)</strong>
-                    <span class="tnum">prefix reuse = 0</span>
-                  </div>
-                  <div class="table-scroll">
-                    <table class="aa-table">
-                      <thead>
-                        <tr>
-                          <th>Context</th>
-                          <th class="num-col">Prompt Tok</th>
-                          <th class="num-col">Cold TTFT</th>
-                          <th class="num-col">Prefill</th>
-                          <th class="num-col">Decode</th>
-                        </tr>
-                      </thead>
-                      <tbody>
-                        {engineCtxRows.map((r) => (
-                          <tr>
-                            <td class="tnum"><strong>{r.target}</strong></td>
-                            <td class="num-col tnum">{r.prompt_tokens ? r.prompt_tokens.toLocaleString() : "—"}</td>
-                            <td class="num-col tnum">{r.cold_ttft_s !== undefined ? `${r.cold_ttft_s.toFixed(3)}s` : r.status}</td>
-                            <td class="num-col tnum">{r.prefill_tok_s !== undefined ? `${r.prefill_tok_s.toFixed(0)} tok/s` : "—"}</td>
-                            <td class="num-col tnum">
-                              <strong>
-                                {r.completion_tokens !== undefined && r.completion_tokens < 8
-                                  ? `early stop (${r.completion_tokens} tok)`
-                                  : r.decode_tok_s !== undefined
-                                    ? `${r.decode_tok_s.toFixed(2)} tok/s`
-                                    : (r.error ? r.status : "—")}
-                              </strong>
-                            </td>
-                          </tr>
-                        ))}
-                      </tbody>
-                    </table>
-                  </div>
-                </div>
-              )}
-
-              {draftingRows.length > 0 && (
-                <div class="aa-panel table-shell">
-                  <div class="table-meta-bar">
-                    <strong class="tnum">Live C=1 Drafting Comparison (GB10)</strong>
-                    <span class="tnum">temperature = 0.0</span>
-                  </div>
-                  <div class="table-scroll">
-                    <table class="aa-table">
-                      <thead>
-                        <tr>
-                          <th>Drafter Mode</th>
-                          <th class="num-col">Pass</th>
-                          <th class="num-col">Mean TTFT</th>
-                          <th class="num-col">Mean Decode</th>
-                        </tr>
-                      </thead>
-                      <tbody>
-                        {draftingRows.map((d) => (
-                          <tr>
-                            <td><strong>{d.label}</strong></td>
-                            <td class="num-col tnum">{d.passed}/{d.total}</td>
-                            <td class="num-col tnum">{d.mean_ttft_ms.toFixed(1)} ms</td>
-                            <td class="num-col tnum"><strong>{d.mean_decode_tok_s.toFixed(2)} tok/s</strong></td>
-                          </tr>
-                        ))}
-                      </tbody>
-                    </table>
-                  </div>
-                </div>
-              )}
-            </div>
-          </div>
-        </section>
-      )}
-      <BenchmarkTable challenges={challenges} submissions={submissions} />
-
-      <section id="contribute" class="section-band contribute-band">
-        <div class="container">
-          <div class="aa-panel contribute-card">
-            <div>
-              <span class="eyebrow">SUBMIT A KERNEL</span>
-              <h2 class="section-title" style="margin-top: 0.4rem;">Beat Any Champion in Two Commands</h2>
-              <p class="section-subtitle">
-                Submissions must be pure kernel code (<code class="tnum">.cu · .hip · .metal · .c</code>), compile with <strong>0 PTX register spills</strong>, pass numerical tolerances vs. the C99 reference oracle, and improve verified latency by at least <strong>+0.1%</strong>.
-              </p>
-            </div>
-            <div class="contribute-steps">
-              <div class="step-box">
-                <span class="step-num tnum">01</span>
-                <div>
-                  <strong>Scaffold or pick a domain</strong>
-                  <code>python3 scripts/new_algorithm.py --category gemm --id my_kernel</code>
-                </div>
-              </div>
-              <div class="step-box">
-                <span class="step-num tnum">02</span>
-                <div>
-                  <strong>Verify &amp; benchmark head-to-head</strong>
-                  <code>python3 scripts/bench.py --algo attention/qsa_decode --backend cuda_sm121 --submission cand.cu</code>
-                </div>
-              </div>
+            <div class="sweep-meta-badges">
+              {sweepMeta.hardware && <span class="tag-history tnum">HW: {sweepMeta.hardware}</span>}
+              {sweepMeta.model_note && <span class="tag-history tnum">{sweepMeta.model_note}</span>}
             </div>
           </div>
         </div>
-      </section>
-    </main>
 
-    <footer class="arena-footer">
-      <div class="container footer-inner">
-        <span><strong>KERNEL ARENA</strong> · Deterministic Head-to-Head Hardware Benchmarks · <a href="https://github.com/Olyno/kernel-arena" target="_blank" rel="noreferrer">github.com/Olyno/kernel-arena</a></span>
-        <span class="tnum">Spec &amp; CI Rules: <a href="https://github.com/Olyno/kernel-arena/blob/main/ADD_ALGORITHM.md" target="_blank" rel="noreferrer"><code>ADD_ALGORITHM.md</code></a></span>
+        <ScalingCharts contextSweeps={contextSweeps} />
+
+        <div class="subpage-two-col" style="margin-top: 1.25rem;">
+          {engineCtxRows.length > 0 && (
+            <div class="aa-panel table-shell">
+              <div class="table-meta-bar">
+                <strong class="tnum">Cold Context Sweep (C=1, cold cache)</strong>
+                <span class="tnum">prefix reuse = 0</span>
+              </div>
+              <div class="table-scroll">
+                <table class="aa-table">
+                  <thead>
+                    <tr>
+                      <th>Context</th>
+                      <th class="num-col">Prompt Tok</th>
+                      <th class="num-col">Cold TTFT</th>
+                      <th class="num-col">Prefill</th>
+                      <th class="num-col">Decode</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {engineCtxRows.map((r) => (
+                      <tr>
+                        <td class="tnum"><strong>{r.target}</strong></td>
+                        <td class="num-col tnum">{r.prompt_tokens ? r.prompt_tokens.toLocaleString() : "-"}</td>
+                        <td class="num-col tnum">{r.cold_ttft_s !== undefined ? `${r.cold_ttft_s.toFixed(3)}s` : r.status}</td>
+                        <td class="num-col tnum">{r.prefill_tok_s !== undefined ? `${r.prefill_tok_s.toFixed(0)} tok/s` : "-"}</td>
+                        <td class="num-col tnum">
+                          <strong>
+                            {r.completion_tokens !== undefined && r.completion_tokens < 8
+                              ? `early stop (${r.completion_tokens} tok)`
+                              : r.decode_tok_s !== undefined
+                                ? `${r.decode_tok_s.toFixed(2)} tok/s`
+                                : (r.error ? r.status : "-")}
+                          </strong>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          )}
+
+          {draftingRows.length > 0 && (
+            <div class="aa-panel table-shell">
+              <div class="table-meta-bar">
+                <strong class="tnum">Live C=1 Drafting Comparison (GB10)</strong>
+                <span class="tnum">temperature = 0.0</span>
+              </div>
+              <div class="table-scroll">
+                <table class="aa-table">
+                  <thead>
+                    <tr>
+                      <th>Drafter Mode</th>
+                      <th class="num-col">Pass</th>
+                      <th class="num-col">Mean TTFT</th>
+                      <th class="num-col">Mean Decode</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {draftingRows.map((d) => (
+                      <tr>
+                        <td><strong>{d.label}</strong></td>
+                        <td class="num-col tnum">{d.passed}/{d.total}</td>
+                        <td class="num-col tnum">{d.mean_ttft_ms.toFixed(1)} ms</td>
+                        <td class="num-col tnum"><strong>{d.mean_decode_tok_s.toFixed(2)} tok/s</strong></td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          )}
+        </div>
       </div>
-    </footer>
+    </section>
+  )}
+  <BenchmarkTable challenges={challenges} submissions={submissions} />
 
-    <script>
-      const BACKEND_LABELS: Record<string, string> = {
-        cuda_sm121: "SM121 (GB10)",
-        cuda: "CUDA",
-        rocm: "ROCm",
-        metal: "Metal",
-        cpu: "CPU",
-      };
-
-      const backendCardButtons = Array.from(document.querySelectorAll<HTMLButtonElement>("[data-backend-card]"));
-      const backendSelects = Array.from(document.querySelectorAll<HTMLSelectElement>("[data-backend-select]"));
-      const categorySelects = Array.from(document.querySelectorAll<HTMLSelectElement>("[data-category-select]"));
-      const authorSelects = Array.from(document.querySelectorAll<HTMLSelectElement>("[data-author-select]"));
-      const modelSelects = Array.from(document.querySelectorAll<HTMLSelectElement>("[data-model-select]"));
-      const sm121Toggles = Array.from(document.querySelectorAll<HTMLButtonElement>("[data-sm121-toggle]"));
-      const searchInputs = Array.from(document.querySelectorAll<HTMLInputElement>("[data-search-input]"));
-      const activeChipSlots = Array.from(document.querySelectorAll<HTMLElement>("[data-active-filters]"));
-
-      let selectedBackend = "All";
-      let selectedCategory = "All";
-      let selectedAuthor = "All";
-      let selectedModel = "All";
-      let onlySm121Priority = false;
-      let searchTerm = "";
-
-      function renderActiveChips() {
-        const parts: string[] = [];
-        if (selectedBackend !== "All") {
-          const lbl = BACKEND_LABELS[selectedBackend] ?? selectedBackend;
-          parts.push(`<button type="button" class="active-filter-chip" data-clear-field="backend">${lbl} <span>&times;</span></button>`);
-        }
-        if (selectedCategory !== "All") {
-          parts.push(`<button type="button" class="active-filter-chip" data-clear-field="category">${selectedCategory.replace("_", " ").toUpperCase()} <span>&times;</span></button>`);
-        }
-        if (selectedAuthor !== "All") {
-          parts.push(`<button type="button" class="active-filter-chip" data-clear-field="author">@${selectedAuthor.replaceAll("<", "&lt;")} <span>&times;</span></button>`);
-        }
-        if (selectedModel !== "All") {
-          const modelLabel = selectedModel === "__none__" ? "No model (Human)" : selectedModel;
-          parts.push(`<button type="button" class="active-filter-chip" data-clear-field="model">${modelLabel.replaceAll("<", "&lt;")} <span>&times;</span></button>`);
-        }
-        if (onlySm121Priority) {
-          parts.push(`<button type="button" class="active-filter-chip" data-clear-field="sm121">SM121 Priority <span>&times;</span></button>`);
-        }
-        if (searchTerm.trim() !== "") {
-          parts.push(`<button type="button" class="active-filter-chip" data-clear-field="search">"${searchTerm.trim().replaceAll("<", "&lt;")}" <span>&times;</span></button>`);
-        }
-        if (parts.length > 0) {
-          parts.push(`<button type="button" class="active-filter-reset" data-clear-field="all">Reset all</button>`);
-        } else {
-          parts.push(`<span class="active-filter-idle">Global filter: All backends &amp; domains</span>`);
-        }
-
-        const html = parts.join("");
-        activeChipSlots.forEach((slot) => {
-          slot.innerHTML = html;
-          slot.querySelectorAll<HTMLButtonElement>("[data-clear-field]").forEach((chip) => {
-            chip.addEventListener("click", () => {
-              const field = chip.dataset.clearField;
-              if (field === "backend") applyFilterUpdate({ backend: "All" });
-              else if (field === "category") applyFilterUpdate({ category: "All" });
-              else if (field === "author") applyFilterUpdate({ author: "All" });
-              else if (field === "model") applyFilterUpdate({ model: "All" });
-              else if (field === "sm121") applyFilterUpdate({ sm121Only: false });
-              else if (field === "search") applyFilterUpdate({ search: "" });
-              else if (field === "all") applyFilterUpdate({ reset: true });
-            });
-          });
-        });
-      }
-
-      function syncControlsAndEmit() {
-        backendCardButtons.forEach((btn) => {
-          const id = btn.dataset.backendCard || "All";
-          btn.setAttribute("aria-pressed", id === selectedBackend ? "true" : "false");
-        });
-        backendSelects.forEach((sel) => {
-          if (sel.value !== selectedBackend) sel.value = selectedBackend;
-        });
-        categorySelects.forEach((sel) => {
-          if (sel.value !== selectedCategory) sel.value = selectedCategory;
-        });
-        authorSelects.forEach((sel) => {
-          if (sel.value !== selectedAuthor) sel.value = selectedAuthor;
-        });
-        modelSelects.forEach((sel) => {
-          if (sel.value !== selectedModel) sel.value = selectedModel;
-        });
-        sm121Toggles.forEach((btn) => {
-          btn.setAttribute("aria-pressed", onlySm121Priority ? "true" : "false");
-        });
-        searchInputs.forEach((inp) => {
-          if (document.activeElement !== inp && inp.value !== searchTerm) {
-            inp.value = searchTerm;
-          }
-        });
-
-        renderActiveChips();
-
-        window.dispatchEvent(
-          new CustomEvent("arena:filter-change", {
-            detail: {
-              backend: selectedBackend,
-              category: selectedCategory,
-              author: selectedAuthor,
-              model: selectedModel,
-              sm121Only: onlySm121Priority,
-              search: searchTerm.trim(),
-            },
-          })
-        );
-      }
-
-      interface FilterPatch {
-        backend?: string;
-        toggleBackend?: string;
-        category?: string;
-        toggleCategory?: string;
-        author?: string;
-        model?: string;
-        sm121Only?: boolean;
-        search?: string;
-        reset?: boolean;
-      }
-
-      function applyFilterUpdate(patch: FilterPatch) {
-        if (patch.reset) {
-          selectedBackend = "All";
-          selectedCategory = "All";
-          selectedAuthor = "All";
-          selectedModel = "All";
-          onlySm121Priority = false;
-          searchTerm = "";
-        }
-        if (patch.toggleBackend !== undefined) {
-          const target = patch.toggleBackend || "All";
-          selectedBackend = target === "All" || selectedBackend === target ? "All" : target;
-        } else if (patch.backend !== undefined) {
-          selectedBackend = patch.backend || "All";
-        }
-        if (patch.toggleCategory !== undefined) {
-          const cat = patch.toggleCategory || "All";
-          selectedCategory = cat === "All" || selectedCategory === cat ? "All" : cat;
-        } else if (patch.category !== undefined) {
-          selectedCategory = patch.category || "All";
-        }
-        if (patch.author !== undefined) {
-          selectedAuthor = patch.author || "All";
-        }
-        if (patch.model !== undefined) {
-          selectedModel = patch.model || "All";
-        }
-        if (patch.sm121Only !== undefined) {
-          onlySm121Priority = Boolean(patch.sm121Only);
-        }
-        if (patch.search !== undefined) {
-          searchTerm = patch.search;
-        }
-        syncControlsAndEmit();
-      }
-
-      backendCardButtons.forEach((btn) => {
-        btn.addEventListener("click", () => {
-          applyFilterUpdate({ toggleBackend: btn.dataset.backendCard || "All" });
-        });
-      });
-
-      backendSelects.forEach((sel) => {
-        sel.addEventListener("change", () => {
-          applyFilterUpdate({ backend: sel.value || "All" });
-        });
-      });
-
-      categorySelects.forEach((sel) => {
-        sel.addEventListener("change", () => {
-          applyFilterUpdate({ category: sel.value || "All" });
-        });
-      });
-
-      authorSelects.forEach((sel) => {
-        sel.addEventListener("change", () => {
-          applyFilterUpdate({ author: sel.value || "All" });
-        });
-      });
-
-      modelSelects.forEach((sel) => {
-        sel.addEventListener("change", () => {
-          applyFilterUpdate({ model: sel.value || "All" });
-        });
-      });
-
-      sm121Toggles.forEach((btn) => {
-        btn.addEventListener("click", () => {
-          applyFilterUpdate({ sm121Only: !onlySm121Priority });
-        });
-      });
-
-      searchInputs.forEach((inp) => {
-        inp.addEventListener("input", () => {
-          applyFilterUpdate({ search: inp.value });
-        });
-      });
-
-      window.addEventListener("arena:set-filter", (e: Event) => {
-        const custom = e as CustomEvent<FilterPatch>;
-        if (custom.detail) applyFilterUpdate(custom.detail);
-      });
-
-      syncControlsAndEmit();
-    </script>
-  </body>
-</html>
+  <section id="contribute" class="section-band contribute-band">
+    <div class="container">
+      <div class="aa-panel contribute-card">
+        <div>
+          <span class="eyebrow">SUBMIT A KERNEL</span>
+          <h2 class="section-title" style="margin-top: 0.4rem;">Beat Any Champion in Two Commands</h2>
+          <p class="section-subtitle">
+            Submissions must be pure kernel code (<code class="tnum">.cu · .hip · .metal · .c</code>), compile with <strong>0 PTX register spills</strong>, pass numerical tolerances vs. the C99 reference oracle, and improve verified latency by at least <strong>+0.1%</strong>.
+          </p>
+        </div>
+        <div class="contribute-steps">
+          <div class="step-box">
+            <span class="step-num tnum">01</span>
+            <div>
+              <strong>Scaffold or pick a domain</strong>
+              <code>python3 scripts/new_algorithm.py --category gemm --id my_kernel</code>
+            </div>
+          </div>
+          <div class="step-box">
+            <span class="step-num tnum">02</span>
+            <div>
+              <strong>Verify &amp; benchmark head-to-head</strong>
+              <code>python3 scripts/bench.py --algo attention/qsa_decode --backend cuda_sm121 --submission cand.cu</code>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+</BaseLayout>

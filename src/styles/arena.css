@@ -334,23 +334,6 @@ body {
   color: var(--ink);
 }
 
-/* Sticky Filter Bar */
-.filter-dock {
-  position: sticky;
-  top: 0;
-  z-index: 30;
-  background: rgba(255, 255, 255, 0.96);
-  backdrop-filter: blur(10px);
-  border-bottom: 1.5px solid var(--border-color);
-}
-
-.filter-dock-inner {
-  display: flex;
-  flex-direction: column;
-  gap: 0.55rem;
-  padding: 0.7rem 0;
-}
-
 .filter-group {
   display: flex;
   flex-wrap: wrap;
@@ -365,7 +348,7 @@ body {
   gap: 0.35rem;
 }
 
-.filter-tab,
+/* Shared control transitions */
 .cat-pill,
 .prio-toggle,
 .seg-tab,
@@ -377,7 +360,6 @@ body {
   transition: transform 120ms var(--ease-out), background-color 150ms ease, color 150ms ease, border-color 150ms ease;
 }
 
-.filter-tab:active,
 .cat-pill:active,
 .prio-toggle:active,
 .seg-tab:active,
@@ -385,22 +367,6 @@ body {
 .mode-btn:active,
 .copy-cmd-btn:active {
   transform: scale(0.97);
-}
-
-.filter-tab {
-  border: 1.5px solid var(--border-color);
-  background: var(--paper);
-  color: var(--ink-muted);
-  font-size: 0.8rem;
-  font-weight: 700;
-  padding: 0.36rem 0.75rem;
-  border-radius: 7px;
-}
-
-.filter-tab[aria-pressed="true"] {
-  background: var(--ink);
-  border-color: var(--ink);
-  color: var(--paper);
 }
 
 .filter-right-controls {
@@ -479,7 +445,6 @@ body {
 }
 
 @media (hover: hover) and (pointer: fine) {
-  .filter-tab:not([aria-pressed="true"]):hover,
   .prio-toggle:not([aria-pressed="true"]):hover,
   .cat-pill:not([aria-pressed="true"]):hover {
     border-color: var(--ink);
@@ -842,6 +807,20 @@ body {
   margin: 0.18rem 0 0;
   font-size: 0.78rem;
   color: var(--ink-muted);
+}
+
+.sweep-meta-badges {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4rem;
+  margin-top: 0.5rem;
+}
+
+.scaling-note {
+  margin: 0.65rem 0 0;
+  font-size: 0.76rem;
+  color: var(--ink-subtle);
+  max-width: 72ch;
 }
 
 .scaling-series-bar {

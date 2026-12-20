@@ -1,15 +1,11 @@
 ---
-import "../../styles/arena.css";
+import BaseLayout from "../../layouts/BaseLayout.astro";
+import { BACKEND_INFO, formatLat, formatSpeed, normalizeUser, subOrderNum } from "../../lib/arena";
 import challenges from "../../data/challenges.json";
 import submissions from "../../data/submissions.json";
 import history from "../../data/history.json";
 
 export function getStaticPaths() {
-  const normalizeUser = (raw: string) => {
-    const c = (raw || "Olyno").trim();
-    if (c === "@engine-champion" || c === "@Olyno" || c === "Olyno") return "Olyno";
-    return c.replace(/^@+/, "");
-  };
   const users = Array.from(
     new Set(submissions.map((s) => normalizeUser((s as { owner?: string }).owner || s.contributor)))
   ).filter(Boolean);
@@ -48,27 +44,7 @@ interface SubItem {
 
 const { user } = Astro.props as { user: string };
 
-const normalizeUser = (raw: string) => {
-  const c = (raw || "Olyno").trim();
-  if (c === "@engine-champion" || c === "@Olyno" || c === "Olyno") return "Olyno";
-  return c.replace(/^@+/, "");
-};
-
-const subOrderNum = (id: string) => {
-  const m = String(id || "").match(/(\d+)/);
-  return m ? Number.parseInt(m[1], 10) : 0;
-};
-
 const titleById = Object.fromEntries(challenges.map((c) => [c.id, c.title]));
-
-const BACKEND_INFO: Record<string, { label: string; color: string }> = {
-  cuda_sm121: { label: "SM121 (GB10)", color: "#FF4D00" },
-  cuda: { label: "CUDA", color: "#16A34A" },
-  rocm: { label: "ROCm", color: "#6D28D9" },
-  metal: { label: "Metal", color: "#0096C7" },
-  sycl: { label: "SYCL", color: "#2563EB" },
-  cpu: { label: "CPU", color: "#4B5563" },
-};
 
 const userSubs = (submissions as SubItem[])
   .filter((s) => normalizeUser(s.owner || s.contributor) === user)
@@ -90,53 +66,55 @@ const activeChamps = userSubs.filter((s) => s.is_champion);
 const kernelsTouched = new Set(userSubs.map((s) => s.challenge));
 const backendsTouched = Array.from(new Set(userSubs.map((s) => s.backendKey)));
 const peakSub = [...userSubs].sort((a, b) => b.speedup_x - a.speedup_x)[0];
-const latestDate = userSubs[0]?.date ?? "—";
+const latestDate = userSubs[0]?.date ?? "-";
 const initials = user.slice(0, 2).toUpperCase();
-
-function formatSpeed(val: number): string {
-  if (val >= 100) return `${val.toFixed(0)}×`;
-  if (val >= 10) return `${val.toFixed(1)}×`;
-  return `${val.toFixed(2)}×`;
-}
-
-function formatLat(us: number): string {
-  if (us >= 10000) return `${(us / 1000).toFixed(1)} ms`;
-  if (us >= 1000) return `${(us / 1000).toFixed(2)} ms`;
-  return `${us.toFixed(2)} µs`;
-}
 
 const contribPayload = JSON.stringify({
   user,
   subs: [...userSubs].sort((a, b) => a.date.localeCompare(b.date) || a.subOrder - b.subOrder),
   historyCount: userHistory.length,
 });
+
+const canonicalPath = `/contributor/${user}/`;
+const pageTitle = `@${user} - Contributors - Kernel Arena`;
+const pageDescription = `Verified kernel optimization contributions and benchmark timeline for GitHub contributor @${user}.`;
+const siteBase = Astro.site ?? new URL("https://olyno.github.io");
+const jsonLd = [
+  {
+    "@context": "https://schema.org",
+    "@type": "ProfilePage",
+    "mainEntity": {
+      "@type": "Person",
+      "name": user,
+      "identifier": user,
+      "sameAs": `https://github.com/${user}`,
+      "description": `${userSubs.length} verified kernel benchmark submissions, ${activeChamps.length} active champions across ${kernelsTouched.size} kernel domains.`,
+    },
+    "url": new URL(canonicalPath, siteBase).href,
+    "isPartOf": { "@type": "WebSite", "name": "Kernel Arena", "url": siteBase.href },
+  },
+  {
+    "@context": "https://schema.org",
+    "@type": "BreadcrumbList",
+    "itemListElement": [
+      { "@type": "ListItem", "position": 1, "name": "Kernel Arena", "item": new URL("/", siteBase).href },
+      { "@type": "ListItem", "position": 2, "name": `@${user}`, "item": new URL(canonicalPath, siteBase).href },
+    ],
+  },
+];
 ---
 
-<html lang="en">
-  <head>
-    <meta charset="utf-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
-    <title>@{user} — Contributors · Kernel Arena</title>
-    <meta name="description" content={`Verified kernel optimization contributions and benchmark timeline for GitHub contributor @${user}.`} />
-  </head>
-  <body>
-    <header class="topbar">
-      <div class="container topbar-inner">
-        <a href="/" class="brand-mark">
-          <span class="brand-square" aria-hidden="true">KA</span>
-          <span>KERNEL ARENA</span>
-          <span class="brand-sub tnum">/ contributor / @{user}</span>
-        </a>
-        <nav class="topbar-nav" aria-label="Contributor navigation">
-          <a href="/">&larr; Leaderboard</a>
-          <a href={`https://github.com/${user}`} target="_blank" rel="noreferrer">GitHub @{user} &#8599;</a>
-          <a href="https://github.com/Olyno/kernel-arena" target="_blank" rel="noreferrer">Repo &#8599;</a>
-        </nav>
-      </div>
-    </header>
-
-    <main>
+<BaseLayout
+  title={pageTitle}
+  description={pageDescription}
+  canonicalPath={canonicalPath}
+  jsonLd={jsonLd}
+  brandSub={`/ contributor / @${user}`}
+  navItems={[
+    { href: "/", label: "← Leaderboard" },
+    { href: `https://github.com/${user}`, label: `GitHub @${user} ↗`, external: true },
+  ]}
+>
       <section class="hero-section">
         <div class="container">
           <div class="algo-sub-head">
@@ -145,11 +123,13 @@ const contribPayload = JSON.stringify({
           </div>
 
           <div class="contrib-header-box">
-            <div class="contrib-avatar-wrap" aria-hidden="true">
-              <span>{initials}</span>
+            <div class="contrib-avatar-wrap">
+              <span aria-hidden="true">{initials}</span>
               <img
                 src={`https://github.com/${user}.png?size=128`}
-                alt={`@${user} avatar`}
+                alt={`@${user} GitHub avatar`}
+                width="42"
+                height="42"
                 loading="lazy"
                 onerror="this.style.display='none'"
               />
@@ -201,7 +181,7 @@ const contribPayload = JSON.stringify({
             <div>
               <h2 class="section-title">Contributions Over Time</h2>
               <p class="section-subtitle">
-                Chronological evolution of @{user}'s verified submissions — switch between cumulative runs and per-submission step gains, or click a backend pill to filter.
+                Chronological evolution of @{user}'s verified submissions - switch between cumulative runs and per-submission step gains, or click a backend pill to filter.
               </p>
             </div>
             <div style="display: flex; flex-wrap: wrap; align-items: center; gap: 0.65rem;">
@@ -248,7 +228,7 @@ const contribPayload = JSON.stringify({
           <div class="section-head">
             <div>
               <h2 class="section-title">Contribution Log ({userSubs.length})</h2>
-              <p class="section-subtitle">Sorted newest first by default — click column headers or quick-sort pills to slice by improvement or latency.</p>
+              <p class="section-subtitle">Sorted newest first by default - click column headers or quick-sort pills to slice by improvement or latency.</p>
             </div>
             <div class="quick-sort-bar" role="group" aria-label="Quick sort contributions">
               <button type="button" class="sort-pill" data-csort="date" aria-pressed="true">Latest Work</button>
@@ -327,18 +307,12 @@ const contribPayload = JSON.stringify({
           </div>
         </div>
       </section>
-    </main>
-
-    <footer class="arena-footer">
-      <div class="container footer-inner">
-        <span><strong>KERNEL ARENA</strong> · <a href="/">Overview</a> · <a href="https://github.com/Olyno/kernel-arena" target="_blank" rel="noreferrer">github.com/Olyno/kernel-arena</a></span>
-        <span class="tnum">Spec &amp; CI Rules: <a href="https://github.com/Olyno/kernel-arena/blob/main/ADD_ALGORITHM.md" target="_blank" rel="noreferrer"><code>ADD_ALGORITHM.md</code></a></span>
-      </div>
-    </footer>
-
     <script type="application/json" id="contrib-chart-payload" set:html={contribPayload} />
 
     <script>
+      import { BACKEND_INFO, formatLat as fmtLat, formatSpeed as fmtSpeed } from "../../lib/arena";
+      import { escapeHtml as esc, renderBarTimeline, sampleDateLabels } from "../../lib/charts";
+
       interface ContribSub {
         id: string;
         subOrder: number;
@@ -356,15 +330,6 @@ const contribPayload = JSON.stringify({
         notes: string;
       }
 
-      const BACKEND_INFO: Record<string, { label: string; color: string }> = {
-        cuda_sm121: { label: "SM121 (GB10)", color: "#FF4D00" },
-        cuda: { label: "CUDA", color: "#16A34A" },
-        rocm: { label: "ROCm", color: "#6D28D9" },
-        metal: { label: "Metal", color: "#0096C7" },
-        sycl: { label: "SYCL", color: "#2563EB" },
-        cpu: { label: "CPU", color: "#4B5563" },
-      };
-
       const rawEl = document.getElementById("contrib-chart-payload");
       const parsed = rawEl ? JSON.parse(rawEl.textContent || "{}") : { subs: [] };
       const allSubs: ContribSub[] = parsed.subs || [];
@@ -372,54 +337,10 @@ const contribPayload = JSON.stringify({
       let chartMetric: "cumulative" | "speedup" = "cumulative";
       let backendFilter = "All";
 
-      function esc(t: string): string {
-        return String(t).replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;").replaceAll('"', "&quot;");
-      }
-
-      function svgEl(tag: string, attrs: Record<string, string | number>, text?: string): SVGElement {
-        const el = document.createElementNS("http://www.w3.org/2000/svg", tag);
-        for (const [k, v] of Object.entries(attrs)) el.setAttribute(k, String(v));
-        if (text !== undefined) el.textContent = text;
-        return el;
-      }
-
-      function fmtLat(us: number): string {
-        if (us >= 10000) return `${(us / 1000).toFixed(1)} ms`;
-        if (us >= 1000) return `${(us / 1000).toFixed(2)} ms`;
-        return `${us.toFixed(2)} µs`;
-      }
-
-      function fmtSpeed(v: number): string {
-        if (v >= 100) return `${v.toFixed(0)}×`;
-        if (v >= 10) return `${v.toFixed(1)}×`;
-        return `${v.toFixed(2)}×`;
-      }
-
-      function positionTip(tip: HTMLElement, cx: number, cy: number, W: number, H: number, accent: string) {
-        tip.style.setProperty("--tip-accent", accent);
-        tip.hidden = false;
-        const xPct = (cx / W) * 100;
-        const yPct = (cy / H) * 100;
-        if (xPct > 60) {
-          tip.style.left = "auto";
-          tip.style.right = `${Math.max(2, 100 - xPct + 2)}%`;
-        } else {
-          tip.style.right = "auto";
-          tip.style.left = `${Math.max(2, xPct + 2)}%`;
-        }
-        if (yPct < 36) {
-          tip.style.top = `${Math.min(72, yPct + 5)}%`;
-        } else {
-          tip.style.top = `${Math.max(4, yPct - 32)}%`;
-        }
-      }
-
       function renderChart() {
         const svg = document.getElementById("contrib-timeline-svg") as SVGSVGElement | null;
         const tip = document.getElementById("contrib-timeline-tip");
         if (!svg) return;
-        svg.innerHTML = "";
-        if (tip) tip.hidden = true;
 
         const pts = backendFilter === "All" ? allSubs : allSubs.filter((s) => s.backendKey === backendFilter);
         const W = 860;
@@ -431,88 +352,50 @@ const contribPayload = JSON.stringify({
         const PW = W - PAD_L - PAD_R;
         const PH = H - PAD_T - PAD_B;
 
-        if (pts.length === 0) {
-          svg.appendChild(svgEl("text", { x: W / 2, y: H / 2, "text-anchor": "middle", fill: "#52525B", "font-size": 14 }, "No contributions match the selected backend."));
-          return;
-        }
+        const slotW = PW / Math.max(pts.length, 1);
+        const xCenter = (i: number) => PAD_L + slotW * (i + 0.5);
 
-        const nSpan = Math.max(pts.length - 1, 1);
-        const xAt = (i: number) => PAD_L + (i / nSpan) * PW;
-
+        let yAt: (v: number) => number;
+        let ticks: Array<{ v: number; label: string; strong?: boolean }> = [];
         if (chartMetric === "cumulative") {
           const maxN = Math.max(pts.length, 2);
-          const yAt = (idx: number) => PAD_T + PH - ((idx + 1) / maxN) * PH;
+          yAt = (v: number) => PAD_T + PH - (v / maxN) * PH;
           const step = Math.max(1, Math.ceil(maxN / 5));
           for (let t = 0; t <= maxN; t += step) {
-            const y = PAD_T + PH - (t / maxN) * PH;
-            svg.appendChild(svgEl("line", { x1: PAD_L, y1: y, x2: W - PAD_R, y2: y, stroke: t === 0 ? "#111111" : "#E4E4E7", "stroke-width": t === 0 ? 1.5 : 1, "stroke-dasharray": t === 0 ? "" : "4 4" }));
-            svg.appendChild(svgEl("text", { x: PAD_L - 10, y: y + 4, "text-anchor": "end", fill: "#52525B", "font-family": "monospace", "font-size": 11 }, String(t)));
+            ticks.push({ v: t, label: String(t), strong: t === 0 });
           }
-          if (pts.length > 1) {
-            const polyPts = pts.map((_, i) => `${xAt(i).toFixed(1)},${yAt(i).toFixed(1)}`).join(" ");
-            svg.appendChild(svgEl("polyline", { fill: "none", stroke: "#111111", "stroke-width": 2.4, "stroke-linejoin": "round", points: polyPts }));
-          }
-          pts.forEach((p, i) => {
-            const cx = xAt(i);
-            const cy = yAt(i);
-            const meta = BACKEND_INFO[p.backendKey] ?? { label: p.backendKey, color: "#111111" };
-            const g = svgEl("g", { class: "scatter-node", tabindex: 0 });
-            g.appendChild(svgEl("circle", { cx: cx.toFixed(1), cy: cy.toFixed(1), r: p.is_champion ? 5.5 : 4, fill: meta.color, stroke: "#FFFFFF", "stroke-width": 1.4 }));
-            const showTip = () => {
-              if (!tip) return;
-              tip.innerHTML = `
-                <div class="tip-head">
-                  <span class="tip-title">${esc(p.title)}</span>
-                  <span class="tip-badges">
-                    <span class="tip-badge" style="background:${meta.color}">${esc(meta.label)}</span>
-                    ${p.is_champion ? '<span class="tip-champ">CHAMP</span>' : ""}
-                  </span>
-                </div>
-                <div class="tip-grid">
-                  <div class="tip-kv"><span>Run #</span><strong>${i + 1} / ${pts.length}</strong></div>
-                  <div class="tip-kv"><span>Step Gain</span><strong>${fmtSpeed(p.speedup_x)} (${esc(p.gain_label)})</strong></div>
-                  <div class="tip-kv"><span>Latency</span><strong>${fmtLat(p.latency_us)}</strong></div>
-                  <div class="tip-kv"><span>Throughput</span><strong>${esc(p.throughput)}</strong></div>
-                </div>
-                <div class="tip-footer"><span>${esc(p.id)}${p.modelName ? ` · ${esc(p.modelName)}` : ""} · ${esc(p.date)}</span><span>Click for algo &rarr;</span></div>
-                <div class="tip-note">${esc(p.notes)}</div>`;
-              positionTip(tip, cx, cy, W, H, meta.color);
-            };
-            g.addEventListener("mouseenter", showTip);
-            g.addEventListener("focus", showTip);
-            g.addEventListener("mouseleave", () => { if (tip) tip.hidden = true; });
-            g.addEventListener("click", () => { window.location.href = `/algo/${p.algoSlug}/`; });
-            svg.appendChild(g);
-          });
         } else {
           const maxSpd = Math.max(...pts.map((p) => p.speedup_x), 2.0);
           const maxLog = Math.max(Math.log10(maxSpd) * 1.08, 0.35);
-          const yAt = (v: number) => PAD_T + PH - (Math.log10(Math.max(v, 1.0)) / maxLog) * PH;
-          [1, 1.5, 2, 5, 10, 25, 100, 250, 1000, 2500].filter((t) => t <= maxSpd * 1.15).forEach((t) => {
-            const y = yAt(t);
-            svg.appendChild(svgEl("line", { x1: PAD_L, y1: y, x2: W - PAD_R, y2: y, stroke: t === 1 ? "#111111" : "#E4E4E7", "stroke-width": t === 1 ? 1.5 : 1, "stroke-dasharray": t === 1 ? "" : "4 4" }));
-            svg.appendChild(svgEl("text", { x: PAD_L - 10, y: y + 4, "text-anchor": "end", fill: "#52525B", "font-family": "monospace", "font-size": 11 }, `${t}×`));
-          });
-          const bks = Array.from(new Set(pts.map((p) => p.backendKey)));
-          bks.forEach((bk) => {
-            const color = BACKEND_INFO[bk]?.color ?? "#111111";
-            const coords: string[] = [];
-            pts.forEach((p, i) => {
-              if (p.backendKey === bk) coords.push(`${xAt(i).toFixed(1)},${yAt(p.speedup_x).toFixed(1)}`);
-            });
-            if (coords.length > 1) {
-              svg.appendChild(svgEl("polyline", { fill: "none", stroke: color, "stroke-width": 2.1, "stroke-opacity": 0.78, "stroke-linejoin": "round", points: coords.join(" ") }));
-            }
-          });
-          pts.forEach((p, i) => {
-            const cx = xAt(i);
-            const cy = yAt(p.speedup_x);
+          yAt = (v: number) => PAD_T + PH - (Math.log10(Math.max(v, 1.0)) / maxLog) * PH;
+          ticks = [1, 1.5, 2, 5, 10, 25, 100, 250, 1000, 2500]
+            .filter((t) => t <= maxSpd * 1.15)
+            .map((t) => ({ v: t, label: `${t}×`, strong: t === 1 }));
+        }
+
+        renderBarTimeline(svg, {
+          W,
+          H,
+          padL: PAD_L,
+          padR: PAD_R,
+          padT: PAD_T,
+          padB: PAD_B,
+          floorY: PAD_T + PH,
+          yAt,
+          ticks,
+          tip,
+          emptyText: "No contributions match the selected backend.",
+          dateLabels: pts.length > 0 ? sampleDateLabels(pts.length, 5, xCenter, (i) => pts[i].date) : [],
+          bars: pts.map((p, i) => {
             const meta = BACKEND_INFO[p.backendKey] ?? { label: p.backendKey, color: "#111111" };
-            const g = svgEl("g", { class: "scatter-node", tabindex: 0 });
-            g.appendChild(svgEl("circle", { cx: cx.toFixed(1), cy: cy.toFixed(1), r: p.is_champion ? 5.5 : 4, fill: meta.color, stroke: "#FFFFFF", "stroke-width": 1.4 }));
-            const showTip = () => {
-              if (!tip) return;
-              tip.innerHTML = `
+            return {
+              value: chartMetric === "cumulative" ? i + 1 : Math.max(p.speedup_x, 1.0),
+              color: meta.color,
+              accent: meta.color,
+              onClick: () => {
+                window.location.href = `/algo/${p.algoSlug}/`;
+              },
+              tipHtml: () => `
                 <div class="tip-head">
                   <span class="tip-title">${esc(p.title)}</span>
                   <span class="tip-badges">
@@ -521,29 +404,18 @@ const contribPayload = JSON.stringify({
                   </span>
                 </div>
                 <div class="tip-grid">
+                  ${chartMetric === "cumulative"
+                    ? `<div class="tip-kv"><span>Run #</span><strong>${i + 1} / ${pts.length}</strong></div>`
+                    : `<div class="tip-kv"><span>Submission</span><strong>${esc(p.id)}${p.modelName ? ` · ${esc(p.modelName)}` : ""}</strong></div>`}
                   <div class="tip-kv"><span>Step Gain</span><strong>${fmtSpeed(p.speedup_x)} (${esc(p.gain_label)})</strong></div>
                   <div class="tip-kv"><span>Latency</span><strong>${fmtLat(p.latency_us)}</strong></div>
                   <div class="tip-kv"><span>Throughput</span><strong>${esc(p.throughput)}</strong></div>
-                  <div class="tip-kv"><span>Submission</span><strong>${esc(p.id)}${p.modelName ? ` · ${esc(p.modelName)}` : ""}</strong></div>
                 </div>
                 <div class="tip-footer"><span>${esc(p.date)}</span><span>Click for algo &rarr;</span></div>
-                <div class="tip-note">${esc(p.notes)}</div>`;
-              positionTip(tip, cx, cy, W, H, meta.color);
+                <div class="tip-note">${esc(p.notes)}</div>`,
             };
-            g.addEventListener("mouseenter", showTip);
-            g.addEventListener("focus", showTip);
-            g.addEventListener("mouseleave", () => { if (tip) tip.hidden = true; });
-            g.addEventListener("click", () => { window.location.href = `/algo/${p.algoSlug}/`; });
-            svg.appendChild(g);
-          });
-        }
-
-        const labelCount = Math.min(5, pts.length);
-        for (let k = 0; k < labelCount; k++) {
-          const idx = labelCount === 1 ? 0 : Math.round((k / (labelCount - 1)) * (pts.length - 1));
-          const anchor = k === 0 ? "start" : k === labelCount - 1 ? "end" : "middle";
-          svg.appendChild(svgEl("text", { x: xAt(idx).toFixed(1), y: H - 12, "text-anchor": anchor, fill: "#52525B", "font-family": "monospace", "font-size": 11 }, pts[idx].date));
-        }
+          }),
+        });
       }
 
       document.querySelectorAll<HTMLButtonElement>("[data-contrib-metric]").forEach((btn) => {
@@ -635,5 +507,4 @@ const contribPayload = JSON.stringify({
       renderChart();
       sortTable();
     </script>
-  </body>
-</html>
+</BaseLayout>
