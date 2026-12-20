@@ -11,7 +11,8 @@
       "K": 6656,
       "group_size": 16,
       "topk": 16,
-      "softcap": 30.0
+      "softcap": 30.0,
+      "scale2": 0.01
     },
     "verify": {
       "B": 2,
@@ -19,7 +20,8 @@
       "K": 128,
       "group_size": 16,
       "topk": 16,
-      "softcap": 30.0
+      "softcap": 30.0,
+      "scale2": 0.01
     }
   },
   "seed": 4601,

@@ -10,11 +10,17 @@
   "shapes": {
     "target": {
       "B": 16,
-      "H": 6656
+      "H": 6656,
+      "eps_post": 1e-06,
+      "eps_next": 1e-06,
+      "unit_offset": 1
     },
     "verify": {
       "B": 4,
-      "H": 128
+      "H": 128,
+      "eps_post": 1e-06,
+      "eps_next": 1e-06,
+      "unit_offset": 1
     }
   },
   "seed": 4322,

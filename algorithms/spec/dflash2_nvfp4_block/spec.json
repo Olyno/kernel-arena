@@ -10,13 +10,15 @@
       "B": 16,
       "N": 6656,
       "K": 6656,
-      "group_size": 16
+      "group_size": 16,
+      "scale2": 0.01
     },
     "verify": {
       "B": 4,
       "N": 64,
       "K": 128,
-      "group_size": 16
+      "group_size": 16,
+      "scale2": 0.01
     }
   },
   "seed": 5137,

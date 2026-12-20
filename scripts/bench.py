@@ -451,8 +451,15 @@ def compile_c_runner(
             atype = arg["type"]
             if arg.get("role") == "output":
                 out_len = eval_len_expr(arg["len_expr"], inputs)
-                call_args.append((ctypes.c_float * out_len)())
-                out_idx = idx
+                elem_t = {
+                    "float*": ctypes.c_float,
+                    "int32*": ctypes.c_int32,
+                    "uint8*": ctypes.c_uint8,
+                    "int8*": ctypes.c_int8,
+                }.get(atype, ctypes.c_float)
+                call_args.append((elem_t * out_len)())
+                if atype == "float*" or out_idx < 0:
+                    out_idx = idx
             elif atype == "int":
                 call_args.append(int(inputs[name]))
             elif atype == "float":
@@ -1903,9 +1910,17 @@ def execute_cuda_runner(
         atype = arg["type"]
         if arg.get("role") == "output":
             out_len = eval_len_expr(arg["len_expr"], verify_inputs)
-            out_buf = (ctypes.c_float * out_len)()
-            verify_call_args.append(out_buf)
+            elem_t = {
+                "float*": ctypes.c_float,
+                "int32*": ctypes.c_int32,
+                "uint8*": ctypes.c_uint8,
+                "int8*": ctypes.c_int8,
+            }.get(atype, ctypes.c_float)
+            buf = (elem_t * out_len)()
+            verify_call_args.append(buf)
             verify_counts.append(out_len)
+            if atype == "float*" or out_buf is None:
+                out_buf = buf
         elif atype == "int":
             verify_call_args.append(int(verify_inputs[name]))
         elif atype == "float":

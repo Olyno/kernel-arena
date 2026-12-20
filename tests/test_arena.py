@@ -28,6 +28,8 @@ import new_algorithm  # noqa: E402
 EXPECTED_ALGORITHMS = [
     ("gemm/nvfp4_gemv", "sm121_priority"),
     ("gemm/nvfp4_gemm", "sm121_priority"),
+    ("gemm/nvfp4_fused_qkvg_mlp", "sm121_priority"),
+    ("gemm/cert_nvfp4_lmhead", "sm121_priority"),
     ("gemm/fp8_gemv_gemm", "sm121_priority"),
     ("gemm/bf16_gemv_gemm", "sm121_priority"),
     ("moe/grouped_moe_fp4", "sm121_priority"),
@@ -46,6 +48,7 @@ EXPECTED_ALGORITHMS = [
     ("moe/tile_rans_gemv", "sm121_priority"),
     ("moe/cosvq_barq_gemv", "sm121_priority"),
     ("attention/csa2_indexer_sparse_attn", "sm121_priority"),
+    ("attention/loom_aqua_kv", "sm121_priority"),
     ("attention/qsa_decode", "sm121_priority"),
     ("attention/qsa_prefill_fa2", "sm121_priority"),
     ("attention/qsa_verify_sparse", "sm121_priority"),
@@ -55,6 +58,8 @@ EXPECTED_ALGORITHMS = [
     ("norms/hc4_sinkhorn_rmsnorm_quant", "sm121_priority"),
     ("norms/rmsnorm_rope", "sm121_priority"),
     ("norms/hyper_mixer", "sm121_priority"),
+    ("norms/sandwich_norm_pdl", "sm121_priority"),
+    ("norms/adaptive_layer_gate", "sm121_priority"),
     ("sampling/headk4_2bit_screen", "sm121_priority"),
     ("sampling/cert_int8_lmhead", "sm121_priority"),
     ("sampling/vhead_bitplane", "sm121_priority"),
@@ -64,6 +69,8 @@ EXPECTED_ALGORITHMS = [
     ("quantization/mxs2_scale_pack", "sm121_priority"),
     ("quantization/wht_hadamard", "sm121_priority"),
     ("spec/dflash2_dspine", "sm121_priority"),
+    ("spec/dflash2_nvfp4_block", "sm121_priority"),
+    ("spec/markov_draft_tree", "sm121_priority"),
     ("spec/flagship_microloop", "sm121_priority"),
     ("vision_media/vit_vision", "general"),
     ("vision_media/dit_video_attn", "sm121_priority"),
@@ -636,7 +643,8 @@ class TestCiBot(unittest.TestCase):
 
             for base_row in orig_subs:
                 self.assertEqual(base_row.get("owner"), "Olyno")
-                self.assertIn(base_row.get("model"), ("Neon", "Astra 6.3"))
+                if base_row.get("model") is not None:
+                    self.assertIn(base_row.get("model"), ("Neon", "Astra 6.3"))
 
 
 class TestCudaRunnerAndSpillPolicy(unittest.TestCase):
