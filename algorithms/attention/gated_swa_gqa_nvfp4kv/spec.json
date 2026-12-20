@@ -1,0 +1,172 @@
+{
+  "id": "gated_swa_gqa_nvfp4kv",
+  "category": "attention",
+  "title": "Gated SWA/Global GQA Attention, Weightless QK-Norm, RoPE/NoPE, Unit-Scale NVFP4 KV",
+  "priority": "sm121_priority",
+  "summary": "Geometry-generic GQA attention with optional weightless per-head FP32 QK-RMSNorm before interleaved RoPE/NoPE, dual-tier KV: float32 ring sliding-window and global unit-scale NVFP4 (E2M1 + group-16 E4M3FN, fixed unit global scale) KV with on-the-fly decode, causal softmax and per-head sigmoid output gate.",
+  "shapes": {
+    "target": {
+      "M": 16,
+      "H_q": 32,
+      "H_kv": 2,
+      "D": 128,
+      "sliding_window": 2048,
+      "use_rope": 1,
+      "qk_scale_factor": 1.0,
+      "eps": 1e-06,
+      "pos_base": 2048,
+      "ctx": 2048
+    },
+    "verify": {
+      "M": 4,
+      "H_q": 8,
+      "H_kv": 2,
+      "D": 128,
+      "sliding_window": 16,
+      "use_rope": 1,
+      "qk_scale_factor": 1.0,
+      "eps": 1e-06,
+      "pos_base": 16,
+      "ctx": 16
+    }
+  },
+  "seed": 6151,
+  "bytes_moved_target": 8388608,
+  "tolerances": {
+    "max_abs_err": 0.002,
+    "rel_l2": 0.002
+  },
+  "metric_unit": "us",
+  "c_abi": {
+    "symbol": "gated_swa_gqa_run",
+    "cuda_symbol": "gated_swa_gqa_cuda_launch",
+    "args": [
+      {
+        "name": "M",
+        "type": "int"
+      },
+      {
+        "name": "H_q",
+        "type": "int"
+      },
+      {
+        "name": "H_kv",
+        "type": "int"
+      },
+      {
+        "name": "D",
+        "type": "int"
+      },
+      {
+        "name": "sliding_window",
+        "type": "int"
+      },
+      {
+        "name": "use_rope",
+        "type": "int"
+      },
+      {
+        "name": "qk_scale_factor",
+        "type": "float"
+      },
+      {
+        "name": "eps",
+        "type": "float"
+      },
+      {
+        "name": "pos_base",
+        "type": "int"
+      },
+      {
+        "name": "ctx",
+        "type": "int"
+      },
+      {
+        "name": "q",
+        "type": "float*",
+        "len_expr": "M*H_q*D",
+        "init": {
+          "kind": "uniform",
+          "low": -0.6,
+          "high": 0.6
+        }
+      },
+      {
+        "name": "k_ring",
+        "type": "float*",
+        "len_expr": "sliding_window*H_kv*D",
+        "init": {
+          "kind": "uniform",
+          "low": -0.6,
+          "high": 0.6
+        }
+      },
+      {
+        "name": "v_ring",
+        "type": "float*",
+        "len_expr": "sliding_window*H_kv*D",
+        "init": {
+          "kind": "uniform",
+          "low": -0.6,
+          "high": 0.6
+        }
+      },
+      {
+        "name": "k_new",
+        "type": "float*",
+        "len_expr": "M*H_kv*D",
+        "init": {
+          "kind": "uniform",
+          "low": -0.6,
+          "high": 0.6
+        }
+      },
+      {
+        "name": "v_new",
+        "type": "float*",
+        "len_expr": "M*H_kv*D",
+        "init": {
+          "kind": "uniform",
+          "low": -0.6,
+          "high": 0.6
+        }
+      },
+      {
+        "name": "rope_cos",
+        "type": "float*",
+        "len_expr": "M*D/2",
+        "init": {
+          "kind": "rope_cos"
+        }
+      },
+      {
+        "name": "rope_sin",
+        "type": "float*",
+        "len_expr": "M*D/2",
+        "init": {
+          "kind": "rope_sin"
+        }
+      },
+      {
+        "name": "gate_z",
+        "type": "float*",
+        "len_expr": "M*H_q*D",
+        "init": {
+          "kind": "uniform",
+          "low": -3.0,
+          "high": 3.0
+        }
+      },
+      {
+        "name": "out",
+        "type": "float*",
+        "role": "output",
+        "len_expr": "M*H_q*D"
+      }
+    ]
+  },
+  "target_backends": [
+    "cuda_sm121",
+    "cpu"
+  ]
+}

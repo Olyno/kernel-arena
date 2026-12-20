@@ -4649,5 +4649,34 @@
     ],
     "date": "2026-12-20",
     "notes": "Live SM121 verification baseline (0 PTX spills)"
+  },
+  {
+    "id": "sub-163",
+    "algo": "attention/gated_swa_gqa_nvfp4kv",
+    "challenge": "gated_swa_gqa_nvfp4kv",
+    "category": "attention",
+    "priority": "sm121_priority",
+    "backend": "cuda_sm121",
+    "hardware": "NVIDIA GB10 (SM121)",
+    "kernel_file": "algorithms/attention/gated_swa_gqa_nvfp4kv/backends/cuda_sm121/champion.cu",
+    "contributor": "@Olyno",
+    "owner": "Olyno",
+    "pr_number": 0,
+    "pr_url": "https://github.com/Olyno/kernel-arena",
+    "origin": "internal",
+    "latency_us": 1300.93,
+    "throughput": "3.9 GB/s",
+    "speedup_x": 1.0,
+    "gain_label": "Baseline",
+    "max_abs_err": 9e-08,
+    "rel_l2": 2e-07,
+    "is_champion": true,
+    "badges": [
+      "CHAMPION",
+      "FIRST-ON-ARCH",
+      "SM121-PRIORITY"
+    ],
+    "date": "2026-12-20",
+    "notes": "Live SM121 verification baseline (0 PTX spills across all 3 kernels)"
   }
 ]

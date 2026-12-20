@@ -2206,5 +2206,44 @@
         "champion_file": "algorithms/moe/sym_bw16_gemv/backends/cuda_sm121/champion.cu"
       }
     }
+  },
+  {
+    "id": "gated_swa_gqa_nvfp4kv",
+    "algo": "attention/gated_swa_gqa_nvfp4kv",
+    "issue": "CH-49",
+    "title": "Gated SWA/Global GQA Attention, Weightless QK-Norm, RoPE/NoPE, Unit-Scale NVFP4 KV",
+    "subtitle": "Dual-tier KV: float32 sliding-window ring + global unit-scale NVFP4 KV with weightless QK-norm, RoPE/NoPE, and sigmoid output gate",
+    "category": "attention",
+    "category_label": "Attention",
+    "priority": "sm121_priority",
+    "metric_unit": "us",
+    "geometry": {
+      "M": 16,
+      "H_q": 32,
+      "H_kv": 2,
+      "D": 128,
+      "sliding_window": 2048,
+      "use_rope": 1,
+      "pos_base": 2048,
+      "ctx": 2048
+    },
+    "tolerances": {
+      "max_abs_err": 0.002,
+      "rel_l2": 0.002
+    },
+    "roofline_target": "Per-warp shared-memory KV staging eliminates inter-warp races across any GQA ratio while keeping 0 PTX spills; global NVFP4 KV decodes E2M1+E4M3FN on the fly.",
+    "accent": "cyan",
+    "champion_files": {
+      "cuda_sm121": "champion.cu",
+      "cpu": "champion.c"
+    },
+    "baselines": {
+      "cuda_sm121": {
+        "hardware": "NVIDIA GB10 (SM121)",
+        "latency_us": 1300.93,
+        "throughput": "3.9 GB/s",
+        "champion_file": "algorithms/attention/gated_swa_gqa_nvfp4kv/backends/cuda_sm121/champion.cu"
+      }
+    }
   }
 ]

@@ -48,6 +48,7 @@ EXPECTED_ALGORITHMS = [
     ("moe/tile_rans_gemv", "sm121_priority"),
     ("moe/cosvq_barq_gemv", "sm121_priority"),
     ("attention/csa2_indexer_sparse_attn", "sm121_priority"),
+    ("attention/gated_swa_gqa_nvfp4kv", "sm121_priority"),
     ("attention/loom_aqua_kv", "sm121_priority"),
     ("attention/qsa_decode", "sm121_priority"),
     ("attention/qsa_prefill_fa2", "sm121_priority"),

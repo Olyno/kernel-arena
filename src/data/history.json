@@ -2402,5 +2402,20 @@
     "owner": "Olyno",
     "pr_number": 0,
     "origin": "internal"
+  },
+  {
+    "date": "2026-12-20",
+    "label": "NVIDIA GB10 (SM121) attention/gated_swa_gqa_nvfp4kv (New Backend Target)",
+    "backend": "cuda_sm121",
+    "category": "attention",
+    "priority": "sm121_priority",
+    "algo": "attention/gated_swa_gqa_nvfp4kv",
+    "challenge": "gated_swa_gqa_nvfp4kv",
+    "speedup_x": 1.0,
+    "gain_label": "Baseline",
+    "contributor": "@Olyno",
+    "owner": "Olyno",
+    "pr_number": 0,
+    "origin": "internal"
   }
 ]
