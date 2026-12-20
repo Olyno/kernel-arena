@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import ctypes
 import json
+import math
 import os
 import random
 import re
@@ -38,6 +39,7 @@ EXPECTED_ALGORITHMS = [
     ("moe/topk_router", "general"),
     ("moe/rvq_emeans_gemv", "sm121_priority"),
     ("moe/llvq_leech_gemv", "sm121_priority"),
+    ("moe/cats_masked_fold", "sm121_priority"),
     ("moe/cptc_bw16_gemv", "sm121_priority"),
     ("attention/csa2_indexer_sparse_attn", "sm121_priority"),
     ("attention/qsa_decode", "sm121_priority"),
@@ -279,6 +281,100 @@ class TestMxs2ScalePackRoundtrip(unittest.TestCase):
                     [self._ue8m0_bits(e) for e in tile],
                     "encode/decode must be lossless at the record level",
                 )
+
+
+class TestCatsMaskedFoldSemantics(unittest.TestCase):
+    """Deterministic closed-gate mask and static-mean bias fold semantics of the
+    moe/cats_masked_fold ABI (hand-built inputs; the CUDA challenger must match)."""
+
+    HIDDEN = 8
+    INTER = 8
+    N_EXPERTS = 4
+    X_FILL = 0.25
+    GATE_THR = 1.5
+    SILU_2 = 2.0 / (1.0 + math.exp(-2.0))
+    OPEN_CONTRIB = 8 * SILU_2 * 1.0 * 0.5  # one open slot: sum_j h_j * s_down
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        if not (shutil.which("gcc") or shutil.which("clang")):
+            raise unittest.SkipTest("No C compiler installed")
+        cls.algo_dir = ARENA_ROOT / "algorithms" / "moe" / "cats_masked_fold"
+        cls.spec = json.loads((cls.algo_dir / "spec.json").read_text(encoding="utf-8"))
+        cls._tmp = tempfile.TemporaryDirectory()
+        prepare, run_c = bench.compile_c_runner(
+            "cats_masked_fold",
+            cls.spec,
+            cls.algo_dir / "backends" / "cpu" / "champion.c",
+            Path(cls._tmp.name),
+            tag="cats_semantics",
+        )
+        cls.prepare = staticmethod(prepare)
+        cls.run_c = staticmethod(run_c)
+
+    @classmethod
+    def tearDownClass(cls) -> None:
+        cls._tmp.cleanup()
+
+    @staticmethod
+    def build_inputs(gate_thr: float, route: list[int]) -> dict:
+        inter, hidden, n_e = TestCatsMaskedFoldSemantics.INTER, TestCatsMaskedFoldSemantics.HIDDEN, TestCatsMaskedFoldSemantics.N_EXPERTS
+        # Expert 0 is the closed expert (gate response 0.2), expert 1 the open one
+        # (gate response 2.0 > gate_thr); experts 2/3 are never routed to.
+        w_gate = [1] * (inter * hidden) + [10] * (inter * hidden) + [3] * (2 * inter * hidden)
+        s_gate = [0.1] * (2 * inter) + [0.25, -0.5] * inter
+        w_up = [0] * (inter * hidden) + [1] * (inter * hidden) + [7] * (2 * inter * hidden)
+        s_up = [0.5] * (n_e * inter)
+        w_down = [0] * (hidden * inter) + [1] * (hidden * inter) + [5] * (2 * hidden * inter)
+        s_down = [0.5] * (n_e * hidden)
+        static_bias = (
+            [0.125 * (i + 1) for i in range(hidden)]
+            + [-0.5 * (i + 1) for i in range(hidden)]
+            + [9.0] * (2 * hidden)
+        )
+        return {
+            "tokens": 1,
+            "hidden": hidden,
+            "inter": inter,
+            "n_experts": n_e,
+            "top_k": len(route),
+            "gate_thr": gate_thr,
+            "x": [TestCatsMaskedFoldSemantics.X_FILL] * hidden,
+            "w_gate": w_gate,
+            "s_gate": s_gate,
+            "w_up": w_up,
+            "s_up": s_up,
+            "w_down": w_down,
+            "s_down": s_down,
+            "static_bias": static_bias,
+            "route": route,
+        }
+
+    def run_cpu(self, inputs: dict) -> list[float]:
+        return list(self.run_c(self.prepare(inputs)))
+
+    def test_open_slot_runs_swiglu_and_closed_slot_folds_static_bias(self) -> None:
+        out = self.run_cpu(self.build_inputs(self.GATE_THR, [0, 1]))
+        self.assertEqual(len(out), self.HIDDEN)
+        for h in range(self.HIDDEN):
+            expected = 0.125 * (h + 1) + self.OPEN_CONTRIB
+            self.assertAlmostEqual(out[h], expected, delta=1e-5, msg=f"slot fold at h={h}")
+
+    def test_mask_sparsity_all_slots_closed_folds_bias_only(self) -> None:
+        out = self.run_cpu(self.build_inputs(100.0, [0, 1]))
+        for h in range(self.HIDDEN):
+            expected = 0.125 * (h + 1) - 0.5 * (h + 1)
+            self.assertAlmostEqual(out[h], expected, delta=1e-6, msg=f"closed fold at h={h}")
+
+    def test_closed_bias_folds_per_slot_including_duplicate_experts(self) -> None:
+        out = self.run_cpu(self.build_inputs(100.0, [0, 0]))
+        for h in range(self.HIDDEN):
+            self.assertAlmostEqual(out[h], 2 * 0.125 * (h + 1), delta=1e-6)
+
+    def test_open_slots_accumulate_without_bias_leak(self) -> None:
+        out = self.run_cpu(self.build_inputs(-100.0, [1, 1]))
+        for h in range(self.HIDDEN):
+            self.assertAlmostEqual(out[h], 2 * self.OPEN_CONTRIB, delta=1e-5)
 
 
 class TestBenchRunnerHeadToHead(unittest.TestCase):

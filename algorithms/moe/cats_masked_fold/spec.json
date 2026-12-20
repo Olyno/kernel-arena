@@ -1,0 +1,161 @@
+{
+  "id": "cats_masked_fold",
+  "category": "moe",
+  "title": "CATS Closed-Gate SwiGLU Static-Mean Bias Fold",
+  "priority": "sm121_priority",
+  "summary": "INT8 routed SwiGLU MoE GEMV that always evaluates the W1 gate projection, then skips every W3/W2 DRAM load for slots whose max gate response stays at or below the closed-gate threshold, adding the offline-folded static-mean bias vector instead.",
+  "engine_sources": [],
+  "shapes": {
+    "target": {
+      "tokens": 4,
+      "hidden": 2048,
+      "inter": 1152,
+      "n_experts": 64,
+      "top_k": 6,
+      "gate_thr": 58.0
+    },
+    "verify": {
+      "tokens": 2,
+      "hidden": 64,
+      "inter": 32,
+      "n_experts": 8,
+      "top_k": 2,
+      "gate_thr": 1.5
+    }
+  },
+  "seed": 4321,
+  "bytes_moved_target": 454688864,
+  "tolerances": {
+    "max_abs_err": 1.0,
+    "rel_l2": 0.005
+  },
+  "metric_unit": "GB/s",
+  "c_abi": {
+    "symbol": "cats_masked_fold_run",
+    "args": [
+      {
+        "name": "tokens",
+        "type": "int"
+      },
+      {
+        "name": "hidden",
+        "type": "int"
+      },
+      {
+        "name": "inter",
+        "type": "int"
+      },
+      {
+        "name": "n_experts",
+        "type": "int"
+      },
+      {
+        "name": "top_k",
+        "type": "int"
+      },
+      {
+        "name": "gate_thr",
+        "type": "float"
+      },
+      {
+        "name": "x",
+        "type": "float*",
+        "len_expr": "tokens*hidden",
+        "init": {
+          "kind": "uniform",
+          "low": -0.5,
+          "high": 0.5
+        }
+      },
+      {
+        "name": "w_gate",
+        "type": "int8*",
+        "len_expr": "n_experts*inter*hidden",
+        "init": {
+          "kind": "randint",
+          "low": -120,
+          "high": 120
+        }
+      },
+      {
+        "name": "s_gate",
+        "type": "float*",
+        "len_expr": "n_experts*inter",
+        "init": {
+          "kind": "uniform",
+          "low": 0.01,
+          "high": 0.03
+        }
+      },
+      {
+        "name": "w_up",
+        "type": "int8*",
+        "len_expr": "n_experts*inter*hidden",
+        "init": {
+          "kind": "randint",
+          "low": -120,
+          "high": 120
+        }
+      },
+      {
+        "name": "s_up",
+        "type": "float*",
+        "len_expr": "n_experts*inter",
+        "init": {
+          "kind": "uniform",
+          "low": 0.01,
+          "high": 0.03
+        }
+      },
+      {
+        "name": "w_down",
+        "type": "int8*",
+        "len_expr": "n_experts*hidden*inter",
+        "init": {
+          "kind": "randint",
+          "low": -120,
+          "high": 120
+        }
+      },
+      {
+        "name": "s_down",
+        "type": "float*",
+        "len_expr": "n_experts*hidden",
+        "init": {
+          "kind": "uniform",
+          "low": 0.01,
+          "high": 0.03
+        }
+      },
+      {
+        "name": "static_bias",
+        "type": "float*",
+        "len_expr": "n_experts*hidden",
+        "init": {
+          "kind": "uniform",
+          "low": -0.1,
+          "high": 0.1
+        }
+      },
+      {
+        "name": "route",
+        "type": "int32*",
+        "len_expr": "tokens*top_k",
+        "init": {
+          "kind": "mod_range",
+          "mod": "n_experts"
+        }
+      },
+      {
+        "name": "out",
+        "type": "float*",
+        "role": "output",
+        "len_expr": "tokens*hidden"
+      }
+    ]
+  },
+  "target_backends": [
+    "cuda_sm121",
+    "cpu"
+  ]
+}

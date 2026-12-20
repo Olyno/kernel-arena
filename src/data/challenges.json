@@ -1656,5 +1656,34 @@
       "cuda_sm121": "champion.cu",
       "cpu": "champion.c"
     }
+  },
+  {
+    "id": "cats_masked_fold",
+    "algo": "moe/cats_masked_fold",
+    "issue": "CH-34",
+    "title": "CATS Closed-Gate SwiGLU Static-Mean Bias Fold",
+    "subtitle": "Closed-Gate Slots Skip Every W3/W2 Weight Load",
+    "category": "moe",
+    "category_label": "Mixture of Experts",
+    "priority": "sm121_priority",
+    "metric_unit": "GB/s",
+    "geometry": {
+      "tokens": 4,
+      "hidden": 2048,
+      "inter": 1152,
+      "n_experts": 64,
+      "top_k": 6,
+      "gate_thr": 58.0
+    },
+    "tolerances": {
+      "max_abs_err": 1.0,
+      "rel_l2": 0.005
+    },
+    "roofline_target": "Always-evaluated W1 gate row, warp-uniform closed-gate mask, zero W3/W2 traffic for dormant slots, offline-folded static-mean bias add.",
+    "accent": "cyan",
+    "champion_files": {
+      "cuda_sm121": "champion.cu",
+      "cpu": "champion.c"
+    }
   }
 ]
