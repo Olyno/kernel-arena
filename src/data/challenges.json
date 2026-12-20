@@ -1761,5 +1761,30 @@
       "cuda_sm121": "champion.cu",
       "cpu": "champion.c"
     }
+  },
+  {
+    "id": "cosvq_barq_gemv",
+    "algo": "moe/cosvq_barq_gemv",
+    "issue": "CH-38",
+    "title": "CoS-VQ + BARQ Sub-2-Bit Codebook-and-Sign Weight GEMV",
+    "subtitle": "1.75 bpw: 256x16 shared direction codebook + packed 4-bit radial gains + 1-bit residual sign bitplane with per-group alpha",
+    "category": "moe",
+    "category_label": "Mixture of Experts",
+    "priority": "sm121_priority",
+    "metric_unit": "GB/s",
+    "geometry": {
+      "N": 2304,
+      "K": 5120
+    },
+    "tolerances": {
+      "max_abs_err": 0.05,
+      "rel_l2": 0.005
+    },
+    "roofline_target": "Sub-2-bit weight-stream GEMV: one coalesced uint8 codebook-index byte + one shared radial-gain nibble byte per two subvectors + one sign-bitplane byte per eight weights streamed per row, codebook directions served from the read-only cache, 64 B gain LUT in shared memory, float4 activation reads and butterfly row reduction with no global atomics.",
+    "accent": "amber",
+    "champion_files": {
+      "cuda_sm121": "champion.cu",
+      "cpu": "champion.c"
+    }
   }
 ]
