@@ -32,6 +32,8 @@ EXPECTED_ALGORITHMS = [
     ("moe/sym_bw16_gemv", "sm121_priority"),
     ("moe/coal4_sqrtsoftplus_router", "sm121_priority"),
     ("moe/topk_router", "general"),
+    ("moe/rvq_emeans_gemv", "sm121_priority"),
+    ("moe/llvq_leech_gemv", "sm121_priority"),
     ("attention/csa2_indexer_sparse_attn", "sm121_priority"),
     ("attention/qsa_decode", "sm121_priority"),
     ("attention/qsa_prefill_fa2", "sm121_priority"),

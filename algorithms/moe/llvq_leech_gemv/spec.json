@@ -1,0 +1,83 @@
+{
+  "id": "llvq_leech_gemv",
+  "category": "moe",
+  "title": "24D Extended-Golay Leech-Lattice Register Decode GEMV",
+  "priority": "sm121_priority",
+  "summary": "Lattice-VQ decode GEMV at 1.625 bpw: every 24-weight block packs three 12-bit extended binary Golay G24 messages plus a 3-bit shell header (39 bits / 24 weights, 36..39-bit family) into one LSB-first bitstream. Decoding expands each G24 codeword branch-free from XOR basis masks (zero codebook table lookups): message 1 gives the Golay sign pattern, messages 2 and 3 the Golay-constrained magnitude shells, the header adds the D24-to-Leech half-shift glue bit and a shell level S in 1..4. A per-row scale g_r closes the dequant.",
+  "shapes": {
+    "target": {
+      "num_tokens": 4,
+      "num_rows": 2048,
+      "hidden": 1920
+    },
+    "verify": {
+      "num_tokens": 2,
+      "num_rows": 64,
+      "hidden": 192
+    }
+  },
+  "seed": 4412,
+  "bytes_moved_target": 870400,
+  "tolerances": {
+    "max_abs_err": 0.05,
+    "rel_l2": 0.005
+  },
+  "metric_unit": "GB/s",
+  "c_abi": {
+    "symbol": "llvq_leech_gemv_run",
+    "args": [
+      {
+        "name": "num_tokens",
+        "type": "int"
+      },
+      {
+        "name": "num_rows",
+        "type": "int"
+      },
+      {
+        "name": "hidden",
+        "type": "int"
+      },
+      {
+        "name": "x",
+        "type": "float*",
+        "len_expr": "num_tokens*hidden",
+        "init": {
+          "kind": "uniform",
+          "low": -0.5,
+          "high": 0.5
+        }
+      },
+      {
+        "name": "llvq_bits",
+        "type": "uint8*",
+        "len_expr": "num_rows*hidden*39/192",
+        "init": {
+          "kind": "randint",
+          "low": 0,
+          "high": 255
+        }
+      },
+      {
+        "name": "row_scale",
+        "type": "float*",
+        "len_expr": "num_rows",
+        "init": {
+          "kind": "uniform",
+          "low": 0.01,
+          "high": 0.04
+        }
+      },
+      {
+        "name": "out",
+        "type": "float*",
+        "role": "output",
+        "len_expr": "num_tokens*num_rows"
+      }
+    ]
+  },
+  "target_backends": [
+    "cuda_sm121",
+    "cpu"
+  ]
+}

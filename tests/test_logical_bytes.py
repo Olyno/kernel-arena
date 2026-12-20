@@ -89,6 +89,20 @@ EXPECTED_TARGET_BYTES: dict[str, Any] = {
         + 4 * 2048 * FP32  # out
     ),
     "moe/sym_bw16_gemv": lambda: 5120 * FP32 + (18432 * 5120 // 5) + 18432 * FP32 * 2,
+    "moe/llvq_leech_gemv": lambda: (
+        4 * 1920 * FP32  # x
+        + 2048 * 1920 * 39 // 192  # packed 39-bit Golay/shell index stream
+        + 2048 * FP32  # row_scale
+        + 4 * 2048 * FP32  # out
+    ),
+    "moe/rvq_emeans_gemv": lambda: (
+        4 * 2048 * FP32  # x
+        + 256 * 8 * 1  # stage-1 codebook int8
+        + 32 * 8 * 1  # stage-2 residual codebook int8
+        + 2048 * FP32  # row_scale
+        + 2048 * 2048 * 13 // 64  # packed 13-bit dual-index stream
+        + 4 * 2048 * FP32  # out
+    ),
     "moe/topk_router": lambda: 128 * 128 * FP32 + 128 * 8 * 2 * FP32,
     "norms/hc4_sinkhorn_rmsnorm_quant": lambda: (
         4 * 4 * 5120 * FP32
@@ -248,7 +262,7 @@ class LogicalTrafficTest(unittest.TestCase):
 
     def test_every_registered_spec_has_exact_accounting(self) -> None:
         self.assertEqual(set(self.entries), set(EXPECTED_TARGET_BYTES), "spec set vs expected table drifted")
-        self.assertEqual(len(EXPECTED_TARGET_BYTES), 28, "expected table must cover all registered specs")
+        self.assertEqual(len(EXPECTED_TARGET_BYTES), 30, "expected table must cover all registered specs")
         for algo_key, expected_fn in EXPECTED_TARGET_BYTES.items():
             with self.subTest(algo=algo_key):
                 self.assertEqual(bench.logical_bytes_moved(self.spec_of(algo_key)), expected_fn())
