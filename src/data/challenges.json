@@ -1685,5 +1685,30 @@
       "cuda_sm121": "champion.cu",
       "cpu": "champion.c"
     }
+  },
+  {
+    "id": "zipserv_tca_gemv",
+    "algo": "moe/zipserv_tca_gemv",
+    "issue": "CH-35",
+    "title": "Conditional ZipServ TCA-TBE Exponent/Mantissa Bitplane GEMV",
+    "subtitle": "Tile-Compressed Exponent + Mantissa Bitplane BF16 GEMV with Zero-Skip Gating",
+    "category": "moe",
+    "category_label": "Mixture of Experts",
+    "priority": "sm121_priority",
+    "metric_unit": "GB/s",
+    "geometry": {
+      "rows": 129280,
+      "dim": 4096
+    },
+    "tolerances": {
+      "max_abs_err": 0.05,
+      "rel_l2": 0.001
+    },
+    "roofline_target": "Per-tile base exponent + control byte (zero-skip + 2/3-bit width) + tile-local 3-bit exponent-delta bitplanes with raw-escape fallback + sign+mantissa byte; zero/near-zero exponent tiles take a fast-skip path that never unpacks the mantissa bitplanes (1.375 B/weight, -31.25% DRAM vs BF16).",
+    "accent": "sky",
+    "champion_files": {
+      "cuda_sm121": "champion.cu",
+      "cpu": "champion.c"
+    }
   }
 ]

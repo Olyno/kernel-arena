@@ -1,0 +1,100 @@
+{
+  "id": "zipserv_tca_gemv",
+  "category": "moe",
+  "title": "Conditional ZipServ TCA-TBE Exponent/Mantissa Bitplane GEMV",
+  "priority": "sm121_priority",
+  "summary": "Tile-Compressed Exponent + Mantissa Bitplane BF16 GEMV: per-tile base exponent + control byte (zero-skip + 2/3-bit code width) + tile-local 3-bit exponent-delta bitplanes with raw-escape fallback + sign+mantissa byte. Runtime gating takes zero/near-zero exponent tiles on a fast-skip path that never unpacks the mantissa bitplanes; the packed stream is 1.375 B/weight (-31.25% DRAM vs BF16) and 0-ULP for tiles whose exponent span fits the active code range.",
+  "engine_sources": [
+    "engine/cuda/nie_gemv_bf16.cu"
+  ],
+  "shapes": {
+    "target": {
+      "rows": 129280,
+      "dim": 4096
+    },
+    "verify": {
+      "rows": 8,
+      "dim": 64
+    }
+  },
+  "seed": 4321,
+  "bytes_moved_target": 761734144,
+  "tolerances": {
+    "max_abs_err": 0.05,
+    "rel_l2": 0.001
+  },
+  "metric_unit": "GB/s",
+  "c_abi": {
+    "symbol": "zipserv_tca_gemv",
+    "args": [
+      {
+        "name": "rows",
+        "type": "int"
+      },
+      {
+        "name": "dim",
+        "type": "int"
+      },
+      {
+        "name": "sm",
+        "type": "uint8*",
+        "len_expr": "rows*dim",
+        "init": {
+          "kind": "randint",
+          "low": 0,
+          "high": 255
+        }
+      },
+      {
+        "name": "ed",
+        "type": "uint8*",
+        "len_expr": "rows*dim*3/8",
+        "init": {
+          "kind": "randint",
+          "low": 0,
+          "high": 255
+        }
+      },
+      {
+        "name": "eb",
+        "type": "uint8*",
+        "len_expr": "rows*dim/32",
+        "init": {
+          "kind": "randint",
+          "low": 110,
+          "high": 127
+        }
+      },
+      {
+        "name": "ctrl",
+        "type": "uint8*",
+        "len_expr": "rows*dim/32",
+        "init": {
+          "kind": "randint",
+          "low": 0,
+          "high": 3
+        }
+      },
+      {
+        "name": "x",
+        "type": "float*",
+        "len_expr": "dim",
+        "init": {
+          "kind": "uniform",
+          "low": -0.5,
+          "high": 0.5
+        }
+      },
+      {
+        "name": "out",
+        "type": "float*",
+        "role": "output",
+        "len_expr": "rows"
+      }
+    ]
+  },
+  "target_backends": [
+    "cuda_sm121",
+    "cpu"
+  ]
+}

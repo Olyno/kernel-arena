@@ -81,6 +81,13 @@ EXPECTED_TARGET_BYTES: dict[str, Any] = {
     "moe/coal4_sqrtsoftplus_router": lambda: (
         16 * 384 * FP32 + 384 * FP32 + 16 * 6 * 2 * FP32
     ),
+    "moe/zipserv_tca_gemv": lambda: (
+        129280 * 4096  # sm sign+mantissa bitplane byte (1 B/weight)
+        + 129280 * 4096 * 3 // 8  # tile-local 3-bit exponent-delta bitplanes
+        + 2 * (129280 * 4096 // 32)  # per-tile eb + ctrl
+        + 4096 * FP32  # x
+        + 129280 * FP32  # out
+    ),
     "moe/grouped_moe_fp4": lambda: (
         8 * 2048 * FP32  # x
         + 8 * 4 * 4  # expert_ids int32
@@ -324,7 +331,7 @@ class LogicalTrafficTest(unittest.TestCase):
 
     def test_every_registered_spec_has_exact_accounting(self) -> None:
         self.assertEqual(set(self.entries), set(EXPECTED_TARGET_BYTES), "spec set vs expected table drifted")
-        self.assertEqual(len(EXPECTED_TARGET_BYTES), 37, "expected table must cover all registered specs")
+        self.assertEqual(len(EXPECTED_TARGET_BYTES), 38, "expected table must cover all registered specs")
         for algo_key, expected_fn in EXPECTED_TARGET_BYTES.items():
             with self.subTest(algo=algo_key):
                 self.assertEqual(bench.logical_bytes_moved(self.spec_of(algo_key)), expected_fn())

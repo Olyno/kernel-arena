@@ -40,6 +40,7 @@ EXPECTED_ALGORITHMS = [
     ("moe/rvq_emeans_gemv", "sm121_priority"),
     ("moe/llvq_leech_gemv", "sm121_priority"),
     ("moe/cats_masked_fold", "sm121_priority"),
+    ("moe/zipserv_tca_gemv", "sm121_priority"),
     ("moe/cptc_bw16_gemv", "sm121_priority"),
     ("attention/csa2_indexer_sparse_attn", "sm121_priority"),
     ("attention/qsa_decode", "sm121_priority"),
