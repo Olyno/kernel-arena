@@ -1,0 +1,122 @@
+{
+  "id": "cert_nvfp4_lmhead",
+  "category": "gemm",
+  "title": "Certified Exact Bitplane-Screened NVFP4 LM Head & Softcap Epilogue",
+  "priority": "sm121_priority",
+  "summary": "Upper-bound certified NVFP4 vocabulary projection guaranteeing 100% exact top-K and argmax via Cauchy-Schwarz/row-bound screening, paired with a 2D-split (token, col_block) mul+tanh softcap epilogue.",
+  "shapes": {
+    "target": {
+      "B": 4,
+      "V": 202048,
+      "K": 6656,
+      "group_size": 16,
+      "topk": 16,
+      "softcap": 30.0
+    },
+    "verify": {
+      "B": 2,
+      "V": 512,
+      "K": 128,
+      "group_size": 16,
+      "topk": 16,
+      "softcap": 30.0
+    }
+  },
+  "seed": 4601,
+  "bytes_moved_target": 134479872,
+  "tolerances": {
+    "max_abs_err": 0.0005,
+    "rel_l2": 0.0005
+  },
+  "metric_unit": "us",
+  "c_abi": {
+    "symbol": "cert_nvfp4_lmhead_run",
+    "cuda_symbol": "cert_nvfp4_lmhead_cuda_launch",
+    "args": [
+      {
+        "name": "B",
+        "type": "int"
+      },
+      {
+        "name": "V",
+        "type": "int"
+      },
+      {
+        "name": "K",
+        "type": "int"
+      },
+      {
+        "name": "group_size",
+        "type": "int"
+      },
+      {
+        "name": "topk",
+        "type": "int"
+      },
+      {
+        "name": "scale2",
+        "type": "float"
+      },
+      {
+        "name": "softcap",
+        "type": "float"
+      },
+      {
+        "name": "x",
+        "type": "float*",
+        "len_expr": "B*K",
+        "init": {
+          "kind": "uniform",
+          "low": -0.5,
+          "high": 0.5
+        }
+      },
+      {
+        "name": "w_packed",
+        "type": "uint8*",
+        "len_expr": "V*K/2",
+        "init": {
+          "kind": "randint",
+          "low": 0,
+          "high": 255
+        }
+      },
+      {
+        "name": "w_scales",
+        "type": "uint8*",
+        "len_expr": "V*K/group_size",
+        "init": {
+          "kind": "randint",
+          "low": 8,
+          "high": 96
+        }
+      },
+      {
+        "name": "row_l2_bound",
+        "type": "float*",
+        "len_expr": "V",
+        "init": {
+          "kind": "uniform",
+          "low": 100.0,
+          "high": 500.0
+        }
+      },
+      {
+        "name": "out_ids",
+        "type": "int32*",
+        "role": "output",
+        "len_expr": "B*topk"
+      },
+      {
+        "name": "out_vals",
+        "type": "float*",
+        "role": "output",
+        "len_expr": "B*topk"
+      }
+    ]
+  },
+  "target_backends": [
+    "cuda_sm121",
+    "cpu"
+  ]
+}

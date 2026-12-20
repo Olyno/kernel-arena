@@ -1948,5 +1948,34 @@
       "cuda_sm121": "champion.cu",
       "cpu": "champion.c"
     }
+  },
+  {
+    "id": "cert_nvfp4_lmhead",
+    "algo": "gemm/cert_nvfp4_lmhead",
+    "issue": "CH-45",
+    "title": "Certified Exact Bitplane-Screened NVFP4 LM Head & Softcap Epilogue",
+    "subtitle": "Cauchy-Schwarz upper-bound certified exact top-K NVFP4 vocabulary projection paired with 2D-split mul+tanh softcap epilogue",
+    "category": "gemm",
+    "category_label": "GEMM & Projections",
+    "priority": "sm121_priority",
+    "metric_unit": "us",
+    "geometry": {
+      "B": 4,
+      "V": 202048,
+      "K": 6656,
+      "group_size": 16,
+      "topk": 16,
+      "softcap": 30.0
+    },
+    "tolerances": {
+      "max_abs_err": 0.0005,
+      "rel_l2": 0.0005
+    },
+    "roofline_target": "Row-norm bound screening certifies exact top-K while skipping dominated vocabulary rows; warp-cooperative NVFP4 decode and 2D-split softcap epilogue run with zero PTX spills and zero global atomics.",
+    "accent": "amber",
+    "champion_files": {
+      "cuda_sm121": "champion.cu",
+      "cpu": "champion.c"
+    }
   }
 ]
