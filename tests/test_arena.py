@@ -47,8 +47,10 @@ EXPECTED_ALGORITHMS = [
     ("norms/rmsnorm_rope", "sm121_priority"),
     ("norms/hyper_mixer", "sm121_priority"),
     ("sampling/headk4_2bit_screen", "sm121_priority"),
+    ("sampling/cert_int8_lmhead", "sm121_priority"),
     ("sampling/vhead_bitplane", "sm121_priority"),
     ("sampling/fused_sampler", "general"),
+    ("quantization/c12_bf16_gemv", "sm121_priority"),
     ("quantization/kv_quant_pack", "sm121_priority"),
     ("quantization/wht_hadamard", "sm121_priority"),
     ("spec/dflash2_dspine", "sm121_priority"),
@@ -429,7 +431,7 @@ class TestCudaRunnerAndSpillPolicy(unittest.TestCase):
             "extern uint3 blockIdx, threadIdx;\n"
             "#define __global__\n#define __device__\n#define __forceinline__ inline\n"
             "enum { cudaSuccess = 0, cudaErrorNoDevice = 100, cudaErrorInsufficientDriver = 35, "
-            "cudaErrorStubLibrary = 34, cudaErrorMemoryAllocation = 2 };\n"
+            "cudaErrorStubLibrary = 34, cudaErrorMemoryAllocation = 2, cudaErrorInvalidValue = 1 };\n"
             "enum cudaMemcpyKind { cudaMemcpyHostToDevice = 1, cudaMemcpyDeviceToHost = 2 };\n"
             'inline const char* cudaGetErrorString(cudaError_t) { return "ok"; }\n'
             "inline cudaError_t cudaGetDeviceCount(int* c) { *c = 1; return 0; }\n"
@@ -442,11 +444,14 @@ class TestCudaRunnerAndSpillPolicy(unittest.TestCase):
             "inline cudaError_t cudaEventSynchronize(cudaEvent_t) { return 0; }\n"
             "inline cudaError_t cudaEventElapsedTime(float* ms, cudaEvent_t, cudaEvent_t) { *ms = 1.0f; return 0; }\n"
             "inline cudaError_t cudaMalloc(void**, size_t) { return 0; }\n"
+            "inline cudaError_t cudaMallocAsync(void**, size_t, cudaStream_t) { return 0; }\n"
             "inline cudaError_t cudaFree(void*) { return 0; }\n"
+            "inline cudaError_t cudaFreeAsync(void*, cudaStream_t) { return 0; }\n"
             "inline cudaError_t cudaMemsetAsync(void*, int, size_t, cudaStream_t) { return 0; }\n"
             "inline cudaError_t cudaMemcpyAsync(void*, const void*, size_t, cudaMemcpyKind, cudaStream_t) { return 0; }\n"
             "inline cudaError_t cudaMemcpy(void*, const void*, size_t, cudaMemcpyKind) { return 0; }\n"
             "inline cudaError_t cudaPeekAtLastError() { return 0; }\n"
+            "inline cudaError_t cudaGetLastError() { return 0; }\n"
         )
         gxx = shutil.which("g++")
         with tempfile.TemporaryDirectory() as tmp:

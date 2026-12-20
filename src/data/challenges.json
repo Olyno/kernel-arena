@@ -1553,5 +1553,57 @@
       "cuda_sm121": "champion.cu",
       "cpu": "champion.c"
     }
+  },
+  {
+    "id": "c12_bf16_gemv",
+    "algo": "quantization/c12_bf16_gemv",
+    "issue": "CH-30",
+    "title": "C12 Lossless 12-Bit BF16 Codec & GEMV",
+    "subtitle": "Bit-Exact 1.5 B/Weight BF16 Streaming GEMV",
+    "category": "quantization",
+    "category_label": "Quantization & Transforms",
+    "priority": "sm121_priority",
+    "metric_unit": "GB/s",
+    "geometry": {
+      "rows": 129280,
+      "dim": 4096
+    },
+    "tolerances": {
+      "max_abs_err": 0.05,
+      "rel_l2": 0.001
+    },
+    "roofline_target": "Per-row max-exponent reference eb + m8 sign/mantissa + packed 4-bit exponent delta nibble stream (-25% DRAM vs BF16, 0-ULP round-trip with CSR escapes).",
+    "accent": "emerald",
+    "champion_files": {
+      "cuda_sm121": "champion.cu",
+      "cpu": "champion.c"
+    }
+  },
+  {
+    "id": "cert_int8_lmhead",
+    "algo": "sampling/cert_int8_lmhead",
+    "issue": "CH-31",
+    "title": "Certified INT8 LM Head (CS-Pruned Argmax + Gumbel-Max)",
+    "subtitle": "1 B/Weight Provably Exact Greedy & Sampled Head",
+    "category": "sampling",
+    "category_label": "Sampling & Head",
+    "priority": "sm121_priority",
+    "metric_unit": "GB/s",
+    "geometry": {
+      "rows": 4,
+      "vocab": 129280,
+      "dim": 5120,
+      "temp": 0.7
+    },
+    "tolerances": {
+      "max_abs_err": 0.05,
+      "rel_l2": 0.001
+    },
+    "roofline_target": "FP64 Cauchy-Schwarz/Higham upper-bound screening with inline Philox4x32-10 Gumbel-Max and IEEE-754 ordered winner keys.",
+    "accent": "violet",
+    "champion_files": {
+      "cuda_sm121": "champion.cu",
+      "cpu": "champion.c"
+    }
   }
 ]

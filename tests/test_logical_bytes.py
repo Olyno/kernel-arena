@@ -138,6 +138,7 @@ EXPECTED_TARGET_BYTES: dict[str, Any] = {
     "norms/rmsnorm_rope": lambda: (
         4 * 32 * 128 * FP32 + 128 * FP32 + 2 * (4 * 64 // 2) * FP32 + 4 * 32 * 128 * FP32
     ),
+    "quantization/c12_bf16_gemv": lambda: 129280 * 4096 + 129280 * 4096 // 2 + 129280 + 4096 * FP32 + 129280 * FP32,
     "quantization/kv_quant_pack": lambda: (
         64 * 4 * 128 * FP32 + 64 * 4 * 128 * FP32  # fp32 KV read + fp32 KV write
     ),
@@ -157,6 +158,7 @@ EXPECTED_TARGET_BYTES: dict[str, Any] = {
     "recurrence/short_conv": lambda: (
         64 * 4096 * FP32 + 3 * 4096 * FP32 + 4096 * 4 * FP32 + 64 * 4096 * FP32
     ),
+    "sampling/cert_int8_lmhead": lambda: 4 * 5120 * FP32 + 129280 * 5120 + 129280 * FP32 + 4 * 2 * FP32,
     "sampling/fused_sampler": lambda: 8 * 151936 * FP32 + 8 * 2 * FP32,
     "sampling/headk4_2bit_screen": lambda: (
         4 * 5120 * FP32 + 129280 * 5120 * FP32 + 4 * 2 * FP32
@@ -304,7 +306,7 @@ class LogicalTrafficTest(unittest.TestCase):
 
     def test_every_registered_spec_has_exact_accounting(self) -> None:
         self.assertEqual(set(self.entries), set(EXPECTED_TARGET_BYTES), "spec set vs expected table drifted")
-        self.assertEqual(len(EXPECTED_TARGET_BYTES), 32, "expected table must cover all registered specs")
+        self.assertEqual(len(EXPECTED_TARGET_BYTES), 34, "expected table must cover all registered specs")
         for algo_key, expected_fn in EXPECTED_TARGET_BYTES.items():
             with self.subTest(algo=algo_key):
                 self.assertEqual(bench.logical_bytes_moved(self.spec_of(algo_key)), expected_fn())

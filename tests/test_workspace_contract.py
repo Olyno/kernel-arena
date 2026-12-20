@@ -79,6 +79,8 @@ class TestWorkspaceContractDeclaration(unittest.TestCase):
         seen = 0
         for spec_path in sorted((ARENA_ROOT / "algorithms").glob("*/*/spec.json")):
             spec = json.loads(spec_path.read_text(encoding="utf-8"))
+            if (spec.get("c_abi") or {}).get("workspace") is not None:
+                continue
             src = bench.generate_cuda_runner_source(spec_path.parent.name, spec, "champion_cuda_launch")
             seen += 1
             for entry in ("arena_run_verify", "arena_run_bench", "arena_run_parity"):

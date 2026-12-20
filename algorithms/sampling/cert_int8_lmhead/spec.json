@@ -1,0 +1,96 @@
+{
+  "id": "cert_int8_lmhead",
+  "category": "sampling",
+  "title": "Certified INT8 LM Head (CS-Pruned Argmax + Gumbel-Max)",
+  "priority": "sm121_priority",
+  "summary": "Per-row symmetric INT8 LM head with FP64 Cauchy-Schwarz/Higham upper-bound screening and inline Philox4x32 Gumbel-Max: provably certifies the same token as an exhaustive FP64 scan for T=0 greedy and T>0 sampled decoding while streaming 1 B/weight.",
+  "engine_sources": [
+    "engine/cuda/nie_sampler_common.cuh"
+  ],
+  "shapes": {
+    "target": {
+      "rows": 4,
+      "vocab": 129280,
+      "dim": 5120,
+      "temp": 0.7
+    },
+    "verify": {
+      "rows": 2,
+      "vocab": 256,
+      "dim": 64,
+      "temp": 0.7
+    }
+  },
+  "seed": 4321,
+  "bytes_moved_target": 662512672,
+  "tolerances": {
+    "max_abs_err": 0.05,
+    "rel_l2": 0.001
+  },
+  "metric_unit": "GB/s",
+  "c_abi": {
+    "symbol": "cert_int8_lmhead_run",
+    "workspace": {
+      "bytes": "rows*8 + vocab*8 + rows*8 + rows*vocab*8",
+      "alignment": 256
+    },
+    "args": [
+      {
+        "name": "rows",
+        "type": "int"
+      },
+      {
+        "name": "vocab",
+        "type": "int"
+      },
+      {
+        "name": "dim",
+        "type": "int"
+      },
+      {
+        "name": "temp",
+        "type": "float"
+      },
+      {
+        "name": "x",
+        "type": "float*",
+        "len_expr": "rows*dim",
+        "init": {
+          "kind": "uniform",
+          "low": -0.5,
+          "high": 0.5
+        }
+      },
+      {
+        "name": "qw",
+        "type": "int8*",
+        "len_expr": "vocab*dim",
+        "init": {
+          "kind": "randint",
+          "low": -120,
+          "high": 120
+        }
+      },
+      {
+        "name": "scale",
+        "type": "float*",
+        "len_expr": "vocab",
+        "init": {
+          "kind": "uniform",
+          "low": 0.001,
+          "high": 0.01
+        }
+      },
+      {
+        "name": "out",
+        "type": "float*",
+        "role": "output",
+        "len_expr": "rows*2"
+      }
+    ]
+  },
+  "target_backends": [
+    "cuda_sm121",
+    "cpu"
+  ]
+}
