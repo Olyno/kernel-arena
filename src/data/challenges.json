@@ -1895,5 +1895,32 @@
       "cuda_sm121": "champion.cu",
       "cpu": "champion.c"
     }
+  },
+  {
+    "id": "markov_draft_tree",
+    "algo": "spec/markov_draft_tree",
+    "issue": "CH-43",
+    "title": "Best-First Markov Draft Tree Builder, Lattice Walk & KV Compaction",
+    "subtitle": "Single-kernel deterministic 16-node best-first tree builder, rank-256 pred/succ lattice scoring, pre-softcap top-K logprobs, and KV compaction",
+    "category": "spec",
+    "category_label": "Speculative Decoding",
+    "priority": "sm121_priority",
+    "metric_unit": "us",
+    "geometry": {
+      "n_steps": 15,
+      "K": 16,
+      "R": 256,
+      "tree_budget": 16
+    },
+    "tolerances": {
+      "max_abs_err": 0.0005,
+      "rel_l2": 0.0005
+    },
+    "roofline_target": "Single-CTA shared-memory best-first expansion preserves deterministic (score desc, step asc, cand asc) tie-breaking with zero global atomics; warp-per-edge rank-256 codebook dots and in-place KV compaction finish with zero PTX spills.",
+    "accent": "emerald",
+    "champion_files": {
+      "cuda_sm121": "champion.cu",
+      "cpu": "champion.c"
+    }
   }
 ]

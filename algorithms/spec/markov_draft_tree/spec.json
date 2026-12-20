@@ -1,0 +1,103 @@
+{
+  "id": "markov_draft_tree",
+  "category": "spec",
+  "title": "Best-First Markov Draft Tree Builder, Lattice Walk & KV Compaction",
+  "priority": "sm121_priority",
+  "summary": "Single-kernel deterministic best-first 16-node draft tree builder paired with rank-256 predecessor/successor Markov lattice scoring, plain pre-softcap top-K log-probabilities, and accepted-branch KV compaction.",
+  "shapes": {
+    "target": {
+      "n_steps": 15,
+      "K": 16,
+      "R": 256,
+      "tree_budget": 16
+    },
+    "verify": {
+      "n_steps": 6,
+      "K": 8,
+      "R": 32,
+      "tree_budget": 10
+    }
+  },
+  "seed": 4401,
+  "bytes_moved_target": 1572864,
+  "tolerances": {
+    "max_abs_err": 0.0005,
+    "rel_l2": 0.0005
+  },
+  "metric_unit": "us",
+  "c_abi": {
+    "symbol": "markov_draft_tree_build_run",
+    "cuda_symbol": "markov_draft_tree_build_cuda_launch",
+    "args": [
+      {
+        "name": "n_steps",
+        "type": "int"
+      },
+      {
+        "name": "K",
+        "type": "int"
+      },
+      {
+        "name": "tree_budget",
+        "type": "int"
+      },
+      {
+        "name": "cand_ids",
+        "type": "int32*",
+        "len_expr": "n_steps*K",
+        "init": {
+          "kind": "mod_range",
+          "mod": "1024"
+        }
+      },
+      {
+        "name": "step_lp",
+        "type": "float*",
+        "len_expr": "n_steps*K",
+        "init": {
+          "kind": "uniform",
+          "low": -4.0,
+          "high": -0.05
+        }
+      },
+      {
+        "name": "trans_scores",
+        "type": "float*",
+        "len_expr": "(n_steps-1)*K*K",
+        "init": {
+          "kind": "uniform",
+          "low": -1.5,
+          "high": 1.5
+        }
+      },
+      {
+        "name": "out_tok",
+        "type": "int32*",
+        "role": "output",
+        "len_expr": "tree_budget"
+      },
+      {
+        "name": "out_parent",
+        "type": "int32*",
+        "role": "output",
+        "len_expr": "tree_budget"
+      },
+      {
+        "name": "out_depth",
+        "type": "int32*",
+        "role": "output",
+        "len_expr": "tree_budget"
+      },
+      {
+        "name": "out_score",
+        "type": "float*",
+        "role": "output",
+        "len_expr": "tree_budget"
+      }
+    ]
+  },
+  "target_backends": [
+    "cuda_sm121",
+    "cpu"
+  ]
+}
