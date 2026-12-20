@@ -1922,5 +1922,31 @@
       "cuda_sm121": "champion.cu",
       "cpu": "champion.c"
     }
+  },
+  {
+    "id": "adaptive_layer_gate",
+    "algo": "norms/adaptive_layer_gate",
+    "issue": "CH-44",
+    "title": "Adaptive Early-Exit / Layer-Skip Router Gate & Scatter",
+    "subtitle": "Per-token sigmoid exit gate, deterministic capacity-capped ascending row gather, and exact scatter-add residual restore",
+    "category": "norms",
+    "category_label": "Normalizations",
+    "priority": "sm121_priority",
+    "metric_unit": "us",
+    "geometry": {
+      "B": 16,
+      "H": 4096,
+      "K_cap": 8
+    },
+    "tolerances": {
+      "max_abs_err": 0.0001,
+      "rel_l2": 0.0001
+    },
+    "roofline_target": "One CTA per row computes FP64-accumulated gate dot product with zero atomics; deterministic capacity selection compacts hardest rows in ascending order and scatter-add leaves skipped rows bit-identical.",
+    "accent": "cyan",
+    "champion_files": {
+      "cuda_sm121": "champion.cu",
+      "cpu": "champion.c"
+    }
   }
 ]

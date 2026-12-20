@@ -1,0 +1,108 @@
+{
+  "id": "adaptive_layer_gate",
+  "category": "norms",
+  "title": "Adaptive Early-Exit / Layer-Skip Router Gate & Scatter",
+  "priority": "sm121_priority",
+  "summary": "Per-token router gate computing sigmoid exit confidence, deterministic capacity-capped active-row compaction in ascending row order, and exact scatter-add residual restore leaving skipped rows bit-identical.",
+  "shapes": {
+    "target": {
+      "B": 16,
+      "H": 4096,
+      "K_cap": 8,
+      "exit_thresh": 0.65
+    },
+    "verify": {
+      "B": 8,
+      "H": 256,
+      "K_cap": 4,
+      "exit_thresh": 0.55
+    }
+  },
+  "seed": 4501,
+  "bytes_moved_target": 524288,
+  "tolerances": {
+    "max_abs_err": 0.0001,
+    "rel_l2": 0.0001
+  },
+  "metric_unit": "us",
+  "c_abi": {
+    "symbol": "adaptive_layer_gate_run",
+    "cuda_symbol": "adaptive_layer_gate_cuda_launch",
+    "args": [
+      {
+        "name": "B",
+        "type": "int"
+      },
+      {
+        "name": "H",
+        "type": "int"
+      },
+      {
+        "name": "K_cap",
+        "type": "int"
+      },
+      {
+        "name": "exit_thresh",
+        "type": "float"
+      },
+      {
+        "name": "gate_bias",
+        "type": "float"
+      },
+      {
+        "name": "h",
+        "type": "float*",
+        "len_expr": "B*H",
+        "init": {
+          "kind": "uniform",
+          "low": -1.0,
+          "high": 1.0
+        }
+      },
+      {
+        "name": "gate_w",
+        "type": "float*",
+        "len_expr": "H",
+        "init": {
+          "kind": "uniform",
+          "low": -0.1,
+          "high": 0.1
+        }
+      },
+      {
+        "name": "out_conf",
+        "type": "float*",
+        "role": "output",
+        "len_expr": "B"
+      },
+      {
+        "name": "out_keep",
+        "type": "int32*",
+        "role": "output",
+        "len_expr": "B"
+      },
+      {
+        "name": "out_indices",
+        "type": "int32*",
+        "role": "output",
+        "len_expr": "K_cap"
+      },
+      {
+        "name": "out_count",
+        "type": "int32*",
+        "role": "output",
+        "len_expr": "1"
+      },
+      {
+        "name": "out_active",
+        "type": "float*",
+        "role": "output",
+        "len_expr": "K_cap*H"
+      }
+    ]
+  },
+  "target_backends": [
+    "cuda_sm121",
+    "cpu"
+  ]
+}
