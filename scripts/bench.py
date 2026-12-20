@@ -351,6 +351,51 @@ def generate_inputs_from_spec(spec: dict[str, Any], shape_override: dict[str, An
     return inputs
 
 
+class DeferredF32Result:
+    """Handle to one native call's reusable ctypes float output buffer.
+
+    The timed region only performs the native call; the independent Python copy
+    (`array.array`) is materialized on demand, after the timed interval ends. Until
+    materialized, a handle aliases the live output buffer, so results must be
+    materialized before the prepared storage is handed to another run. Materialized
+    copies are fully owned by the caller and never alias the native buffer.
+    """
+
+    __slots__ = ("_buf", "_items", "_array")
+
+    def __init__(self, buf: Any, items: int) -> None:
+        self._buf = buf
+        self._items = int(items)
+        self._array: array.array | None = None
+
+    def materialize(self) -> array.array:
+        if self._array is None:
+            arr = array.array("f")
+            arr.frombytes(memoryview(self._buf).cast("B"))
+            self._array = arr
+        return self._array
+
+    def __len__(self) -> int:
+        return self._items
+
+    def __iter__(self):
+        return iter(self.materialize())
+
+    def __getitem__(self, index):
+        return self.materialize()[index]
+
+    def tobytes(self) -> bytes:
+        return self.materialize().tobytes()
+
+    def __buffer__(self, flags: int):
+        return memoryview(self.materialize()).__buffer__(flags)
+
+    def __array__(self, dtype: Any = None, copy: Any = None):
+        if _np is None:
+            raise TypeError("numpy is not available; iterate this result instead")
+        return _np.asarray(self.materialize(), dtype=dtype)
+
+
 def compile_c_runner(
     algo_id: str,
     spec: dict[str, Any],
@@ -423,10 +468,9 @@ def compile_c_runner(
     def run_c(prepared: tuple[list[Any], int]) -> Any:
         call_args, out_idx = prepared
         fn(*call_args)
-        buf = call_args[out_idx]
-        arr = array.array("f")
-        arr.frombytes(bytes(buf))
-        return arr
+        # Only the native call is inside the timed interval; the independent Python
+        # copy is materialized later by the consumer via DeferredF32Result.materialize().
+        return DeferredF32Result(call_args[out_idx], len(call_args[out_idx]))
 
     return prepare, run_c
 
@@ -2263,6 +2307,10 @@ def measure_median_us(
         out = fn(inputs)
         t1 = time.perf_counter_ns()
         samples_us.append((t1 - t0) / 1000.0)
+    materialize = getattr(out, "materialize", None)
+    if materialize is not None:
+        # Output conversion outside the timed interval (deferred CPU runner results).
+        out = materialize()
     return float(statistics.median(samples_us)), [float(v) for v in out]
 
 
