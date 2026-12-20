@@ -142,6 +142,10 @@ EXPECTED_TARGET_BYTES: dict[str, Any] = {
     "quantization/kv_quant_pack": lambda: (
         64 * 4 * 128 * FP32 + 64 * 4 * 128 * FP32  # fp32 KV read + fp32 KV write
     ),
+    "quantization/mxs2_scale_pack": lambda: (
+        131072 * 8 * 1  # UE8M0 scale bytes read once
+        + 131072 * 8 * FP32  # dequantized FP32 scale stream written once
+    ),
     "quantization/wht_hadamard": lambda: 4096 * 64 * FP32 + 4096 * 64 * FP32,
     "recurrence/gdn_prefill_flashqla": lambda: (
         16 * 128 * 128 * FP32  # state0 (read-only ABI: counted once, no state write)
@@ -306,7 +310,7 @@ class LogicalTrafficTest(unittest.TestCase):
 
     def test_every_registered_spec_has_exact_accounting(self) -> None:
         self.assertEqual(set(self.entries), set(EXPECTED_TARGET_BYTES), "spec set vs expected table drifted")
-        self.assertEqual(len(EXPECTED_TARGET_BYTES), 34, "expected table must cover all registered specs")
+        self.assertEqual(len(EXPECTED_TARGET_BYTES), 35, "expected table must cover all registered specs")
         for algo_key, expected_fn in EXPECTED_TARGET_BYTES.items():
             with self.subTest(algo=algo_key):
                 self.assertEqual(bench.logical_bytes_moved(self.spec_of(algo_key)), expected_fn())

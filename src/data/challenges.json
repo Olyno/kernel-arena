@@ -1605,5 +1605,29 @@
       "cuda_sm121": "champion.cu",
       "cpu": "champion.c"
     }
+  },
+  {
+    "id": "mxs2_scale_pack",
+    "algo": "quantization/mxs2_scale_pack",
+    "issue": "CH-32",
+    "title": "DS41 MX 2-bit Delta UE8M0 Scale Pack Roundtrip",
+    "subtitle": "Bit-exact UE8M0 scale-stream packer/unpacker: one base byte plus four 2-bit pair deltas per 8-scale tile, raw escape whenever the exponent span exceeds 3.",
+    "category": "quantization",
+    "category_label": "Quantization",
+    "priority": "sm121_priority",
+    "metric_unit": "GB/s",
+    "geometry": {
+      "tiles": 131072
+    },
+    "tolerances": {
+      "max_abs_err": 1e-09,
+      "rel_l2": 1e-09
+    },
+    "roofline_target": "Fused lossless roundtrip reduced to a DRAM-bound UE8M0 expansion: 1 B read + 4 B write per scale via one 8 B load and two float4 stores per tile.",
+    "accent": "amber",
+    "champion_files": {
+      "cuda_sm121": "champion.cu",
+      "cpu": "champion.c"
+    }
   }
 ]

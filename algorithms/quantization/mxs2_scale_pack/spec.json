@@ -1,0 +1,52 @@
+{
+  "id": "mxs2_scale_pack",
+  "category": "quantization",
+  "title": "DS41 MX 2-bit Delta UE8M0 Scale Pack Roundtrip",
+  "priority": "sm121_priority",
+  "summary": "Bit-exact UE8M0 scale-stream packer/unpacker: per 8-scale tile store one base byte plus four 2-bit pair deltas (2 bytes for compressible tiles), raw escape whenever exponent span exceeds 3; output is the dequantized power-of-two scale stream.",
+  "engine_sources": [],
+  "shapes": {
+    "target": {
+      "tiles": 131072
+    },
+    "verify": {
+      "tiles": 2048
+    }
+  },
+  "seed": 4319,
+  "bytes_moved_target": 5242880,
+  "tolerances": {
+    "max_abs_err": 1e-09,
+    "rel_l2": 1e-09
+  },
+  "metric_unit": "GB/s",
+  "c_abi": {
+    "symbol": "mxs2_scale_pack_run",
+    "args": [
+      {
+        "name": "tiles",
+        "type": "int"
+      },
+      {
+        "name": "scales",
+        "type": "uint8*",
+        "len_expr": "tiles*8",
+        "init": {
+          "kind": "randint",
+          "low": 120,
+          "high": 135
+        }
+      },
+      {
+        "name": "out",
+        "type": "float*",
+        "role": "output",
+        "len_expr": "tiles*8"
+      }
+    ]
+  },
+  "target_backends": [
+    "cuda_sm121",
+    "cpu"
+  ]
+}

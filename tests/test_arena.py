@@ -5,8 +5,10 @@ from __future__ import annotations
 import ctypes
 import json
 import os
+import random
 import re
 import shutil
+import struct
 import subprocess
 import sys
 import tempfile
@@ -52,6 +54,7 @@ EXPECTED_ALGORITHMS = [
     ("sampling/fused_sampler", "general"),
     ("quantization/c12_bf16_gemv", "sm121_priority"),
     ("quantization/kv_quant_pack", "sm121_priority"),
+    ("quantization/mxs2_scale_pack", "sm121_priority"),
     ("quantization/wht_hadamard", "sm121_priority"),
     ("spec/dflash2_dspine", "sm121_priority"),
     ("spec/flagship_microloop", "sm121_priority"),
@@ -155,6 +158,126 @@ class TestAllTwentyCpuChampions(unittest.TestCase):
                 self.assertEqual(res["priority"], expected_priority)
                 self.assertLessEqual(res["max_abs_err"], res["tolerances"]["max_abs_err"])
                 self.assertLessEqual(res["rel_l2"], res["tolerances"]["rel_l2"])
+
+
+class TestMxs2ScalePackRoundtrip(unittest.TestCase):
+    """Deterministic lossless encode/decode roundtrip and boundary exponents for
+    quantization/mxs2_scale_pack oracle semantics.
+
+    The fixed-stride 10-byte record is lossless by construction: a compressible tile
+    (span <= 3, equal pairs, base != 0xFF) restores every exponent as base + delta_j,
+    and the raw escape copies the tile byte-for-byte. The fused pack+unpack pass must
+    therefore reproduce the UE8M0 expansion of every input byte bit-exactly, including
+    the reserved exponents 0x00 (2^-127) and 0xFF (0.0f) and the span-3 compressible
+    limit.
+    """
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        cc = shutil.which("cc") or shutil.which("gcc") or shutil.which("clang")
+        if not cc:
+            raise unittest.SkipTest("No C compiler installed")
+        cls._tmp = tempfile.TemporaryDirectory()
+        src = ARENA_ROOT / "algorithms" / "quantization" / "mxs2_scale_pack" / "backends" / "cpu" / "champion.c"
+        so = Path(cls._tmp.name) / "mxs2_ref.so"
+        env = os.environ.copy()
+        env["CCACHE_DISABLE"] = "1"
+        proc = subprocess.run(
+            [cc, "-O2", "-fPIC", "-shared", str(src), "-lm", "-o", str(so)],
+            capture_output=True,
+            text=True,
+            env=env,
+        )
+        if proc.returncode != 0:
+            raise AssertionError(f"mxs2_scale_pack champion.c failed to build: {proc.stderr[-400:]}")
+        u8p = ctypes.POINTER(ctypes.c_uint8)
+        f32p = ctypes.POINTER(ctypes.c_float)
+        lib = ctypes.CDLL(str(so))
+        lib.mxs2_scale_pack_run.argtypes = [ctypes.c_int, u8p, f32p]
+        lib.mxs2_scale_pack_run.restype = None
+        lib.mxs2_pack_tile.argtypes = [u8p, u8p]
+        lib.mxs2_pack_tile.restype = ctypes.c_int
+        lib.mxs2_unpack_tile.argtypes = [u8p, f32p]
+        lib.mxs2_unpack_tile.restype = None
+        cls.lib = lib
+
+    @classmethod
+    def tearDownClass(cls) -> None:
+        cls._tmp.cleanup()
+
+    BOUNDARY_TILES = [
+        [120] * 8,                                  # span 0, trivially compressible
+        [128, 128, 129, 129, 130, 130, 131, 131],   # span 3: 2-bit delta-field limit
+        [120, 120, 121, 121, 122, 122, 123, 124],   # span 4: raw escape
+        [128, 129, 128, 128, 128, 128, 128, 128],   # unequal pair: raw escape
+        [0, 0, 1, 1, 2, 2, 3, 3],                   # exponent-0 boundary inside a compressible tile
+        [252, 252, 253, 253, 254, 254, 255, 255],   # exponent-255 -> 0.0f inside a compressible tile
+        [255] * 8,                                  # base == 0xFF: escape by reserved byte
+        [254] * 8,                                  # max finite scale 2**127
+        [0] * 8,                                    # all 2**-127 subnormal scales
+    ]
+
+    @staticmethod
+    def _ue8m0_bits(e: int) -> int:
+        if e == 0:
+            return 0x00400000  # 2**-127, smallest subnormal
+        if e >= 255:
+            return 0x00000000  # reserved escape exponent -> +0.0f
+        return e << 23
+
+    @staticmethod
+    def _float_bits(x: float) -> int:
+        return struct.unpack("<I", struct.pack("<f", x))[0]
+
+    @staticmethod
+    def _u8(tile: list[int]):
+        return (ctypes.c_uint8 * len(tile))(*tile)
+
+    def _fused(self, tiles: list[list[int]]) -> list[float]:
+        flat = [b for tile in tiles for b in tile]
+        out_arr = (ctypes.c_float * len(flat))()
+        self.lib.mxs2_scale_pack_run(len(tiles), self._u8(flat), out_arr)
+        return list(out_arr)
+
+    def test_fused_roundtrip_is_bitwise_lossless(self) -> None:
+        rng = random.Random(4319)
+        stream = self.BOUNDARY_TILES + [[rng.randrange(256) for _ in range(8)] for _ in range(4096)]
+        got = [self._float_bits(v) for v in self._fused(stream)]
+        want = [self._ue8m0_bits(e) for tile in stream for e in tile]
+        self.assertEqual(got, want, "fused pack+unpack must reproduce every exponent bit-exactly")
+
+    def test_boundary_exponent_values(self) -> None:
+        out = self._fused([[0] * 8, [255] * 8, [254] * 8])
+        self.assertEqual(self._float_bits(out[0]), 0x00400000, "exponent 0 must dequantize to 2**-127")
+        self.assertEqual(out[0], 2.0**-127)
+        self.assertEqual(out[8:16], [0.0] * 8, "exponent 255 must dequantize to +0.0, never +inf")
+        self.assertEqual(self._float_bits(out[16]), 0x7F000000, "exponent 254 is the max finite scale 2**127")
+
+    def test_record_paths_and_record_level_losslessness(self) -> None:
+        rec = (ctypes.c_uint8 * 10)()
+        pack = self.lib.mxs2_pack_tile
+        # Compressible header: base plus four 2-bit pair deltas (0, 1, 2, 3).
+        self.assertEqual(pack(self._u8([128, 128, 129, 129, 130, 130, 131, 131]), rec), 1)
+        self.assertEqual(rec[0], 128)
+        self.assertEqual(rec[1], (0 << 0) | (1 << 2) | (2 << 4) | (3 << 6))
+        # Span 4, an unequal pair, and a 0xFF base each take the raw escape.
+        self.assertEqual(pack(self._u8([120, 120, 121, 121, 122, 122, 123, 124]), rec), 0)
+        self.assertEqual(rec[0], 0xFF)
+        self.assertEqual(list(rec[2:10]), [120, 120, 121, 121, 122, 122, 123, 124])
+        self.assertEqual(pack(self._u8([128, 129, 128, 128, 128, 128, 128, 128]), rec), 0)
+        self.assertEqual(pack(self._u8([255] * 8), rec), 0)
+        self.assertEqual(rec[0], 0xFF)
+        # Unpacking any tile's record reproduces the original exponents as power-of-two floats.
+        for tile in self.BOUNDARY_TILES:
+            pack(self._u8(tile), rec)
+            unpacked = (ctypes.c_float * 8)()
+            self.lib.mxs2_unpack_tile(rec, unpacked)
+            with self.subTest(tile=tile):
+                self.assertEqual(
+                    [self._float_bits(v) for v in unpacked],
+                    [self._ue8m0_bits(e) for e in tile],
+                    "encode/decode must be lossless at the record level",
+                )
 
 
 class TestBenchRunnerHeadToHead(unittest.TestCase):
