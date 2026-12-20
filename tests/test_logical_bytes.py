@@ -95,6 +95,12 @@ EXPECTED_TARGET_BYTES: dict[str, Any] = {
         + 2048 * FP32  # row_scale
         + 4 * 2048 * FP32  # out
     ),
+    "moe/cptc_bw16_gemv": lambda: (
+        4 * 2048 * FP32  # x
+        + 1152 * 2048 * 5 // 16  # union-sized CPTC/BW16 payload stream
+        + 1152 * 2048 // 16  # UE8M0 scale bytes
+        + 4 * 1152 * FP32  # out
+    ),
     "moe/rvq_emeans_gemv": lambda: (
         4 * 2048 * FP32  # x
         + 256 * 8 * 1  # stage-1 codebook int8
@@ -310,7 +316,7 @@ class LogicalTrafficTest(unittest.TestCase):
 
     def test_every_registered_spec_has_exact_accounting(self) -> None:
         self.assertEqual(set(self.entries), set(EXPECTED_TARGET_BYTES), "spec set vs expected table drifted")
-        self.assertEqual(len(EXPECTED_TARGET_BYTES), 35, "expected table must cover all registered specs")
+        self.assertEqual(len(EXPECTED_TARGET_BYTES), 36, "expected table must cover all registered specs")
         for algo_key, expected_fn in EXPECTED_TARGET_BYTES.items():
             with self.subTest(algo=algo_key):
                 self.assertEqual(bench.logical_bytes_moved(self.spec_of(algo_key)), expected_fn())

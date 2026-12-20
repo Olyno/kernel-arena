@@ -1,0 +1,90 @@
+{
+  "id": "cptc_bw16_gemv",
+  "category": "moe",
+  "title": "CPTC Trellis / BW16 Lattice Codebook GEMV",
+  "priority": "sm121_priority",
+  "summary": "Geometry-generic routed-expert GEMV over Computed-Permutation Trellis Coding (2-IMUL + 64B register LUT, fractional 1.5/2.0 bpw) and Barnes-Wall BW16 RM(1,4) lattice decode (pure XOR/add, zero LUT), selected by runtime mode.",
+  "engine_sources": [],
+  "shapes": {
+    "target": {
+      "num_tokens": 4,
+      "hidden": 2048,
+      "rows": 1152,
+      "mode": 0
+    },
+    "verify": {
+      "num_tokens": 2,
+      "hidden": 64,
+      "rows": 32,
+      "mode": 0
+    }
+  },
+  "seed": 4317,
+  "bytes_moved_target": 935936,
+  "tolerances": {
+    "max_abs_err": 0.05,
+    "rel_l2": 0.005
+  },
+  "metric_unit": "GB/s",
+  "c_abi": {
+    "symbol": "cptc_bw16_gemv_run",
+    "args": [
+      {
+        "name": "num_tokens",
+        "type": "int"
+      },
+      {
+        "name": "hidden",
+        "type": "int"
+      },
+      {
+        "name": "rows",
+        "type": "int"
+      },
+      {
+        "name": "mode",
+        "type": "int"
+      },
+      {
+        "name": "x",
+        "type": "float*",
+        "len_expr": "num_tokens*hidden",
+        "init": {
+          "kind": "uniform",
+          "low": -0.5,
+          "high": 0.5
+        }
+      },
+      {
+        "name": "payload",
+        "type": "uint8*",
+        "len_expr": "rows*hidden*5/16",
+        "init": {
+          "kind": "randint",
+          "low": 0,
+          "high": 255
+        }
+      },
+      {
+        "name": "scales",
+        "type": "uint8*",
+        "len_expr": "rows*hidden/16",
+        "init": {
+          "kind": "randint",
+          "low": 122,
+          "high": 126
+        }
+      },
+      {
+        "name": "out",
+        "type": "float*",
+        "role": "output",
+        "len_expr": "num_tokens*rows"
+      }
+    ]
+  },
+  "target_backends": [
+    "cuda_sm121",
+    "cpu"
+  ]
+}

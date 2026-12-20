@@ -1629,5 +1629,32 @@
       "cuda_sm121": "champion.cu",
       "cpu": "champion.c"
     }
+  },
+  {
+    "id": "cptc_bw16_gemv",
+    "algo": "moe/cptc_bw16_gemv",
+    "issue": "CH-33",
+    "title": "CPTC Trellis / BW16 Lattice Codebook GEMV",
+    "subtitle": "2-IMUL + 64B-LUT Trellis & Zero-LUT BW16 Decode, 1.5-2.0 bpw",
+    "category": "moe",
+    "category_label": "Mixture of Experts",
+    "priority": "sm121_priority",
+    "metric_unit": "GB/s",
+    "geometry": {
+      "num_tokens": 4,
+      "hidden": 2048,
+      "rows": 1152,
+      "mode": 0
+    },
+    "tolerances": {
+      "max_abs_err": 0.05,
+      "rel_l2": 0.005
+    },
+    "roofline_target": "Geometry-seeded 16-state CPTC trellis decode (two integer multiplies per weight into a 64-byte companded codebook, XOR/shift state fold) plus LUT-free RM(1,4) parity lattice cosets with per-block UE8M0 scales.",
+    "accent": "cyan",
+    "champion_files": {
+      "cuda_sm121": "champion.cu",
+      "cpu": "champion.c"
+    }
   }
 ]
