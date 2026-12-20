@@ -1,6 +1,6 @@
 ---
 import BaseLayout from "../../layouts/BaseLayout.astro";
-import { BACKEND_INFO, formatLat, formatSpeed, normalizeUser, subOrderNum } from "../../lib/arena";
+import { BACKEND_INFO, buildRouteGroups, formatLat, formatSpeed, normalizeUser, subOrderNum } from "../../lib/arena";
 import challenges from "../../data/challenges.json";
 import submissions from "../../data/submissions.json";
 import history from "../../data/history.json";
@@ -44,6 +44,7 @@ interface SubItem {
 
 const { user } = Astro.props as { user: string };
 
+const { routeByChallengeId } = buildRouteGroups(challenges);
 const titleById = Object.fromEntries(challenges.map((c) => [c.id, c.title]));
 
 const userSubs = (submissions as SubItem[])
@@ -53,7 +54,7 @@ const userSubs = (submissions as SubItem[])
     modelName: (s.model || "").trim(),
     subOrder: subOrderNum(s.id),
     backendKey: s.backend.toLowerCase(),
-    algoSlug: s.algo ?? s.challenge,
+    algoSlug: routeByChallengeId[s.challenge] ?? s.algo ?? s.challenge,
     title: titleById[s.challenge] ?? s.challenge,
   }))
   .sort((a, b) => b.date.localeCompare(a.date) || b.subOrder - a.subOrder);

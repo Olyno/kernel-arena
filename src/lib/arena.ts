@@ -54,3 +54,44 @@ export function parseGbps(raw: string): number {
   const m = String(raw || "").match(/([0-9]+(?:\.[0-9]+)?)/);
   return m ? Number.parseFloat(m[1]) : 0;
 }
+
+export interface RouteEntry {
+  id: string;
+  algo: string;
+  route?: string;
+}
+
+export interface RouteGroup<T extends RouteEntry> {
+  route: string;
+  primary: T;
+  variants: T[];
+}
+
+export function routeOf(ch: { algo: string; route?: string }): string {
+  return (ch.route || "").trim() || ch.algo;
+}
+
+export function buildRouteGroups<T extends RouteEntry>(challenges: T[]): {
+  groups: RouteGroup<T>[];
+  routeByChallengeId: Record<string, string>;
+  routeByAlgo: Record<string, string>;
+} {
+  const byRoute = new Map<string, T[]>();
+  const routeByChallengeId: Record<string, string> = {};
+  const routeByAlgo: Record<string, string> = {};
+  for (const ch of challenges) {
+    const r = routeOf(ch);
+    routeByChallengeId[ch.id] = r;
+    routeByAlgo[ch.algo] = r;
+    const list = byRoute.get(r) ?? [];
+    list.push(ch);
+    byRoute.set(r, list);
+  }
+  const groups: RouteGroup<T>[] = [];
+  for (const [route, list] of byRoute.entries()) {
+    const primary = list.find((c) => c.algo === route) ?? list[0];
+    const variants = [primary, ...list.filter((c) => c !== primary)];
+    groups.push({ route, primary, variants });
+  }
+  return { groups, routeByChallengeId, routeByAlgo };
+}

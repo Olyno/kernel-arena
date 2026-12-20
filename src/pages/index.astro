@@ -8,6 +8,7 @@ import challenges from "../data/challenges.json";
 import submissions from "../data/submissions.json";
 import history from "../data/history.json";
 import contextSweeps from "../data/context_sweeps.json";
+import { buildRouteGroups } from "../lib/arena";
 
 interface EngineCtxRow {
   target: string;
@@ -44,6 +45,8 @@ const draftingRows: DraftingRow[] = sweeps.drafting_ab ?? [];
 const sweepMeta: SweepMetadata = sweeps.metadata ?? {};
 
 const topSubmission = [...submissions].sort((a, b) => b.speedup_x - a.speedup_x)[0];
+const { groups: routeGroups } = buildRouteGroups(challenges);
+const routeCount = routeGroups.length;
 const sm121Count = challenges.filter((c) => c.priority === "sm121_priority").length;
 const activeChamps = submissions.filter((s) => s.is_champion).length;
 
@@ -95,7 +98,7 @@ const jsonLd = [
 
         <div class="hero-actions">
           <a class="btn btn-primary" href="#overview">Explore Charts</a>
-          <a class="btn btn-secondary" href="#benchmarks">Browse Leaderboard ({challenges.length})</a>
+          <a class="btn btn-secondary" href="#benchmarks">Browse Leaderboard ({routeCount} Routes)</a>
         </div>
 
         <div class="kpi-strip">
@@ -104,8 +107,8 @@ const jsonLd = [
             <span class="kpi-val tnum">{topSubmission ? `${topSubmission.speedup_x.toFixed(1)}×` : "1.0×"}</span>
           </div>
           <div class="kpi-card">
-            <span class="kpi-label">Kernel Domains</span>
-            <span class="kpi-val tnum">{challenges.length}</span>
+            <span class="kpi-label">Routes / Kernels</span>
+            <span class="kpi-val tnum">{routeCount} / {challenges.length}</span>
           </div>
           <div class="kpi-card">
             <span class="kpi-label">SM121 Priority</span>

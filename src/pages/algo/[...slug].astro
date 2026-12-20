@@ -1,20 +1,22 @@
 ---
 import BaseLayout from "../../layouts/BaseLayout.astro";
-import { BACKEND_INFO, formatLat, formatSpeed, normalizeUser, parseGbps, subOrderNum } from "../../lib/arena";
+import { BACKEND_INFO, buildRouteGroups, formatLat, formatSpeed, normalizeUser, parseGbps, subOrderNum } from "../../lib/arena";
 import challenges from "../../data/challenges.json";
 import submissions from "../../data/submissions.json";
 import contextSweeps from "../../data/context_sweeps.json";
 
 export function getStaticPaths() {
-  return challenges.map((ch) => ({
-    params: { slug: ch.algo },
-    props: { ch },
+  const { groups } = buildRouteGroups(challenges);
+  return groups.map((g) => ({
+    params: { slug: g.route },
+    props: { ch: g.primary, variants: g.variants },
   }));
 }
 
 interface ChallengeProp {
   id: string;
   algo: string;
+  route?: string;
   issue: string;
   title: string;
   subtitle: string;
@@ -37,18 +39,34 @@ interface CtxPoint {
   note?: string;
 }
 
-const { ch } = Astro.props as { ch: ChallengeProp };
+const { ch, variants } = Astro.props as { ch: ChallengeProp; variants: ChallengeProp[] };
+const variantIds = new Set(variants.map((v) => v.id));
+const variantAlgoById = new Map(variants.map((v) => [v.id, v.algo]));
 
 const algoSubs = submissions
-  .filter((s) => s.challenge === ch.id)
+  .filter((s) => variantIds.has(s.challenge))
   .map((s) => ({
     ...s,
+    variantAlgo: variantAlgoById.get(s.challenge) ?? s.algo ?? s.challenge,
     subOrder: subOrderNum(s.id),
     backendKey: s.backend.toLowerCase(),
     authorSlug: normalizeUser((s as { owner?: string }).owner || s.contributor),
     modelName: ((s as { model?: string }).model || "").trim(),
   }))
   .sort((a, b) => b.date.localeCompare(a.date) || b.subOrder - a.subOrder);
+
+const variantRows = variants.map((v) => {
+  const vSubs = algoSubs.filter((s) => s.challenge === v.id);
+  const vSm = vSubs.find((s) => s.backendKey === "cuda_sm121" && s.is_champion) ?? vSubs[0];
+  return {
+    ...v,
+    runCount: vSubs.length,
+    bestLat: vSm ? vSm.latency_us : null,
+    bestTp: vSm ? vSm.throughput : "—",
+    bestSpeedup: vSm ? vSm.speedup_x : null,
+    cmd: `python3 scripts/bench.py --algo ${v.algo} --backend cuda_sm121 --submission algorithms/${v.algo}/backends/cuda_sm121/champion.cu`,
+  };
+});
 
 const chronoSubs = [...algoSubs].sort(
   (a, b) => a.date.localeCompare(b.date) || a.subOrder - b.subOrder
@@ -248,6 +266,55 @@ const jsonLd = [
         </div>
       </section>
 
+      {variants.length > 1 && (
+        <section class="section-band">
+          <div class="container">
+            <div class="section-head">
+              <div>
+                <h2 class="section-title">Merged Variants on This Route ({variants.length})</h2>
+                <p class="section-subtitle">
+                  Related kernel implementations grouped under <code>{ch.algo}</code>. Each retains its own independent benchmark target and verification spec.
+                </p>
+              </div>
+            </div>
+            <div class="aa-panel table-shell">
+              <div class="table-scroll">
+                <table class="aa-table">
+                  <thead>
+                    <tr>
+                      <th>Variant</th>
+                      <th>Summary</th>
+                      <th class="num-col">Runs</th>
+                      <th class="num-col">SM121 Latency</th>
+                      <th class="num-col">Throughput</th>
+                      <th class="num-col">Speedup</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {variantRows.map((v) => (
+                      <tr>
+                        <td>
+                          <strong>{v.title}</strong>
+                          <div class="algo-subline">
+                            <code class="algo-code">{v.algo}</code>
+                            {v.algo === ch.algo && <span class="tag-sm121">PRIMARY</span>}
+                          </div>
+                        </td>
+                        <td style="font-size: 0.78rem; color: var(--ink-muted); max-width: 44ch;">{v.subtitle}</td>
+                        <td class="num-col tnum">{v.runCount}</td>
+                        <td class="num-col tnum">{v.bestLat !== null ? formatLat(v.bestLat) : "Pending"}</td>
+                        <td class="num-col tnum">{v.bestTp}</td>
+                        <td class="num-col tnum"><strong>{v.bestSpeedup !== null ? formatSpeed(v.bestSpeedup) : "—"}</strong></td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          </div>
+        </section>
+      )}
+
       {ctxPoints.length > 0 && (
         <section class="section-band">
           <div class="container">
@@ -417,7 +484,10 @@ const jsonLd = [
                           <a class="author-link" href={`/contributor/${s.authorSlug}/`}>@{s.authorSlug}</a>
                           {s.modelName && <span class="tag-model">{s.modelName}</span>}
                         </div>
-                        <div style="font-size: 0.74rem; color: var(--ink-subtle); max-width: 34ch;">{s.notes}</div>
+                        <div style="font-size: 0.74rem; color: var(--ink-subtle); max-width: 34ch;">
+                          {variants.length > 1 && <code class="algo-code" style="margin-right: 0.3rem;">{s.variantAlgo.split("/")[1]}</code>}
+                          {s.notes}
+                        </div>
                       </td>
                       <td>
                         <div class="backend-cell">

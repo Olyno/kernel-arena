@@ -1,10 +1,11 @@
 ---
 import GlobalFilterBar from "./GlobalFilterBar.astro";
-import { BACKEND_INFO, formatLat, formatSpeed, normalizeUser, subOrderNum } from "../lib/arena";
+import { BACKEND_INFO, buildRouteGroups, formatLat, formatSpeed, normalizeUser, subOrderNum } from "../lib/arena";
 
 interface ChallengeItem {
   id: string;
   algo: string;
+  route?: string;
   issue: string;
   title: string;
   subtitle: string;
@@ -57,13 +58,18 @@ const MODEL_OPTIONS = Array.from(new Set(submissions.map((s) => (s.model || "").
 const HAS_UNMODELED = submissions.some((s) => !(s.model || "").trim());
 
 const challengeMap = new Map(challenges.map((c) => [c.id, c]));
+const { groups: routeGroups, routeByChallengeId } = buildRouteGroups(challenges);
+const variantsByRoute = new Map(routeGroups.map((g) => [g.route, g.variants]));
 
 // Precompute per-challenge backend champion summary and contributor count for expandable detail drawer
 const backendRosterByChallenge = new Map<string, Array<{ backend: string; label: string; hardware: string; latency_us: number; throughput: string; speedup_x: number; contributor: string }>>();
 const contribCountByChallenge = new Map<string, number>();
+const contribCountByRoute = new Map<string, number>();
 
 for (const s of submissions) {
   contribCountByChallenge.set(s.challenge, (contribCountByChallenge.get(s.challenge) ?? 0) + 1);
+  const rt = routeByChallengeId[s.challenge] ?? s.algo ?? s.challenge;
+  contribCountByRoute.set(rt, (contribCountByRoute.get(rt) ?? 0) + 1);
   if (!s.is_champion) continue;
   const list = backendRosterByChallenge.get(s.challenge) ?? [];
   list.push({
@@ -80,18 +86,31 @@ for (const s of submissions) {
 
 const sortedAll = [...submissions].sort((a, b) => b.speedup_x - a.speedup_x);
 
-const bestSm121IdByChallenge = new Map<string, string>();
+const bestSm121IdByRoute = new Map<string, string>();
+const bestSm121ByChallenge = new Map<string, (typeof submissions)[number]>();
 for (const c of challenges) {
-  const sm121 = submissions.find((s) => s.challenge === c.id && s.backend.toLowerCase() === "cuda_sm121" && s.is_champion);
-  if (sm121) {
-    bestSm121IdByChallenge.set(c.id, sm121.id);
-  } else {
-    const anyChamp = sortedAll.find((s) => s.challenge === c.id && s.is_champion);
-    if (anyChamp) bestSm121IdByChallenge.set(c.id, anyChamp.id);
+  const sm = submissions.find((s) => s.challenge === c.id && s.backend.toLowerCase() === "cuda_sm121" && s.is_champion);
+  if (sm) bestSm121ByChallenge.set(c.id, sm);
+}
+for (const g of routeGroups) {
+  const vIds = new Set(g.variants.map((v) => v.id));
+  const primarySm = bestSm121ByChallenge.get(g.primary.id);
+  if (primarySm) {
+    bestSm121IdByRoute.set(g.route, primarySm.id);
+    continue;
   }
+  const anyRouteSm = sortedAll.find((s) => vIds.has(s.challenge) && s.backend.toLowerCase() === "cuda_sm121" && s.is_champion);
+  if (anyRouteSm) {
+    bestSm121IdByRoute.set(g.route, anyRouteSm.id);
+    continue;
+  }
+  const anyChamp = sortedAll.find((s) => vIds.has(s.challenge) && s.is_champion);
+  if (anyChamp) bestSm121IdByRoute.set(g.route, anyChamp.id);
 }
 
-const unbenchmarkedChallenges = challenges.filter((c) => !bestSm121IdByChallenge.has(c.id));
+const unbenchmarkedChallenges = routeGroups
+  .filter((g) => !bestSm121IdByRoute.has(g.route))
+  .map((g) => g.primary);
 
 const peakLog = Math.log10(Math.max(...sortedAll.map((s) => Math.max(s.speedup_x, 1)), 2));
 ---
@@ -102,13 +121,13 @@ const peakLog = Math.log10(Math.max(...sortedAll.map((s) => Math.max(s.speedup_x
       <div>
         <h2 class="section-title">Kernel Benchmark Index</h2>
         <p class="section-subtitle">
-          Unified leaderboard across all {challenges.length} kernel domains. Click any algorithm name for its dedicated telemetry subpage, or click a row for inline preview.
+          Unified leaderboard across {routeGroups.length} routes ({challenges.length} benchmarked kernels). Click any algorithm name to view its route history and merged variants.
         </p>
       </div>
 
       <div class="view-mode-switch" role="group" aria-label="Leaderboard scope">
         <button type="button" class="mode-btn" id="mode-champions" aria-pressed="true" data-scope-mode="champions">
-          Active Champions ({challenges.length})
+          Active Routes ({routeGroups.length})
         </button>
         <button type="button" class="mode-btn" id="mode-all" aria-pressed="false" data-scope-mode="all">
           All Submissions ({submissions.length})
@@ -127,7 +146,7 @@ const peakLog = Math.log10(Math.max(...sortedAll.map((s) => Math.max(s.speedup_x
       />
 
       <div class="table-meta-bar">
-        <span id="table-row-counter" class="tnum">Showing {challenges.length} primary SM121 champions</span>
+        <span id="table-row-counter" class="tnum">Showing {routeGroups.length} primary SM121 routes</span>
         <div class="quick-sort-bar" role="group" aria-label="Quick sort leaderboard">
           <button type="button" class="sort-pill" data-table-preset="speedup" aria-pressed="true">Top Improvement</button>
           <button type="button" class="sort-pill" data-table-preset="latest" aria-pressed="false">Latest Work</button>
@@ -160,7 +179,11 @@ const peakLog = Math.log10(Math.max(...sortedAll.map((s) => Math.max(s.speedup_x
               const authorSlug = normalizeUser(row.owner || row.contributor);
               const modelName = (row.model || "").trim();
               const subOrder = subOrderNum(row.id);
-              const isPrimaryChampion = bestSm121IdByChallenge.get(row.challenge) === row.id;
+              const isPrimaryChampion = Object.values(Object.fromEntries(bestSm121IdByRoute)).includes(row.id);
+              const routeSlug = routeByChallengeId[row.challenge] ?? row.algo ?? ch?.algo ?? row.challenge;
+              const routeVariants = variantsByRoute.get(routeSlug) ?? [];
+              const variantCount = routeVariants.length;
+              const totalRouteRuns = contribCountByRoute.get(routeSlug) ?? 1;
               const logRatio = Math.max(0.06, Math.min(1, Math.log10(Math.max(row.speedup_x, 1.05)) / Math.max(peakLog, 0.1)));
               const bwNum = Number.parseFloat((row.throughput || "0").match(/([0-9]+(?:\.[0-9]+)?)/)?.[1] ?? "0");
               const roster = backendRosterByChallenge.get(row.challenge) ?? [];
@@ -175,7 +198,7 @@ const peakLog = Math.log10(Math.max(...sortedAll.map((s) => Math.max(s.speedup_x
                   <tr
                     class="data-row"
                     data-row-id={row.id}
-                    data-challenge={row.challenge}
+                    data-challenge={routeSlug}
                     data-backend={bKey}
                     data-category={catKey}
                     data-priority={prioKey}
@@ -186,7 +209,7 @@ const peakLog = Math.log10(Math.max(...sortedAll.map((s) => Math.max(s.speedup_x
                     data-is-champion={row.is_champion ? "true" : "false"}
                     data-is-primary={isPrimaryChampion ? "true" : "false"}
                     data-title={(ch?.title ?? row.challenge).toLowerCase()}
-                    data-algo={algoSlug.toLowerCase()}
+                    data-algo={`${algoSlug} ${routeSlug}`.toLowerCase()}
                     data-latency={String(row.latency_us)}
                     data-throughput={String(bwNum)}
                     data-speedup={String(row.speedup_x)}
@@ -198,14 +221,15 @@ const peakLog = Math.log10(Math.max(...sortedAll.map((s) => Math.max(s.speedup_x
                       <div class="algo-cell">
                         <a
                           class="algo-title-link"
-                          href={`/algo/${algoSlug}/`}
+                          href={`/algo/${routeSlug}/`}
                         >
                           {ch?.title ?? row.challenge}
                         </a>
                         <div class="algo-subline">
                           <code class="algo-code">{algoSlug}</code>
                           {prioKey === "sm121_priority" && <span class="tag-sm121">SM121</span>}
-                          <span class="tag-history tnum">{subCount} runs</span>
+                          {variantCount > 1 && <span class="tag-history tnum">{variantCount} variants</span>}
+                          <span class="tag-history tnum">{variantCount > 1 ? totalRouteRuns : subCount} runs</span>
                         </div>
                       </div>
                     </td>
@@ -274,6 +298,23 @@ const peakLog = Math.log10(Math.max(...sortedAll.map((s) => Math.max(s.speedup_x
                                 </div>
                               ))}
                             </div>
+                            {variantCount > 1 && (
+                              <div style="margin-top: 0.65rem;">
+                                <div style="font-size: 0.72rem; font-weight: 700; text-transform: uppercase; letter-spacing: 0.04em; color: var(--ink-muted); margin-bottom: 0.3rem;">
+                                  Merged Variants ({variantCount})
+                                </div>
+                                <div class="kv-chips">
+                                  {routeVariants.map((v) => {
+                                    const vSm = bestSm121ByChallenge.get(v.id);
+                                    return (
+                                      <span class="kv-chip tnum">
+                                        <code>{v.algo.split("/")[1]}</code>: <strong>{vSm ? formatLat(vSm.latency_us) : "Pending"}</strong>
+                                      </span>
+                                    );
+                                  })}
+                                </div>
+                              </div>
+                            )}
                             <div class="detail-meta-links">
                               <span>Owner: <strong>@{authorSlug}</strong></span>
                               {modelName && <span>Model: <span class="tag-model">{modelName}</span></span>}
@@ -303,8 +344,8 @@ const peakLog = Math.log10(Math.max(...sortedAll.map((s) => Math.max(s.speedup_x
                         <div class="detail-cmd-row">
                           <code class="cmd-code">{benchCmd}</code>
                           <div class="drawer-actions">
-                            <a class="subpage-link-btn" href={`/algo/${algoSlug}/`}>
-                              Full History &amp; Contributors &rarr;
+                            <a class="subpage-link-btn" href={`/algo/${routeSlug}/`}>
+                              {variantCount > 1 ? `Route History & ${variantCount} Variants →` : "Full History & Contributors →"}
                             </a>
                             <button type="button" class="copy-cmd-btn" data-copy-cmd={benchCmd}>
                               Copy CLI

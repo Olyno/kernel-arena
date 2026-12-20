@@ -1298,7 +1298,7 @@
     "id": "mxfp4_eaq_moe_gemv",
     "algo": "moe/mxfp4_eaq_moe_gemv",
     "issue": "CH-23",
-    "title": "DeepSeek-V4.1 MXFP4 / EAQ Routed MoE SwiGLU",
+    "title": "MXFP4 / EAQ Routed MoE SwiGLU",
     "subtitle": "201.1 GB/s Native MXFP4 SwiGLU GEMV",
     "category": "moe",
     "category_label": "Mixture of Experts",
@@ -1332,13 +1332,14 @@
         "throughput": "201.0 GB/s",
         "champion_file": "champion.cu"
       }
-    }
+    },
+    "route": "moe/grouped_moe_fp4"
   },
   {
     "id": "coal4_sqrtsoftplus_router",
     "algo": "moe/coal4_sqrtsoftplus_router",
     "issue": "CH-24",
-    "title": "DeepSeek-V4.1 SqrtSoftplus NoAux-TC Coal4 Router",
+    "title": "SqrtSoftplus NoAux-TC Coal4 Router",
     "subtitle": "Warp-Bitmask NoAux-TC Top-6 Router",
     "category": "moe",
     "category_label": "Mixture of Experts",
@@ -1370,13 +1371,14 @@
         "throughput": "3.0 GB/s",
         "champion_file": "champion.cu"
       }
-    }
+    },
+    "route": "moe/topk_router"
   },
   {
     "id": "hc4_sinkhorn_rmsnorm_quant",
     "algo": "norms/hc4_sinkhorn_rmsnorm_quant",
     "issue": "CH-25",
-    "title": "DeepSeek-V4.1 HC-4 Sinkhorn-20 + RMSNorm + Block-32 Scale",
+    "title": "HC-4 Sinkhorn-20 + RMSNorm + Block-32 Scale",
     "subtitle": "HC-4 Sinkhorn-20 + RMSNorm 1e-20",
     "category": "norms",
     "category_label": "Norms & RoPE",
@@ -1410,13 +1412,14 @@
         "throughput": "20.6 GB/s",
         "champion_file": "champion.cu"
       }
-    }
+    },
+    "route": "norms/hyper_mixer"
   },
   {
     "id": "csa2_indexer_sparse_attn",
     "algo": "attention/csa2_indexer_sparse_attn",
     "issue": "CH-26",
-    "title": "DeepSeek-V4.1 CSA2 Sparse Attention + Inverse RoPE",
+    "title": "CSA2 Indexer Sparse Attention + Inverse RoPE",
     "subtitle": "CSA2 Sparse Gather Attention + Inv-RoPE",
     "category": "attention",
     "category_label": "Attention",
@@ -1457,7 +1460,7 @@
     "id": "headk4_2bit_screen",
     "algo": "sampling/headk4_2bit_screen",
     "issue": "CH-27",
-    "title": "DeepSeek-V4.1 HeadK4 2-Bit Screening + Exact LM-Head Argmax",
+    "title": "HeadK4 2-Bit Screening + Exact LM-Head Argmax",
     "subtitle": "Streaming 129K Vocab LM-Head Argmax",
     "category": "sampling",
     "category_label": "Sampling & Head",
@@ -1489,7 +1492,8 @@
         "throughput": "92.0 GB/s",
         "champion_file": "champion.cu"
       }
-    }
+    },
+    "route": "sampling/vhead_bitplane"
   },
   {
     "id": "proteus_trellis_gemv",
@@ -1636,13 +1640,14 @@
         "throughput": "6.2 GB/s",
         "champion_file": "algorithms/sampling/cert_int8_lmhead/backends/cuda_sm121/champion.cu"
       }
-    }
+    },
+    "route": "sampling/vhead_bitplane"
   },
   {
     "id": "mxs2_scale_pack",
     "algo": "quantization/mxs2_scale_pack",
     "issue": "CH-32",
-    "title": "DS41 MX 2-bit Delta UE8M0 Scale Pack Roundtrip",
+    "title": "MX 2-Bit Delta UE8M0 Scale Pack Roundtrip",
     "subtitle": "Bit-exact UE8M0 scale-stream packer/unpacker: one base byte plus four 2-bit pair deltas per 8-scale tile, raw escape whenever the exponent span exceeds 3.",
     "category": "quantization",
     "category_label": "Quantization",
@@ -1668,7 +1673,8 @@
         "throughput": "490.4 GB/s",
         "champion_file": "algorithms/quantization/mxs2_scale_pack/backends/cuda_sm121/champion.cu"
       }
-    }
+    },
+    "route": "quantization/kv_quant_pack"
   },
   {
     "id": "cptc_bw16_gemv",
@@ -1703,7 +1709,8 @@
         "throughput": "44.9 GB/s",
         "champion_file": "algorithms/moe/cptc_bw16_gemv/backends/cuda_sm121/champion.cu"
       }
-    }
+    },
+    "route": "moe/sym_bw16_gemv"
   },
   {
     "id": "cats_masked_fold",
@@ -1740,7 +1747,8 @@
         "throughput": "666.2 GB/s",
         "champion_file": "algorithms/moe/cats_masked_fold/backends/cuda_sm121/champion.cu"
       }
-    }
+    },
+    "route": "moe/grouped_moe_fp4"
   },
   {
     "id": "zipserv_tca_gemv",
@@ -1807,7 +1815,8 @@
         "throughput": "11.2 GB/s",
         "champion_file": "algorithms/moe/subspec_verify_gemv/backends/cuda_sm121/champion.cu"
       }
-    }
+    },
+    "route": "moe/grouped_moe_fp4"
   },
   {
     "id": "tile_rans_gemv",
@@ -1908,7 +1917,8 @@
         "throughput": "61.7 GB/s",
         "champion_file": "algorithms/spec/dflash2_nvfp4_block/backends/cuda_sm121/champion.cu"
       }
-    }
+    },
+    "route": "spec/dflash2_dspine"
   },
   {
     "id": "loom_aqua_kv",
@@ -1946,7 +1956,8 @@
         "throughput": "10.4 GB/s",
         "champion_file": "algorithms/attention/loom_aqua_kv/backends/cuda_sm121/champion.cu"
       }
-    }
+    },
+    "route": "attention/qsa_decode"
   },
   {
     "id": "nvfp4_fused_qkvg_mlp",
@@ -1981,7 +1992,8 @@
         "throughput": "12.1 GB/s",
         "champion_file": "algorithms/gemm/nvfp4_fused_qkvg_mlp/backends/cuda_sm121/champion.cu"
       }
-    }
+    },
+    "route": "gemm/nvfp4_gemm"
   },
   {
     "id": "sandwich_norm_pdl",
@@ -2006,7 +2018,8 @@
     "champion_files": {
       "cuda_sm121": "champion.cu",
       "cpu": "champion.c"
-    }
+    },
+    "route": "norms/rmsnorm_rope"
   },
   {
     "id": "markov_draft_tree",
@@ -2033,7 +2046,8 @@
     "champion_files": {
       "cuda_sm121": "champion.cu",
       "cpu": "champion.c"
-    }
+    },
+    "route": "spec/dflash2_dspine"
   },
   {
     "id": "adaptive_layer_gate",
@@ -2104,7 +2118,8 @@
         "throughput": "0.3 GB/s",
         "champion_file": "algorithms/gemm/cert_nvfp4_lmhead/backends/cuda_sm121/champion.cu"
       }
-    }
+    },
+    "route": "sampling/vhead_bitplane"
   },
   {
     "id": "llvq_leech_gemv",
@@ -2244,6 +2259,7 @@
         "throughput": "3.9 GB/s",
         "champion_file": "algorithms/attention/gated_swa_gqa_nvfp4kv/backends/cuda_sm121/champion.cu"
       }
-    }
+    },
+    "route": "attention/qsa_decode"
   }
 ]

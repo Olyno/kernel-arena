@@ -1,17 +1,18 @@
 import type { APIContext } from "astro";
 import challenges from "../data/challenges.json";
 import submissions from "../data/submissions.json";
-import { normalizeUser } from "../lib/arena";
+import { buildRouteGroups, normalizeUser } from "../lib/arena";
 
 export function GET(context: APIContext) {
   const site = context.site ?? new URL("https://olyno.github.io");
+  const { groups } = buildRouteGroups(challenges);
   const contributors = Array.from(
     new Set(submissions.map((s) => normalizeUser(s.owner || s.contributor)))
   ).filter(Boolean);
 
   const urls = [
     "/",
-    ...challenges.map((ch) => `/algo/${ch.algo}/`),
+    ...groups.map((g) => `/algo/${g.route}/`),
     ...contributors.map((user) => `/contributor/${user}/`),
   ];
 
