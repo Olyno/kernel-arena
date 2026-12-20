@@ -103,6 +103,25 @@ EXPECTED_TARGET_BYTES: dict[str, Any] = {
         + 2048 * 2048 * 13 // 64  # packed 13-bit dual-index stream
         + 4 * 2048 * FP32  # out
     ),
+    "moe/proteus_trellis_gemv": lambda: (
+        4 * 2048 * FP32  # x
+        + 4 * 6 * 4  # expert_ids int32
+        + 4 * 6 * FP32  # expert_wts
+        + min(64, 4 * 6)
+        * (1152 * 2048 * 4 // 16 + 2 * 1152 * 64 * FP32 + 1152 * FP32)  # w_bits + mu + sigma + kappa gather
+        + 4 * 1152 * FP32  # out
+    ),
+    "moe/vera_kbvq_epilogue": lambda: (
+        4 * 1152 * FP32  # y
+        + 4 * 2048 * FP32  # x
+        + 1152 * 8 * FP32  # u
+        + 2048 * 8 * FP32  # v
+        + min(64, 4 * 6) * (8 * FP32 + 2 * 1152 * FP32)  # d + bias + gain gather
+        + 4 * 6 * 4  # expert_ids int32
+        + 11520 * (3 * 4 + FP32)  # COO outlier triplets: expert/row/col int32 + val FP32
+        + 11 * 1024 * FP32  # thetas
+        + 4 * 1152 * FP32  # out
+    ),
     "moe/topk_router": lambda: 128 * 128 * FP32 + 128 * 8 * 2 * FP32,
     "norms/hc4_sinkhorn_rmsnorm_quant": lambda: (
         4 * 4 * 5120 * FP32
@@ -240,6 +259,29 @@ SECOND_GEOMETRY_BYTES: dict[str, Any] = {
             + 64 * (1152 * 2048 + 1152 * 2048 // 16 + 2048 * 1152 // 2 + 2048 * 1152 // 32),
         ),
     ],
+    "moe/proteus_trellis_gemv": [
+        (
+            {"num_tokens": 32, "rate2": 3, "variant": 1},
+            lambda sh: sh["num_tokens"] * 2048 * FP32
+            + sh["num_tokens"] * 6 * (4 + FP32)
+            + 64 * (1152 * 2048 * sh["rate2"] // 16 + 2 * 1152 * 64 * FP32 + 1152 * FP32)
+            + sh["num_tokens"] * 1152 * FP32,
+        ),
+    ],
+    "moe/vera_kbvq_epilogue": [
+        (
+            {"rank": 16, "nnz": 0, "rotate": 0},
+            lambda sh: 4 * 1152 * FP32
+            + 4 * 2048 * FP32
+            + 1152 * sh["rank"] * FP32
+            + 2048 * sh["rank"] * FP32
+            + min(64, 4 * 6) * (sh["rank"] * FP32 + 2 * 1152 * FP32)
+            + 4 * 6 * 4
+            + sh["nnz"] * (3 * 4 + FP32)
+            + 11 * 1024 * FP32
+            + 4 * 1152 * FP32,
+        ),
+    ],
     "gemm/nvfp4_gemm": [
         ({"M": 128}, lambda sh: 2 * (sh["M"] * 4096 * FP32) + (4096 * 4096 // 2) + (4096 * 4096 // 16) * FP32),
     ],
@@ -262,7 +304,7 @@ class LogicalTrafficTest(unittest.TestCase):
 
     def test_every_registered_spec_has_exact_accounting(self) -> None:
         self.assertEqual(set(self.entries), set(EXPECTED_TARGET_BYTES), "spec set vs expected table drifted")
-        self.assertEqual(len(EXPECTED_TARGET_BYTES), 30, "expected table must cover all registered specs")
+        self.assertEqual(len(EXPECTED_TARGET_BYTES), 32, "expected table must cover all registered specs")
         for algo_key, expected_fn in EXPECTED_TARGET_BYTES.items():
             with self.subTest(algo=algo_key):
                 self.assertEqual(bench.logical_bytes_moved(self.spec_of(algo_key)), expected_fn())

@@ -526,6 +526,16 @@ SPARSE_GATHER_TRAFFIC: dict[str, tuple[tuple[str, ...], str, Callable[[dict[str,
         "n_experts",
         lambda env: min(env["n_experts"], env["num_tokens"] * env["top_k"]),
     ),
+    "moe/proteus_trellis_gemv": (
+        ("w_bits", "mu", "sigma", "kappa"),
+        "n_experts",
+        lambda env: min(env["n_experts"], env["num_tokens"] * env["top_k"]),
+    ),
+    "moe/vera_kbvq_epilogue": (
+        ("d", "bias", "gain"),
+        "n_experts",
+        lambda env: min(env["n_experts"], env["num_tokens"] * env["top_k"]),
+    ),
     "attention/qsa_verify_sparse": (
         ("k_pages", "v_pages"),
         "n_pages",

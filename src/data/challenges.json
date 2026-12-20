@@ -1490,5 +1490,68 @@
         "champion_file": "champion.cu"
       }
     }
+  },
+  {
+    "id": "proteus_trellis_gemv",
+    "algo": "moe/proteus_trellis_gemv",
+    "issue": "CH-28",
+    "title": "Lookup-Free MUL-BAL / XOR-Trellis Routed MoE GEMV",
+    "subtitle": "Zero-Codebook Sub-2-Bit Trellis Decode",
+    "category": "moe",
+    "category_label": "Mixture of Experts",
+    "priority": "sm121_priority",
+    "metric_unit": "GB/s",
+    "geometry": {
+      "num_tokens": 4,
+      "hidden": 2048,
+      "inter": 1152,
+      "n_experts": 64,
+      "top_k": 6,
+      "groups": 64,
+      "rate2": 4,
+      "variant": 0
+    },
+    "tolerances": {
+      "max_abs_err": 0.05,
+      "rel_l2": 0.005
+    },
+    "roofline_target": "16-state shift-register compute-code decode (MUL-BAL multiplier mixing + per-group affine Gaussianizer) and XOR-parity trellis decode with curvature-weighted per-channel scale, zero codebook LUT loads.",
+    "accent": "vermilion",
+    "champion_files": {
+      "cuda_sm121": "champion.cu",
+      "cpu": "champion.c"
+    }
+  },
+  {
+    "id": "vera_kbvq_epilogue",
+    "algo": "moe/vera_kbvq_epilogue",
+    "issue": "CH-29",
+    "title": "VeRA + KBVQ-Corrected MoE Output Epilogue with Fused Givens Pre-Rotation",
+    "subtitle": "Fused Low-Rank + Drift-Corrected MoE Epilogue",
+    "category": "moe",
+    "category_label": "Mixture of Experts",
+    "priority": "sm121_priority",
+    "metric_unit": "GB/s",
+    "geometry": {
+      "num_tokens": 4,
+      "hidden": 2048,
+      "inter": 1152,
+      "n_experts": 64,
+      "top_k": 6,
+      "rank": 8,
+      "nnz": 11520,
+      "rotate": 1,
+      "rot_stages": 11
+    },
+    "tolerances": {
+      "max_abs_err": 0.05,
+      "rel_l2": 0.005
+    },
+    "roofline_target": "Butterfly Givens pre-rotation, shared-LoRA VeRA per-expert low-rank correction, KBVQ additive output-bias drift fix, FP4-grid diagonal gain, and sparse COO outlier residual in one fused epilogue.",
+    "accent": "cobalt",
+    "champion_files": {
+      "cuda_sm121": "champion.cu",
+      "cpu": "champion.c"
+    }
   }
 ]

@@ -31,6 +31,8 @@ EXPECTED_ALGORITHMS = [
     ("moe/mxfp4_eaq_moe_gemv", "sm121_priority"),
     ("moe/sym_bw16_gemv", "sm121_priority"),
     ("moe/coal4_sqrtsoftplus_router", "sm121_priority"),
+    ("moe/proteus_trellis_gemv", "sm121_priority"),
+    ("moe/vera_kbvq_epilogue", "sm121_priority"),
     ("moe/topk_router", "general"),
     ("moe/rvq_emeans_gemv", "sm121_priority"),
     ("moe/llvq_leech_gemv", "sm121_priority"),

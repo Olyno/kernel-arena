@@ -1,0 +1,152 @@
+{
+  "id": "proteus_trellis_gemv",
+  "category": "moe",
+  "title": "Lookup-Free MUL-BAL / XOR-Trellis Routed MoE GEMV",
+  "priority": "sm121_priority",
+  "summary": "Sub-2-bit trellis-coded routed MoE GEMV with zero codebook LUT loads: 16-state shift-register compute-code decode via MUL-BAL multiplier mixing with per-group affine Gaussianizer, plus an XOR-parity trellis decoder with curvature-weighted per-channel scale.",
+  "shapes": {
+    "target": {
+      "num_tokens": 4,
+      "hidden": 2048,
+      "inter": 1152,
+      "n_experts": 64,
+      "top_k": 6,
+      "groups": 64,
+      "rate2": 4,
+      "variant": 0
+    },
+    "verify": {
+      "num_tokens": 2,
+      "hidden": 128,
+      "inter": 32,
+      "n_experts": 8,
+      "top_k": 2,
+      "groups": 4,
+      "rate2": 4,
+      "variant": 0
+    }
+  },
+  "seed": 7409,
+  "bytes_moved_target": 28473536,
+  "tolerances": {
+    "max_abs_err": 0.05,
+    "rel_l2": 0.005
+  },
+  "metric_unit": "GB/s",
+  "c_abi": {
+    "symbol": "proteus_trellis_gemv_run",
+    "args": [
+      {
+        "name": "num_tokens",
+        "type": "int"
+      },
+      {
+        "name": "hidden",
+        "type": "int"
+      },
+      {
+        "name": "inter",
+        "type": "int"
+      },
+      {
+        "name": "n_experts",
+        "type": "int"
+      },
+      {
+        "name": "top_k",
+        "type": "int"
+      },
+      {
+        "name": "groups",
+        "type": "int"
+      },
+      {
+        "name": "rate2",
+        "type": "int"
+      },
+      {
+        "name": "variant",
+        "type": "int"
+      },
+      {
+        "name": "x",
+        "type": "float*",
+        "len_expr": "num_tokens*hidden",
+        "init": {
+          "kind": "uniform",
+          "low": -0.5,
+          "high": 0.5
+        }
+      },
+      {
+        "name": "w_bits",
+        "type": "uint8*",
+        "len_expr": "n_experts*inter*hidden*rate2/16",
+        "init": {
+          "kind": "randint",
+          "low": 0,
+          "high": 255
+        }
+      },
+      {
+        "name": "mu",
+        "type": "float*",
+        "len_expr": "n_experts*inter*groups",
+        "init": {
+          "kind": "uniform",
+          "low": -1.0,
+          "high": 1.0
+        }
+      },
+      {
+        "name": "sigma",
+        "type": "float*",
+        "len_expr": "n_experts*inter*groups",
+        "init": {
+          "kind": "uniform",
+          "low": 0.05,
+          "high": 1.0
+        }
+      },
+      {
+        "name": "kappa",
+        "type": "float*",
+        "len_expr": "n_experts*inter",
+        "init": {
+          "kind": "uniform",
+          "low": 0.25,
+          "high": 1.5
+        }
+      },
+      {
+        "name": "expert_ids",
+        "type": "int32*",
+        "len_expr": "num_tokens*top_k",
+        "init": {
+          "kind": "mod_range",
+          "mod": "n_experts"
+        }
+      },
+      {
+        "name": "expert_wts",
+        "type": "float*",
+        "len_expr": "num_tokens*top_k",
+        "init": {
+          "kind": "uniform",
+          "low": 0.05,
+          "high": 0.4
+        }
+      },
+      {
+        "name": "out",
+        "type": "float*",
+        "role": "output",
+        "len_expr": "num_tokens*inter"
+      }
+    ]
+  },
+  "target_backends": [
+    "cuda_sm121",
+    "cpu"
+  ]
+}

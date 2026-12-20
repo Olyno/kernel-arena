@@ -1,0 +1,215 @@
+{
+  "id": "vera_kbvq_epilogue",
+  "category": "moe",
+  "title": "VeRA + KBVQ-Corrected MoE Output Epilogue with Fused Givens Pre-Rotation",
+  "priority": "sm121_priority",
+  "summary": "Fused routed-MoE output epilogue: optional butterfly Givens pre-rotation of the activation, shared-LoRA VeRA per-expert low-rank correction (shared U/V, tiny per-expert scaling vector), KBVQ per-expert additive output-bias correction across the summed top-k experts, FP4-grid diagonal output gain, and sparse COO outlier residual accumulation.",
+  "shapes": {
+    "target": {
+      "num_tokens": 4,
+      "hidden": 2048,
+      "inter": 1152,
+      "n_experts": 64,
+      "top_k": 6,
+      "rank": 8,
+      "nnz": 11520,
+      "rotate": 1,
+      "rot_stages": 11
+    },
+    "verify": {
+      "num_tokens": 2,
+      "hidden": 128,
+      "inter": 32,
+      "n_experts": 8,
+      "top_k": 2,
+      "rank": 8,
+      "nnz": 64,
+      "rotate": 1,
+      "rot_stages": 7
+    }
+  },
+  "seed": 8617,
+  "bytes_moved_target": 623456,
+  "tolerances": {
+    "max_abs_err": 0.05,
+    "rel_l2": 0.005
+  },
+  "metric_unit": "GB/s",
+  "c_abi": {
+    "symbol": "vera_kbvq_epilogue_run",
+    "args": [
+      {
+        "name": "num_tokens",
+        "type": "int"
+      },
+      {
+        "name": "hidden",
+        "type": "int"
+      },
+      {
+        "name": "inter",
+        "type": "int"
+      },
+      {
+        "name": "n_experts",
+        "type": "int"
+      },
+      {
+        "name": "top_k",
+        "type": "int"
+      },
+      {
+        "name": "rank",
+        "type": "int"
+      },
+      {
+        "name": "nnz",
+        "type": "int"
+      },
+      {
+        "name": "rotate",
+        "type": "int"
+      },
+      {
+        "name": "rot_stages",
+        "type": "int"
+      },
+      {
+        "name": "y",
+        "type": "float*",
+        "len_expr": "num_tokens*inter",
+        "init": {
+          "kind": "uniform",
+          "low": -0.5,
+          "high": 0.5
+        }
+      },
+      {
+        "name": "x",
+        "type": "float*",
+        "len_expr": "num_tokens*hidden",
+        "init": {
+          "kind": "uniform",
+          "low": -0.5,
+          "high": 0.5
+        }
+      },
+      {
+        "name": "u",
+        "type": "float*",
+        "len_expr": "inter*rank",
+        "init": {
+          "kind": "uniform",
+          "low": -0.25,
+          "high": 0.25
+        }
+      },
+      {
+        "name": "v",
+        "type": "float*",
+        "len_expr": "hidden*rank",
+        "init": {
+          "kind": "uniform",
+          "low": -0.25,
+          "high": 0.25
+        }
+      },
+      {
+        "name": "d",
+        "type": "float*",
+        "len_expr": "n_experts*rank",
+        "init": {
+          "kind": "uniform",
+          "low": -1.0,
+          "high": 1.0
+        }
+      },
+      {
+        "name": "bias",
+        "type": "float*",
+        "len_expr": "n_experts*inter",
+        "init": {
+          "kind": "uniform",
+          "low": -0.1,
+          "high": 0.1
+        }
+      },
+      {
+        "name": "gain",
+        "type": "float*",
+        "len_expr": "n_experts*inter",
+        "init": {
+          "kind": "uniform",
+          "low": 0.5,
+          "high": 1.5
+        }
+      },
+      {
+        "name": "expert_ids",
+        "type": "int32*",
+        "len_expr": "num_tokens*top_k",
+        "init": {
+          "kind": "mod_range",
+          "mod": "n_experts"
+        }
+      },
+      {
+        "name": "ot_expert",
+        "type": "int32*",
+        "len_expr": "nnz",
+        "init": {
+          "kind": "mod_range",
+          "mod": "n_experts"
+        }
+      },
+      {
+        "name": "ot_row",
+        "type": "int32*",
+        "len_expr": "nnz",
+        "init": {
+          "kind": "mod_range",
+          "mod": "inter"
+        }
+      },
+      {
+        "name": "ot_col",
+        "type": "int32*",
+        "len_expr": "nnz",
+        "init": {
+          "kind": "mod_range",
+          "mod": "hidden"
+        }
+      },
+      {
+        "name": "ot_val",
+        "type": "float*",
+        "len_expr": "nnz",
+        "init": {
+          "kind": "uniform",
+          "low": -0.25,
+          "high": 0.25
+        }
+      },
+      {
+        "name": "thetas",
+        "type": "float*",
+        "len_expr": "rot_stages*hidden/2",
+        "init": {
+          "kind": "uniform",
+          "low": -0.6,
+          "high": 0.6
+        }
+      },
+      {
+        "name": "out",
+        "type": "float*",
+        "role": "output",
+        "len_expr": "num_tokens*inter"
+      }
+    ]
+  },
+  "target_backends": [
+    "cuda_sm121",
+    "cpu"
+  ]
+}
