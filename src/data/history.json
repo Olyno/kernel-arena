@@ -2417,5 +2417,35 @@
     "owner": "Olyno",
     "pr_number": 0,
     "origin": "internal"
+  },
+  {
+    "date": "2026-12-20",
+    "label": "SM121 (DGX Spark GB10) spec/markov_draft_tree (New Backend Target)",
+    "backend": "cuda_sm121",
+    "category": "spec",
+    "priority": "sm121_priority",
+    "algo": "spec/markov_draft_tree",
+    "challenge": "markov_draft_tree",
+    "speedup_x": 1.0,
+    "gain_label": "Baseline",
+    "contributor": "@Olyno",
+    "owner": "Olyno",
+    "pr_number": 0,
+    "origin": "internal"
+  },
+  {
+    "date": "2026-12-20",
+    "label": "SM121 (DGX Spark GB10) norms/sandwich_norm_pdl (New Backend Target)",
+    "backend": "cuda_sm121",
+    "category": "norms",
+    "priority": "sm121_priority",
+    "algo": "norms/sandwich_norm_pdl",
+    "challenge": "sandwich_norm_pdl",
+    "speedup_x": 1.0,
+    "gain_label": "Baseline",
+    "contributor": "@Olyno",
+    "owner": "Olyno",
+    "pr_number": 0,
+    "origin": "internal"
   }
 ]

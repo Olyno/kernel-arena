@@ -63,22 +63,27 @@ python3 scripts/bench.py \
 A run that passes verification with a reproduced speedup (`>= 1.001x` vs the current
 champion) is flagged `NEW_CHAMPION` by CI and replaces the champion file on merge.
 
-## Add a new algorithm
+## Add, benchmark, and compare a new algorithm
 
 ```bash
-python3 scripts/new_algorithm.py \
+# 1. Scaffold, auto-register in src/data/challenges.json, and CPU-check
+python3 scripts/arena.py add \
   --category attention \
   --id zen_qsa \
   --title "Zen QSA Attention" \
   --priority sm121_priority \
   --backends cuda_sm121 rocm
+
+# 2. Benchmark (champion by default) and record into leaderboard JSON
+python3 scripts/arena.py bench attention/zen_qsa --backend cuda_sm121 --record
+
+# 3. Compare variants on a route or multiple algorithms side-by-side
+python3 scripts/arena.py compare attention/zen_qsa
+python3 scripts/arena.py doctor
 ```
 
-This scaffolds only kernel-language files (`spec.json`, a CPU oracle, one champion per
-requested backend). Fill in your kernels, register a card in `src/data/challenges.json`,
-then verify with `python3 scripts/bench.py --sync-check` and
-`python3 -m unittest discover -s tests`. See [`ADD_ALGORITHM.md`](ADD_ALGORITHM.md) for
-the full guide.
+Use `python3 scripts/arena.py sync` after updating `spec.json` metadata. See
+[`ADD_ALGORITHM.md`](ADD_ALGORITHM.md) for the full guide.
 
 ## spec.json notes
 

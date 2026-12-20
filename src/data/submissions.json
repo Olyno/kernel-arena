@@ -4678,5 +4678,63 @@
     ],
     "date": "2026-12-20",
     "notes": "Live SM121 verification baseline (0 PTX spills across all 3 kernels)"
+  },
+  {
+    "id": "sub-164",
+    "algo": "spec/markov_draft_tree",
+    "challenge": "markov_draft_tree",
+    "category": "spec",
+    "priority": "sm121_priority",
+    "backend": "cuda_sm121",
+    "hardware": "SM121 (DGX Spark GB10)",
+    "kernel_file": "algorithms/spec/markov_draft_tree/backends/cuda_sm121/champion.cu",
+    "contributor": "@Olyno",
+    "owner": "Olyno",
+    "pr_number": 0,
+    "pr_url": "https://github.com/Olyno/kernel-arena",
+    "origin": "internal",
+    "latency_us": 121.25,
+    "throughput": "0.1 GB/s",
+    "speedup_x": 1.0,
+    "gain_label": "Baseline",
+    "max_abs_err": 0.0,
+    "rel_l2": 0.0,
+    "is_champion": true,
+    "badges": [
+      "CHAMPION",
+      "FIRST-ON-ARCH",
+      "SM121-PRIORITY"
+    ],
+    "date": "2026-12-20",
+    "notes": "Live cuda_sm121 verification baseline (0 PTX spills)"
+  },
+  {
+    "id": "sub-165",
+    "algo": "norms/sandwich_norm_pdl",
+    "challenge": "sandwich_norm_pdl",
+    "category": "norms",
+    "priority": "sm121_priority",
+    "backend": "cuda_sm121",
+    "hardware": "SM121 (DGX Spark GB10)",
+    "kernel_file": "algorithms/norms/sandwich_norm_pdl/backends/cuda_sm121/champion.cu",
+    "contributor": "@Olyno",
+    "owner": "Olyno",
+    "pr_number": 0,
+    "pr_url": "https://github.com/Olyno/kernel-arena",
+    "origin": "internal",
+    "latency_us": 6.88,
+    "throughput": "224.4 GB/s",
+    "speedup_x": 1.0,
+    "gain_label": "Baseline",
+    "max_abs_err": 3.6e-07,
+    "rel_l2": 9e-08,
+    "is_champion": true,
+    "badges": [
+      "CHAMPION",
+      "FIRST-ON-ARCH",
+      "SM121-PRIORITY"
+    ],
+    "date": "2026-12-20",
+    "notes": "Live cuda_sm121 verification baseline (0 PTX spills)"
   }
 ]

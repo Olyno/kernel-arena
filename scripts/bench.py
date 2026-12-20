@@ -1595,7 +1595,8 @@ def generate_cuda_runner_source(
         "    int dev_count = 0;",
         "    cudaError_t err = cudaSuccess;",
         "    cudaStream_t stream = nullptr;",
-        "    size_t h_off = 0;",
+        "    uint8_t* parity_bytes = reinterpret_cast<uint8_t*>(parity_out);",
+        "    size_t h_byte_off = 0;",
         "    (void)init_mod_vals;",
     ]
     plines.extend(_cuda_dev_ptr_lines(ptr_args))
@@ -1624,9 +1625,10 @@ def generate_cuda_runner_source(
             plines.extend([
                 "    {",
                 f"        const size_t cnt = static_cast<size_t>(elem_counts[{p_idx}]);",
-                f"        err = cudaMemcpyAsync(parity_out + h_off, d_{arg_idx}, cnt * {elem_sz}, cudaMemcpyDeviceToHost, stream);",
+                f"        const size_t nbytes = cnt * {elem_sz};",
+                f"        err = cudaMemcpyAsync(parity_bytes + h_byte_off, d_{arg_idx}, nbytes, cudaMemcpyDeviceToHost, stream);",
                 f'        if (err != cudaSuccess) {{ rc = arena_record_err(err, "parityMemcpyD2H({arg["name"]})", err_buf, err_buf_len); goto cleanup; }}',
-                "        h_off += cnt;",
+                "        h_byte_off += nbytes;",
                 "    }",
             ])
     plines.extend([
@@ -2024,10 +2026,14 @@ def execute_cuda_parity(
     kernel, so a mutating kernel cannot corrupt caller state or later replays.
     """
     arg_specs = spec.get("c_abi", {}).get("args", [])
+    shape_env = dict(parity_shape)
     out_elems = 0
+    out_bytes = 0
     for arg in arg_specs:
         if arg.get("role") == "output":
-            out_elems += eval_len_expr(arg["len_expr"], dict(parity_shape))
+            cnt = eval_len_expr(arg["len_expr"], shape_env)
+            out_elems += cnt
+            out_bytes += cnt * ABI_ITEM_BYTES.get(arg.get("type", "float*"), 4)
 
     try:
         lib = ctypes.CDLL(str(so_path))
@@ -2061,7 +2067,8 @@ def execute_cuda_parity(
     scalar_vals, elem_counts, init_mod_vals = _build_bench_shape_params(spec, dict(parity_shape))
     p_counts_arr = (ctypes.c_uint64 * len(elem_counts))(*elem_counts)
     p_mods_arr = (ctypes.c_longlong * len(init_mod_vals))(*init_mod_vals)
-    parity_buf = (ctypes.c_float * max(1, out_elems))()
+    n_floats = max(1, (out_bytes + 3) // 4)
+    parity_buf = (ctypes.c_float * n_floats)()
     err_buf = ctypes.create_string_buffer(512)
     rc = parity_fn(
         *scalar_vals,
@@ -2085,12 +2092,13 @@ def execute_cuda_parity(
     if rc != 0:
         return {"device_available": True, "ok": False, "runtime_error": True, "reason": reason}
 
-    raw = bytes(parity_buf)[: out_elems * 4]
+    raw = bytes(parity_buf)[:out_bytes]
     return {
         "device_available": True,
         "ok": True,
         "raw": raw,
         "out_elems": out_elems,
+        "out_bytes": out_bytes,
         "out_sha256": hashlib.sha256(raw).hexdigest(),
         "reason": "ok",
     }
@@ -2127,6 +2135,26 @@ def _first_nonfinite(raw: bytes) -> int:
         j = i * 4
         if (raw[j + 3] == 0x7F or raw[j + 3] == 0xFF) and (raw[j + 2] & 0x80):
             return i
+    return -1
+
+
+def _first_nonfinite_for_spec(raw: bytes, spec: dict[str, Any], shape: dict[str, Any]) -> int:
+    """Check only float* output buffers for Inf/NaN; skip integer/byte outputs."""
+    byte_off = 0
+    elem_off = 0
+    shape_env = dict(shape)
+    for arg in spec.get("c_abi", {}).get("args", []):
+        if arg.get("role") != "output":
+            continue
+        atype = arg.get("type", "float*")
+        cnt = eval_len_expr(arg["len_expr"], shape_env)
+        nbytes = cnt * ABI_ITEM_BYTES.get(atype, 4)
+        if atype == "float*":
+            bad = _first_nonfinite(raw[byte_off : byte_off + nbytes])
+            if bad >= 0:
+                return elem_off + bad
+        byte_off += nbytes
+        elem_off += cnt
     return -1
 
 
@@ -2204,7 +2232,7 @@ def run_dispatch_parity_gate(
 
     if champ_so is None:
         if require_finite:
-            bad = _first_nonfinite(cand_first["raw"])
+            bad = _first_nonfinite_for_spec(cand_first["raw"], spec, parity_shape)
             if bad >= 0:
                 gate["status"] = "nonfinite_output"
                 gate["reason"] = (
@@ -2247,7 +2275,7 @@ def run_dispatch_parity_gate(
         )
         return gate
     if require_finite:
-        bad = _first_nonfinite(champ_first["raw"])
+        bad = _first_nonfinite_for_spec(champ_first["raw"], spec, parity_shape)
         if bad >= 0:
             gate["status"] = "nonfinite_output"
             gate["reason"] = (
@@ -2323,20 +2351,19 @@ def compile_gpu_kernel(
 def measure_median_us(
     fn: Callable[[Any], Any], inputs: Any, warmup: int, iters: int
 ) -> tuple[float, list[float]]:
-    out: Any = []
+    first_out: Any = None
     for _ in range(max(1, warmup)):
         out = fn(inputs)
+        if first_out is None:
+            materialize = getattr(out, "materialize", None)
+            first_out = materialize() if materialize is not None else list(out)
     samples_us: list[float] = []
     for _ in range(max(1, iters)):
         t0 = time.perf_counter_ns()
-        out = fn(inputs)
+        fn(inputs)
         t1 = time.perf_counter_ns()
         samples_us.append((t1 - t0) / 1000.0)
-    materialize = getattr(out, "materialize", None)
-    if materialize is not None:
-        # Output conversion outside the timed interval (deferred CPU runner results).
-        out = materialize()
-    return float(statistics.median(samples_us)), [float(v) for v in out]
+    return float(statistics.median(samples_us)), [float(v) for v in first_out]
 
 
 def compute_errors(candidate: Any, reference: Any) -> tuple[bool, float, float, str]:
@@ -2423,7 +2450,8 @@ def _load_or_run_oracle(
     oracle_cache_bin: Path | None = None
     if cache_dir is not None:
         key_payload = (
-            oracle_c_path.read_bytes()
+            b"v2|"
+            + oracle_c_path.read_bytes()
             + b"|"
             + json.dumps(
                 {"verify": spec.get("shapes", {}).get("verify", {}), "seed": spec.get("seed", 4201)},
@@ -2946,6 +2974,36 @@ def run_sync_check(arena_root: Path = ARENA_ROOT, repo_root: Path = REPO_ROOT) -
             if logical_bytes <= 0:
                 errors.append(f"{algo_name}: logical traffic accounting produced {logical_bytes} bytes")
 
+        shapes = spec.get("shapes", {})
+        verify_shape = shapes.get("verify", {})
+        target_shape = shapes.get("bench") or shapes.get("target") or {}
+        for arg in spec.get("c_abi", {}).get("args", []):
+            if arg.get("type") in ("int", "float"):
+                sname = arg["name"]
+                if sname not in verify_shape:
+                    errors.append(f"{algo_name}: scalar arg '{sname}' missing from shapes.verify")
+                if sname not in target_shape:
+                    errors.append(f"{algo_name}: scalar arg '{sname}' missing from shapes.target/bench")
+
+    algo_names = {entry["algo"] for entry in algos}
+    for entry in algos:
+        spec_route = str(entry["spec"].get("route", "")).strip()
+        if spec_route and spec_route not in algo_names:
+            errors.append(f"{entry['algo']}: spec route '{spec_route}' does not match any discovered algorithm")
+
+    challenges_path = arena_root / "src" / "data" / "challenges.json"
+    if challenges_path.is_file():
+        catalog = json.loads(challenges_path.read_text(encoding="utf-8"))
+        catalog_algos = {str(ch.get("algo", "")).strip() for ch in catalog}
+        for missing in sorted(algo_names - catalog_algos):
+            errors.append(f"{missing}: missing entry in src/data/challenges.json (run scripts/arena.py sync)")
+        for orphan in sorted(catalog_algos - algo_names):
+            errors.append(f"{orphan}: orphan entry in src/data/challenges.json (no algorithms/{orphan}/spec.json)")
+        for ch in catalog:
+            route = str(ch.get("route", "")).strip()
+            if route and route not in algo_names:
+                errors.append(f"{ch.get('algo', ch.get('id'))}: challenges.json route '{route}' does not match any discovered algorithm")
+
     return {
         "ok": len(errors) == 0,
         "algorithm_count": len(algos),
@@ -3204,6 +3262,10 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--full-sync", action="store_true", help="Force full directory rsync before remote execution")
     parser.add_argument("--output", type=Path, default=None, help="Optional JSON output file path")
     parser.add_argument("--strict", action="store_true", help="Exit non-zero if verification fails")
+    parser.add_argument("--record", action="store_true", help="Record passing results into src/data/*.json")
+    parser.add_argument("--contributor", default="@Olyno", help="Contributor handle for --record")
+    parser.add_argument("--owner", default="Olyno", help="Owner handle for --record")
+    parser.add_argument("--model", default=None, help="Optional model label for --record")
     parser.add_argument(
         "--strict-kernel-lang",
         action="store_true",
@@ -3277,6 +3339,18 @@ def main(argv: list[str] | None = None) -> int:
             jobs=args.jobs,
         )
         payload = json.dumps(batch_report, indent=2)
+        if args.record:
+            import arena as arena_cli
+
+            for item in batch_report["results"]:
+                if item.get("passed"):
+                    arena_cli.record_benchmark_result(
+                        item,
+                        arena_root=ARENA_ROOT,
+                        contributor=args.contributor,
+                        owner=args.owner,
+                        model=args.model,
+                    )
         if args.output:
             args.output.parent.mkdir(parents=True, exist_ok=True)
             args.output.write_text(payload + "\n", encoding="utf-8")
@@ -3346,6 +3420,16 @@ def main(argv: list[str] | None = None) -> int:
         ]
 
     payload = json.dumps(result, indent=2)
+    if args.record and result.get("passed"):
+        import arena as arena_cli
+
+        arena_cli.record_benchmark_result(
+            result,
+            arena_root=ARENA_ROOT,
+            contributor=args.contributor,
+            owner=args.owner,
+            model=args.model,
+        )
     if args.output:
         args.output.parent.mkdir(parents=True, exist_ok=True)
         args.output.write_text(payload + "\n", encoding="utf-8")

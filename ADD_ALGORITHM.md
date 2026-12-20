@@ -48,27 +48,31 @@ The full lifecycle for any contribution:
 3. Open a PR containing the submission file. Nothing else is required - the CI report
    shows the verdict, latency, throughput, and gain vs the current champion.
 
-## Option B: Scope a new algorithm
+## Option B: Add a new algorithm (3 commands)
 
 ```bash
-python3 scripts/new_algorithm.py \
+# 1. Scaffold, auto-register in challenges.json, and verify the CPU oracle
+python3 scripts/arena.py add \
   --category attention \
   --id zen_qsa \
   --title "Zen QSA Attention" \
+  --route attention/qsa_decode \
   --priority sm121_priority \
   --backends cuda_sm121 rocm
+
+# 2. Fill in shapes/tolerances/c_abi in spec.json, CPU oracle, and GPU kernel,
+#    then benchmark and record the baseline in one command:
+python3 scripts/arena.py bench attention/zen_qsa --backend cuda_sm121 --record
+
+# 3. Compare against other variants on the same route (or any list of algorithms):
+python3 scripts/arena.py compare attention/zen_qsa
 ```
 
-This creates only kernel-language files (`spec.json`, `backends/cpu/champion.c`, plus a
-`champion.<ext>` per requested backend) - zero Python templates. Then:
-
-1. Define the geometry in `spec.json`: `shapes` (target + verify), `tolerances`,
-   `c_abi` argument list, `target_backends`.
-2. Implement the CPU oracle (`backends/cpu/champion.c`) first - it is the ground truth
-   every backend is verified against - then the GPU champions.
-3. Register a card in `src/data/challenges.json` so the leaderboard shows it.
-4. Validate: `python3 scripts/bench.py --sync-check` and
-   `python3 -m unittest discover -s tests -v`.
+`--route` is optional and groups variants onto an existing canonical leaderboard page.
+Use `python3 scripts/arena.py sync` to reconcile `src/data/challenges.json` after
+editing `spec.json`, and `python3 scripts/arena.py doctor` to verify layout, catalog
+sync, and SM121 baseline coverage. `scripts/new_algorithm.py` remains available and
+also auto-registers by default (`--no-register` opts out).
 
 `engine_sources` in `spec.json` is optional bookkeeping metadata pointing at files in a
 downstream project; the arena never syncs from it, and standalone clones skip its path

@@ -99,7 +99,7 @@ class TestArenaPolicyAndSync(unittest.TestCase):
     def test_sync_check_passes_for_all_20_engine_algorithms(self) -> None:
         report = bench.run_sync_check(ARENA_ROOT, REPO_ROOT)
         self.assertTrue(report["ok"], f"sync-check errors: {report['errors']}")
-        self.assertEqual(report["algorithm_count"], len(EXPECTED_ALGORITHMS))
+        self.assertGreaterEqual(report["algorithm_count"], len(EXPECTED_ALGORITHMS))
 
     def test_zero_python_files_in_algorithms_or_submissions(self) -> None:
         py_in_algos = list((ARENA_ROOT / "algorithms").rglob("*.py"))
@@ -110,15 +110,18 @@ class TestArenaPolicyAndSync(unittest.TestCase):
     def test_discovery_matches_expected_20_algorithms_and_engine_sources(self) -> None:
         discovered = bench.discover_algorithms(ARENA_ROOT)
         algo_map = {entry["algo"]: entry for entry in discovered}
-        self.assertEqual(len(algo_map), len(EXPECTED_ALGORITHMS))
+        self.assertGreaterEqual(len(algo_map), len(EXPECTED_ALGORITHMS))
         engine_tree_present = (REPO_ROOT / "engine").is_dir()
 
         for algo_path, expected_priority in EXPECTED_ALGORITHMS:
             with self.subTest(algo=algo_path):
                 self.assertIn(algo_path, algo_map)
-                entry = algo_map[algo_path]
+                self.assertEqual(algo_map[algo_path]["spec"]["priority"], expected_priority)
+
+        for algo_path, entry in algo_map.items():
+            with self.subTest(algo=algo_path):
                 spec = entry["spec"]
-                self.assertEqual(spec["priority"], expected_priority)
+                self.assertIn(spec["priority"], ("sm121_priority", "general"))
                 if engine_tree_present:
                     for rel in spec.get("engine_sources", []):
                         self.assertTrue((REPO_ROOT / rel).exists(), f"{algo_path}: missing {rel}")
@@ -156,9 +159,11 @@ class TestAllTwentyCpuChampions(unittest.TestCase):
     def test_all_20_cpu_champions_compile_and_pass_head_to_head(self) -> None:
         if not (shutil.which("gcc") or shutil.which("clang")):
             self.skipTest("No C compiler installed")
-        for algo_path, expected_priority in EXPECTED_ALGORITHMS:
+        expected_priorities = dict(EXPECTED_ALGORITHMS)
+        for entry in bench.discover_algorithms(ARENA_ROOT):
+            algo_path = entry["algo"]
             with self.subTest(algo=algo_path):
-                c_champ = ARENA_ROOT / "algorithms" / algo_path / "backends" / "cpu" / "champion.c"
+                c_champ = entry["dir"] / "backends" / "cpu" / "champion.c"
                 res = bench.run_benchmark(
                     algo_id=algo_path,
                     submission_path=c_champ,
@@ -170,7 +175,8 @@ class TestAllTwentyCpuChampions(unittest.TestCase):
                 )
                 self.assertTrue(res["passed"], f"{algo_path} champion.c failed: {res['reason']}")
                 self.assertEqual(res["exec_mode"], "c_native_head_to_head")
-                self.assertEqual(res["priority"], expected_priority)
+                if algo_path in expected_priorities:
+                    self.assertEqual(res["priority"], expected_priorities[algo_path])
                 self.assertLessEqual(res["max_abs_err"], res["tolerances"]["max_abs_err"])
                 self.assertLessEqual(res["rel_l2"], res["tolerances"]["rel_l2"])
 
@@ -651,7 +657,7 @@ class TestCiBot(unittest.TestCase):
 class TestCudaRunnerAndSpillPolicy(unittest.TestCase):
     def test_cuda_runner_generation_and_bench_params_for_all_20_algos(self) -> None:
         discovered = bench.discover_algorithms(ARENA_ROOT)
-        self.assertEqual(len(discovered), len(EXPECTED_ALGORITHMS))
+        self.assertGreaterEqual(len(discovered), len(EXPECTED_ALGORITHMS))
 
         stub_hdr = (
             "#pragma once\n#include <stddef.h>\n"

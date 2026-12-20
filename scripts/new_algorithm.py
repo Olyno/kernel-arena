@@ -132,6 +132,8 @@ def scaffold_algorithm(
     backends: list[str] | None = None,
     engine_sources: list[str] | None = None,
     arena_root: Path = ARENA_ROOT,
+    route: str | None = None,
+    register: bool = True,
 ) -> Path:
     cat = _validate_ident(category, "category")
     aid = _validate_ident(algo_id, "id")
@@ -151,6 +153,18 @@ def scaffold_algorithm(
     symbol = f"{aid}_run"
     target_backends = req_backends + ["cpu"]
 
+    c_abi: dict[str, object] = {
+        "symbol": symbol,
+        "args": [
+            {"name": "batch", "type": "int"},
+            {"name": "N", "type": "int"},
+            {"name": "x", "type": "float*", "len_expr": "batch*N", "init": {"kind": "uniform", "low": -1.0, "high": 1.0}},
+            {"name": "out", "type": "float*", "role": "output", "len_expr": "batch*N"},
+        ],
+    }
+    if any(b in ("cuda_sm121", "cuda") for b in req_backends):
+        c_abi["cuda_symbol"] = f"{aid}_cuda_launch"
+
     spec = {
         "id": aid,
         "category": cat,
@@ -167,16 +181,10 @@ def scaffold_algorithm(
         "tolerances": {"max_abs_err": 0.0001, "rel_l2": 0.0001},
         "metric_unit": metric_unit,
         "target_backends": target_backends,
-        "c_abi": {
-            "symbol": symbol,
-            "args": [
-                {"name": "batch", "type": "int"},
-                {"name": "N", "type": "int"},
-                {"name": "x", "type": "float*", "len_expr": "batch*N", "init": {"kind": "uniform", "low": -1.0, "high": 1.0}},
-                {"name": "out", "type": "float*", "role": "output", "len_expr": "batch*N"},
-            ],
-        },
+        "c_abi": c_abi,
     }
+    if route:
+        spec["route"] = route.strip()
 
     champion_c = f"""/* Geometry-generic C99 champion & oracle for {cat}/{aid} ({title}). */
 void {symbol}(
@@ -204,6 +212,11 @@ void {symbol}(
     for path, content in files.items():
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(content, encoding="utf-8")
+
+    if register and (arena_root / "src" / "data" / "challenges.json").is_file():
+        import arena as arena_cli
+
+        arena_cli.sync_catalog(arena_root)
 
     return algo_dir
 
@@ -233,6 +246,16 @@ def main(argv: list[str] | None = None) -> int:
         default=[],
         help="Optional engine/ source file paths mapped to this algorithm",
     )
+    parser.add_argument(
+        "--route",
+        default=None,
+        help="Optional canonical route (<category>/<primary_id>) for grouping variants",
+    )
+    parser.add_argument(
+        "--no-register",
+        action="store_true",
+        help="Skip auto-registering the algorithm in src/data/challenges.json",
+    )
     parser.add_argument("--root", type=Path, default=ARENA_ROOT, help="Arena root directory")
     args = parser.parse_args(argv)
 
@@ -246,6 +269,8 @@ def main(argv: list[str] | None = None) -> int:
         backends=args.backends,
         engine_sources=args.engine_sources,
         arena_root=args.root,
+        route=args.route,
+        register=not args.no_register,
     )
     print(f"Scaffolded kernel-language algorithm at {algo_dir}")
     return 0

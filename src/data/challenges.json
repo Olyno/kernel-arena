@@ -1207,8 +1207,8 @@
       "tile_tokens": 32
     },
     "tolerances": {
-      "max_abs_err": 0.001,
-      "rel_l2": 0.001
+      "max_abs_err": 0.0005,
+      "rel_l2": 0.0005
     },
     "roofline_target": "Tiled Streaming Online Softmax",
     "accent": "vermilion",
@@ -2010,8 +2010,8 @@
       "H": 4096
     },
     "tolerances": {
-      "max_abs_err": 0.0005,
-      "rel_l2": 0.0005
+      "max_abs_err": 0.0002,
+      "rel_l2": 0.0002
     },
     "roofline_target": "One CTA per row caches both norm weight vectors in registers before cudaGridDependencySynchronize, triggers programmatic completion early, reduces with zero atomics for bit-identical row independence, and packs RNE BF16 inline.",
     "accent": "emerald",
@@ -2019,7 +2019,15 @@
       "cuda_sm121": "champion.cu",
       "cpu": "champion.c"
     },
-    "route": "norms/rmsnorm_rope"
+    "route": "norms/rmsnorm_rope",
+    "baselines": {
+      "cuda_sm121": {
+        "hardware": "SM121 (DGX Spark GB10)",
+        "latency_us": 6.88,
+        "throughput": "224.4 GB/s",
+        "champion_file": "algorithms/norms/sandwich_norm_pdl/backends/cuda_sm121/champion.cu"
+      }
+    }
   },
   {
     "id": "markov_draft_tree",
@@ -2047,7 +2055,15 @@
       "cuda_sm121": "champion.cu",
       "cpu": "champion.c"
     },
-    "route": "spec/dflash2_dspine"
+    "route": "spec/dflash2_dspine",
+    "baselines": {
+      "cuda_sm121": {
+        "hardware": "SM121 (DGX Spark GB10)",
+        "latency_us": 121.25,
+        "throughput": "0.1 GB/s",
+        "champion_file": "algorithms/spec/markov_draft_tree/backends/cuda_sm121/champion.cu"
+      }
+    }
   },
   {
     "id": "adaptive_layer_gate",
