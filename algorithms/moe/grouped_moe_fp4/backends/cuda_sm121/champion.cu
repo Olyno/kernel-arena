@@ -6,6 +6,8 @@
 #include <math.h>
 #include <stdint.h>
 
+#include "fused_swiglu_finalize.cuh"
+
 namespace {
 
 static constexpr int kMaxGmoeActFloats = 256 * 1024;
