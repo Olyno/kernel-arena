@@ -229,6 +229,8 @@ __global__ void __launch_bounds__(256, 2) hyper_mixer_down_silu_fb(
     }
 }
 
+#include "hyper_inject_residual_norm.cuh"
+
 }  // namespace
 
 extern "C" void hyper_mixer_cuda_launch(
@@ -258,4 +260,32 @@ extern "C" void hyper_mixer_cuda_launch(
     hyper_mixer_down_silu_fb<<<dim3((low_rank + 7) / 8, rows), 256, 0, stream>>>(
         rows, hc * hidden_size, low_rank, 1.0f / static_cast<float>(hc),
         g_hm_normed_fb, down_w, out);
+}
+
+extern "C" void hyper_inject_residual_norm_cuda_launch(
+    int rows, int hc, int H, float eps, int unit_offset, int apply_sigmoid,
+    const float* hidden, const float* block_out, const float* inject_w,
+    const float* mix_w, const float* norm_w, float* hidden_out, float* norm_out,
+    cudaStream_t stream
+) {
+    if (rows <= 0 || hc <= 0 || H <= 0) return;
+
+    const uintptr_t align_bits =
+        (uintptr_t)hidden | (uintptr_t)block_out | (uintptr_t)hidden_out | (uintptr_t)norm_out |
+        (norm_w ? (uintptr_t)norm_w : 0u);
+    if ((align_bits & 15u) == 0u && (H & 3) == 0 && hc <= 8 && H <= 8192) {
+        const int n4 = H >> 2;
+        int threads = n4 >= 256 ? 256 : ((n4 + 31) & ~31);
+        if (threads < 32) threads = 32;
+        hyper_inject_residual_norm_f4_kernel<<<rows, threads, H * 4, stream>>>(
+            rows, hc, H, unit_offset, apply_sigmoid, eps,
+            hidden, block_out, inject_w, mix_w, norm_w, hidden_out, norm_out);
+        return;
+    }
+
+    int threads = H >= 256 ? 256 : ((H + 31) & ~31);
+    if (threads < 32) threads = 32;
+    hyper_inject_residual_norm_gen_kernel<<<rows, threads, 0, stream>>>(
+        rows, hc, H, unit_offset, apply_sigmoid, eps,
+        hidden, block_out, inject_w, mix_w, norm_w, hidden_out, norm_out);
 }
