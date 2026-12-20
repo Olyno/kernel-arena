@@ -1,0 +1,166 @@
+{
+  "id": "loom_aqua_kv",
+  "category": "attention",
+  "title": "Compressed Latent Page-KV Decode + Certified Select",
+  "priority": "sm121_priority",
+  "summary": "On-the-fly group-16 asymmetric 4-bit page-KV decode with optional per-page latent residual, online causal softmax over selected pages only, plus a deterministic Cauchy-Schwarz certified top-K page selector with lower-index tie-breaking.",
+  "shapes": {
+    "target": {
+      "B": 4,
+      "H_q": 32,
+      "H_kv": 2,
+      "D": 128,
+      "P": 256,
+      "page_size": 16,
+      "K_sel": 16
+    },
+    "verify": {
+      "B": 2,
+      "H_q": 8,
+      "H_kv": 2,
+      "D": 64,
+      "P": 8,
+      "page_size": 4,
+      "K_sel": 3
+    }
+  },
+  "seed": 4312,
+  "bytes_moved_target": 1704192,
+  "tolerances": {
+    "max_abs_err": 0.0005,
+    "rel_l2": 0.0005
+  },
+  "metric_unit": "us",
+  "c_abi": {
+    "symbol": "loom_aqua_kv_decode_run",
+    "args": [
+      {
+        "name": "B",
+        "type": "int"
+      },
+      {
+        "name": "H_q",
+        "type": "int"
+      },
+      {
+        "name": "H_kv",
+        "type": "int"
+      },
+      {
+        "name": "D",
+        "type": "int"
+      },
+      {
+        "name": "P",
+        "type": "int"
+      },
+      {
+        "name": "page_size",
+        "type": "int"
+      },
+      {
+        "name": "K_sel",
+        "type": "int"
+      },
+      {
+        "name": "q",
+        "type": "float*",
+        "len_expr": "B*H_q*D",
+        "init": {
+          "kind": "uniform",
+          "low": -0.5,
+          "high": 0.5
+        }
+      },
+      {
+        "name": "k_nib",
+        "type": "uint8*",
+        "len_expr": "P*H_kv*page_size*D/2",
+        "init": {
+          "kind": "randint",
+          "low": 0,
+          "high": 255
+        }
+      },
+      {
+        "name": "k_scale",
+        "type": "float*",
+        "len_expr": "P*H_kv*page_size*D/16",
+        "init": {
+          "kind": "uniform",
+          "low": 0.004,
+          "high": 0.015
+        }
+      },
+      {
+        "name": "k_zp",
+        "type": "float*",
+        "len_expr": "P*H_kv*page_size*D/16",
+        "init": {
+          "kind": "uniform",
+          "low": 0.0,
+          "high": 15.0
+        }
+      },
+      {
+        "name": "v_nib",
+        "type": "uint8*",
+        "len_expr": "P*H_kv*page_size*D/2",
+        "init": {
+          "kind": "randint",
+          "low": 0,
+          "high": 255
+        }
+      },
+      {
+        "name": "v_scale",
+        "type": "float*",
+        "len_expr": "P*H_kv*page_size*D/16",
+        "init": {
+          "kind": "uniform",
+          "low": 0.004,
+          "high": 0.015
+        }
+      },
+      {
+        "name": "v_zp",
+        "type": "float*",
+        "len_expr": "P*H_kv*page_size*D/16",
+        "init": {
+          "kind": "uniform",
+          "low": 0.0,
+          "high": 15.0
+        }
+      },
+      {
+        "name": "page_residual",
+        "type": "float*",
+        "len_expr": "P*H_kv*D",
+        "init": {
+          "kind": "uniform",
+          "low": -0.1,
+          "high": 0.1
+        }
+      },
+      {
+        "name": "selected_pages",
+        "type": "int32*",
+        "len_expr": "B*K_sel",
+        "init": {
+          "kind": "mod_range",
+          "mod": "P"
+        }
+      },
+      {
+        "name": "out",
+        "type": "float*",
+        "role": "output",
+        "len_expr": "B*H_q*D"
+      }
+    ]
+  },
+  "target_backends": [
+    "cuda_sm121",
+    "cpu"
+  ]
+}

@@ -1813,5 +1813,35 @@
       "cuda_sm121": "champion.cu",
       "cpu": "champion.c"
     }
+  },
+  {
+    "id": "loom_aqua_kv",
+    "algo": "attention/loom_aqua_kv",
+    "issue": "CH-40",
+    "title": "Compressed Latent Page-KV Decode + Certified Select",
+    "subtitle": "Group-16 asymmetric 4-bit paged KV decode with per-page residual broadcast and deterministic Cauchy-Schwarz top-K page selector",
+    "category": "attention",
+    "category_label": "Attention",
+    "priority": "sm121_priority",
+    "metric_unit": "us",
+    "geometry": {
+      "B": 4,
+      "H_q": 32,
+      "H_kv": 2,
+      "D": 128,
+      "P": 256,
+      "page_size": 16,
+      "K_sel": 16
+    },
+    "tolerances": {
+      "max_abs_err": 0.0005,
+      "rel_l2": 0.0005
+    },
+    "roofline_target": "One warp per query head streams only selected asymmetric 4-bit KV pages with online causal softmax and zero global atomics; deterministic Cauchy-Schwarz radius-ball upper bound prunes unselected pages with strict (score desc, page asc) ordering.",
+    "accent": "cyan",
+    "champion_files": {
+      "cuda_sm121": "champion.cu",
+      "cpu": "champion.c"
+    }
   }
 ]
