@@ -1,0 +1,108 @@
+{
+  "id": "tile_rans_gemv",
+  "category": "moe",
+  "title": "128B-Aligned 32-Lane Tile-rANS MoE GEMV",
+  "priority": "sm121_priority",
+  "summary": "Entropy-coded MoE GEMV where each 128-weight tile is a 128B-aligned block of 32 interleaved rANS substreams (one warp lane per substream, 4 symbols per lane, 12-bit frequency precision M=4096): 32 uint32 lane states followed by three uint16 renorm planes, addressed through per-tile word offsets interpreted modulo stream capacity. Decoder per lane: slot = state & 4095, bounded CDF scan, state = freq*(state>>12) + slot - cdf[s], 16-bit renorm pull when state < 2^16; decoded LUT value times x, butterfly-reduced over the warp, scaled by row_scale. The arena harness passes the 32-bit word streams as int32* (identical width) and the 17-entry uint16 CDF as 17 int32 words; kernels consume them at their declared uint32/uint16 widths.",
+  "engine_sources": [],
+  "shapes": {
+    "target": {
+      "N": 2304,
+      "K": 5120
+    },
+    "verify": {
+      "N": 64,
+      "K": 256
+    }
+  },
+  "seed": 4413,
+  "bytes_moved_target": 35797124,
+  "tolerances": {
+    "max_abs_err": 0.05,
+    "rel_l2": 0.005
+  },
+  "metric_unit": "GB/s",
+  "c_abi": {
+    "symbol": "tile_rans_gemv_run",
+    "args": [
+      {
+        "name": "N",
+        "type": "int"
+      },
+      {
+        "name": "K",
+        "type": "int"
+      },
+      {
+        "name": "x",
+        "type": "float*",
+        "len_expr": "K",
+        "init": {
+          "kind": "uniform",
+          "low": -0.5,
+          "high": 0.5
+        }
+      },
+      {
+        "name": "stream_words",
+        "type": "int32*",
+        "len_expr": "N*(K/128)*96",
+        "init": {
+          "kind": "randint",
+          "low": 0,
+          "high": 2147483647
+        }
+      },
+      {
+        "name": "tile_offsets",
+        "type": "int32*",
+        "len_expr": "N*(K/128)",
+        "init": {
+          "kind": "randint",
+          "low": 0,
+          "high": 2147483647
+        }
+      },
+      {
+        "name": "cdf",
+        "type": "int32*",
+        "len_expr": "17",
+        "init": {
+          "kind": "randint",
+          "low": 0,
+          "high": 4096
+        }
+      },
+      {
+        "name": "lut",
+        "type": "float*",
+        "len_expr": "16",
+        "init": {
+          "kind": "uniform",
+          "low": -2.0,
+          "high": 2.0
+        }
+      },
+      {
+        "name": "row_scale",
+        "type": "float*",
+        "len_expr": "N",
+        "init": {
+          "kind": "uniform",
+          "low": 0.01,
+          "high": 0.1
+        }
+      },
+      {
+        "name": "out",
+        "type": "float*",
+        "role": "output",
+        "len_expr": "N"
+      }
+    ]
+  },
+  "target_backends": [
+    "cuda_sm121",
+    "cpu"
+  ]
+}

@@ -1736,5 +1736,30 @@
       "cuda_sm121": "champion.cu",
       "cpu": "champion.c"
     }
+  },
+  {
+    "id": "tile_rans_gemv",
+    "algo": "moe/tile_rans_gemv",
+    "issue": "CH-37",
+    "title": "128B-Aligned 32-Lane Tile-rANS Weight GEMV",
+    "subtitle": "32 interleaved rANS substreams per 128-weight tile: warp-lane decode, uint16 renorm planes, butterfly row reduce",
+    "category": "moe",
+    "category_label": "Mixture of Experts",
+    "priority": "sm121_priority",
+    "metric_unit": "GB/s",
+    "geometry": {
+      "N": 2304,
+      "K": 5120
+    },
+    "tolerances": {
+      "max_abs_err": 0.05,
+      "rel_l2": 0.005
+    },
+    "roofline_target": "Entropy-coded MoE GEMV as pure-stream traffic: each tile block is 32 uint32 lane states plus three uint16 renorm planes (128B-aligned, 384 B) read coalesced one tile per warp, 12-bit CDF scan in shared memory, register-resident rANS state and butterfly row reduction with no global atomics.",
+    "accent": "cyan",
+    "champion_files": {
+      "cuda_sm121": "champion.cu",
+      "cpu": "champion.c"
+    }
   }
 ]

@@ -43,6 +43,7 @@ EXPECTED_ALGORITHMS = [
     ("moe/zipserv_tca_gemv", "sm121_priority"),
     ("moe/cptc_bw16_gemv", "sm121_priority"),
     ("moe/subspec_verify_gemv", "sm121_priority"),
+    ("moe/tile_rans_gemv", "sm121_priority"),
     ("attention/csa2_indexer_sparse_attn", "sm121_priority"),
     ("attention/qsa_decode", "sm121_priority"),
     ("attention/qsa_prefill_fa2", "sm121_priority"),
