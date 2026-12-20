@@ -1870,5 +1870,30 @@
       "cuda_sm121": "champion.cu",
       "cpu": "champion.c"
     }
+  },
+  {
+    "id": "sandwich_norm_pdl",
+    "algo": "norms/sandwich_norm_pdl",
+    "issue": "CH-42",
+    "title": "Fused Centered Sandwich RMSNorm + Residual + BF16 Pack (PDL)",
+    "subtitle": "Single-pass post-sublayer RMSNorm + residual add + next pre-norm + RNE BF16 pack with independent final offset and PDL hooks",
+    "category": "norms",
+    "category_label": "Normalizations",
+    "priority": "sm121_priority",
+    "metric_unit": "us",
+    "geometry": {
+      "B": 16,
+      "H": 4096
+    },
+    "tolerances": {
+      "max_abs_err": 0.0005,
+      "rel_l2": 0.0005
+    },
+    "roofline_target": "One CTA per row caches both norm weight vectors in registers before cudaGridDependencySynchronize, triggers programmatic completion early, reduces with zero atomics for bit-identical row independence, and packs RNE BF16 inline.",
+    "accent": "emerald",
+    "champion_files": {
+      "cuda_sm121": "champion.cu",
+      "cpu": "champion.c"
+    }
   }
 ]

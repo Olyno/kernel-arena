@@ -1,0 +1,109 @@
+{
+  "id": "sandwich_norm_pdl",
+  "category": "norms",
+  "title": "Fused Centered Sandwich RMSNorm + Residual + BF16 Pack (PDL)",
+  "priority": "sm121_priority",
+  "summary": "One-launch sandwich normalization: post-sublayer centered RMSNorm (1 + w) on y fused with in-place residual update of x, next-sublayer pre-RMSNorm (1 + w) on the updated residual, and round-to-nearest-even BF16 bit packing (plus optional FP32 view). A second entrypoint carries an independent final-layer offset flag so the output norm may apply plain w while the post norm keeps 1 + w. CUDA kernel prefetches both weight vectors into registers ahead of the Programmatic Dependent Launch grid-dependency sync.",
+  "engine_sources": [
+    "engine/cuda/nie_act_norms.cu"
+  ],
+  "shapes": {
+    "target": {
+      "B": 16,
+      "H": 6656
+    },
+    "verify": {
+      "B": 4,
+      "H": 128
+    }
+  },
+  "seed": 4322,
+  "bytes_moved_target": 1916928,
+  "tolerances": {
+    "max_abs_err": 0.0002,
+    "rel_l2": 0.0002
+  },
+  "metric_unit": "us",
+  "c_abi": {
+    "symbol": "sandwich_add_norm_pack_run",
+    "cuda_symbol": "sandwich_add_norm_pack_cuda_launch",
+    "args": [
+      {
+        "name": "B",
+        "type": "int"
+      },
+      {
+        "name": "H",
+        "type": "int"
+      },
+      {
+        "name": "eps_post",
+        "type": "float"
+      },
+      {
+        "name": "eps_next",
+        "type": "float"
+      },
+      {
+        "name": "unit_offset",
+        "type": "int"
+      },
+      {
+        "name": "x",
+        "type": "float*",
+        "len_expr": "B*H",
+        "init": {
+          "kind": "uniform",
+          "low": -0.5,
+          "high": 0.5
+        }
+      },
+      {
+        "name": "y",
+        "type": "float*",
+        "len_expr": "B*H",
+        "init": {
+          "kind": "uniform",
+          "low": -0.5,
+          "high": 0.5
+        }
+      },
+      {
+        "name": "w_post",
+        "type": "float*",
+        "len_expr": "H",
+        "init": {
+          "kind": "uniform",
+          "low": -0.05,
+          "high": 0.05
+        }
+      },
+      {
+        "name": "w_next",
+        "type": "float*",
+        "len_expr": "H",
+        "init": {
+          "kind": "uniform",
+          "low": -0.05,
+          "high": 0.05
+        }
+      },
+      {
+        "name": "out_bf16",
+        "type": "uint8*",
+        "role": "output",
+        "len_expr": "B*H*2"
+      },
+      {
+        "name": "out_f32",
+        "type": "float*",
+        "role": "output",
+        "len_expr": "B*H"
+      }
+    ]
+  },
+  "target_backends": [
+    "cuda_sm121",
+    "cpu"
+  ]
+}
