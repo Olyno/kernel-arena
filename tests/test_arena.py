@@ -29,6 +29,7 @@ EXPECTED_ALGORITHMS = [
     ("gemm/bf16_gemv_gemm", "sm121_priority"),
     ("moe/grouped_moe_fp4", "sm121_priority"),
     ("moe/mxfp4_eaq_moe_gemv", "sm121_priority"),
+    ("moe/sym_bw16_gemv", "sm121_priority"),
     ("moe/coal4_sqrtsoftplus_router", "sm121_priority"),
     ("moe/topk_router", "general"),
     ("attention/csa2_indexer_sparse_attn", "sm121_priority"),

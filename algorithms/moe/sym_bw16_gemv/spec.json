@@ -1,0 +1,78 @@
+{
+  "id": "sym_bw16_gemv",
+  "category": "moe",
+  "title": "Symmetric BW16 (1.6 bpw) MoE GEMV",
+  "priority": "sm121_priority",
+  "summary": "Fixed-rate 1.600-bpw Barnes-Wall RM(1,4) lattice GEMV (c=1 in {-1,+1}, c=0 in {-2,0,+2}) using SoA 2x uint4 streaming loads, half2 c=1 dot, and batched rem32 FP32 sign-XOR c=0 accumulation with zero PTX spills.",
+  "engine_sources": [],
+  "shapes": {
+    "target": {
+      "N": 18432,
+      "K": 5120
+    },
+    "verify": {
+      "N": 64,
+      "K": 320
+    }
+  },
+  "seed": 4401,
+  "bytes_moved_target": 19042304,
+  "tolerances": {
+    "max_abs_err": 0.05,
+    "rel_l2": 0.005
+  },
+  "metric_unit": "GB/s",
+  "c_abi": {
+    "symbol": "sym_bw16_gemv_run",
+    "args": [
+      {
+        "name": "N",
+        "type": "int"
+      },
+      {
+        "name": "K",
+        "type": "int"
+      },
+      {
+        "name": "x",
+        "type": "float*",
+        "len_expr": "K",
+        "init": {
+          "kind": "uniform",
+          "low": -0.5,
+          "high": 0.5
+        }
+      },
+      {
+        "name": "w_packed",
+        "type": "uint8*",
+        "len_expr": "N*K/5",
+        "init": {
+          "kind": "randint",
+          "low": 0,
+          "high": 255
+        }
+      },
+      {
+        "name": "row_scale",
+        "type": "float*",
+        "len_expr": "N",
+        "init": {
+          "kind": "uniform",
+          "low": 0.01,
+          "high": 0.1
+        }
+      },
+      {
+        "name": "out",
+        "type": "float*",
+        "role": "output",
+        "len_expr": "N"
+      }
+    ]
+  },
+  "target_backends": [
+    "cuda_sm121",
+    "cpu"
+  ]
+}
