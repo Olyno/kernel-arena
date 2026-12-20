@@ -79,7 +79,7 @@ const scalingPayload = JSON.stringify({
       <div class="chart-toolbar scaling-toolbar">
         <div>
           <h3 class="scaling-card-title">SM121 Kernel Scaling vs. Context Length (64 &rarr; 256K tok)</h3>
-          <p class="scaling-card-sub" id="scaling-kernel-sub">X-axis is prompt context size (not time) · per-1K-token cost (µs, log) — ↓ lower &amp; flatter = better scaling</p>
+          <p class="scaling-card-sub" id="scaling-kernel-sub">Cost per 1K tokens (µs, log) across context length — ↓ lower &amp; flatter = better scaling</p>
         </div>
         <div class="metric-switch" role="group" aria-label="Kernel scaling metric">
           <button type="button" class="metric-btn" aria-pressed="true" data-scaling-metric="per1k">
@@ -89,7 +89,7 @@ const scalingPayload = JSON.stringify({
             Total Latency (µs, log)
           </button>
           <button type="button" class="metric-btn" aria-pressed="false" data-scaling-metric="gbps">
-            HBM Bandwidth (GB/s)
+            Bandwidth (GB/s)
           </button>
         </div>
       </div>
@@ -121,7 +121,7 @@ const scalingPayload = JSON.stringify({
         <div id="scaling-kernel-tip" class="chart-floating-tip" hidden></div>
       </div>
       <p class="scaling-note" id="scaling-kernel-note">
-        Total latency naturally rises as context grows from 64 to 256K tokens (more work per step). Switch to <strong>Cost / 1K Tok</strong> to compare scaling efficiency, or <strong>HBM Bandwidth</strong> for sustained memory-bound throughput.
+        Total latency grows with prompt length (64 to 256K tokens). Switch to <strong>Cost / 1K Tok</strong> to compare scaling efficiency, or <strong>Bandwidth (GB/s)</strong> for sustained memory-bound throughput.
       </p>
     </div>
 
@@ -282,23 +282,23 @@ const scalingPayload = JSON.stringify({
 
     if (subEl) {
       if (scalingMetric === "per1k") {
-        subEl.textContent = "X-axis is prompt context size (not time) · cost per 1K tokens (µs, log) — ↓ lower & flatter = better scaling";
+        subEl.textContent = "Cost per 1K tokens (µs, log) across context length — ↓ lower & flatter = better scaling";
       } else if (scalingMetric === "latency") {
-        subEl.textContent = "X-axis is prompt context size (not time) · total latency (µs, log) — ↓ lower = faster";
+        subEl.textContent = "Total latency (µs, log) across context length — ↓ lower = faster";
       } else {
-        subEl.textContent = "X-axis is prompt context size (not time) · HBM bandwidth (GB/s) for memory-bound O(N) kernels — ↑ higher = better";
+        subEl.textContent = "Memory bandwidth (GB/s) for memory-bound O(N) kernels — ↑ higher = better";
       }
     }
     if (noteEl) {
       if (scalingMetric === "gbps") {
         noteEl.innerHTML =
-          "HBM GB/s shows memory-bound O(N) kernels (flat plateau = sustained GB10 bandwidth saturation). O(N&sup2;) <strong>QSA Prefill FA2</strong> is compute-bound (measured in <strong>TFLOP/s</strong>, excluded from HBM GB/s; view in Latency / Cost tooltips).";
+          "Memory bandwidth (GB/s) for O(N) kernels (flat plateau = sustained GB10 memory bandwidth saturation). O(N&sup2;) <strong>QSA Prefill FA2</strong> is compute-bound (measured in <strong>TFLOP/s</strong>, shown in Latency / Cost tooltips).";
       } else if (scalingMetric === "per1k") {
         noteEl.innerHTML =
           "Per-1K-token cost drops or stays flat for O(1)/O(N) kernels as context grows, while dense O(N&sup2;) <strong>QSA Prefill FA2</strong> climbs steeply past 4K tokens.";
       } else {
         noteEl.innerHTML =
-          "Total latency naturally grows with prompt length (64 &rarr; 256K tokens is larger workload, not regression over time). Compare slope across kernels.";
+          "Total latency grows with prompt length (64 &rarr; 256K tokens). Compare slope across kernels or switch to Cost / 1K Tok.";
       }
     }
 
@@ -384,14 +384,14 @@ const scalingPayload = JSON.stringify({
     });
 
     svg.appendChild(
-      sSvgEl("text", { x: PAD_L + PW / 2, y: H - 5, "text-anchor": "middle", fill: "#18181B", "font-size": 10.5, "font-weight": 700 }, "Context Length (tokens, log₂) — workload size, not time")
+      sSvgEl("text", { x: PAD_L + PW / 2, y: H - 5, "text-anchor": "middle", fill: "#18181B", "font-size": 10.5, "font-weight": 700 }, "Context Length (tokens, log₂)")
     );
     const yAxisLabel =
       scalingMetric === "per1k"
         ? "Cost / 1K Tok (µs, log) ↓"
         : scalingMetric === "latency"
           ? "Total Latency (µs, log) ↓"
-          : "HBM Bandwidth (GB/s) ↑";
+          : "Bandwidth (GB/s) ↑";
     svg.appendChild(
       sSvgEl(
         "text",
