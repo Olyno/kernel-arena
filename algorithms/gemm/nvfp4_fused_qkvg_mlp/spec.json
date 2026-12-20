@@ -1,0 +1,96 @@
+{
+  "id": "nvfp4_fused_qkvg_mlp",
+  "category": "gemm",
+  "title": "Fused NVFP4 [q,k,v,gate] & [gate,up]+SwiGLU GEMV/Verify-GEMM",
+  "priority": "sm121_priority",
+  "summary": "ModelOpt-style dense NVFP4 fused projections: packed E2M1 uint8 nibbles, F8_E4M3FN group-16 block-scale codes and one shared FP32 weight_scale_2 per fused row group. The [gate,up] entry streams gate row i and up row i+I over a single shared activation pass and folds silu(gate)*up in registers; the [q,k,v,gate] entry reads x once across one concatenated [N_tot, K] projection.",
+  "shapes": {
+    "target": {
+      "M": 16,
+      "N": 19968,
+      "K": 6656,
+      "group_size": 16,
+      "scale2": 0.001953125
+    },
+    "verify": {
+      "M": 4,
+      "N": 64,
+      "K": 128,
+      "group_size": 16,
+      "scale2": 0.03125
+    }
+  },
+  "seed": 4241,
+  "bytes_moved_target": 75756032,
+  "tolerances": {
+    "max_abs_err": 0.025,
+    "rel_l2": 0.005
+  },
+  "metric_unit": "GB/s",
+  "c_abi": {
+    "symbol": "nvfp4_fused_gate_up_swiglu_run",
+    "cuda_symbol": "nvfp4_fused_gate_up_swiglu_cuda_launch",
+    "args": [
+      {
+        "name": "M",
+        "type": "int"
+      },
+      {
+        "name": "N",
+        "type": "int"
+      },
+      {
+        "name": "K",
+        "type": "int"
+      },
+      {
+        "name": "group_size",
+        "type": "int"
+      },
+      {
+        "name": "scale2",
+        "type": "float"
+      },
+      {
+        "name": "x",
+        "type": "float*",
+        "len_expr": "M*K",
+        "init": {
+          "kind": "uniform",
+          "low": -1.0,
+          "high": 1.0
+        }
+      },
+      {
+        "name": "w_packed",
+        "type": "uint8*",
+        "len_expr": "N*K/2",
+        "init": {
+          "kind": "randint",
+          "low": 0,
+          "high": 255
+        }
+      },
+      {
+        "name": "scales",
+        "type": "uint8*",
+        "len_expr": "N*K/group_size",
+        "init": {
+          "kind": "randint",
+          "low": 8,
+          "high": 118
+        }
+      },
+      {
+        "name": "out",
+        "type": "float*",
+        "role": "output",
+        "len_expr": "M*N/2"
+      }
+    ]
+  },
+  "target_backends": [
+    "cuda_sm121",
+    "cpu"
+  ]
+}

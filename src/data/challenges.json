@@ -1843,5 +1843,32 @@
       "cuda_sm121": "champion.cu",
       "cpu": "champion.c"
     }
+  },
+  {
+    "id": "nvfp4_fused_qkvg_mlp",
+    "algo": "gemm/nvfp4_fused_qkvg_mlp",
+    "issue": "CH-41",
+    "title": "Fused NVFP4 [q,k,v,gate] & [gate,up]+SwiGLU GEMV/Verify-GEMM",
+    "subtitle": "Packed E2M1/E4M3FN group-16 register-decode GEMV/verify-GEMM reusing decoded weights across 16-row tiles with fused SwiGLU",
+    "category": "gemm",
+    "category_label": "GEMM",
+    "priority": "sm121_priority",
+    "metric_unit": "GB/s",
+    "geometry": {
+      "M": 16,
+      "N": 19968,
+      "K": 6656,
+      "group_size": 16
+    },
+    "tolerances": {
+      "max_abs_err": 0.025,
+      "rel_l2": 0.005
+    },
+    "roofline_target": "One warp per weight row or gate/up row pair decodes packed E2M1 and F8_E4M3FN scales in registers with zero LUT traffic, reuses decoded weights across M=1..16 tiles, and closes each dot with a butterfly reduction and zero global atomics.",
+    "accent": "violet",
+    "champion_files": {
+      "cuda_sm121": "champion.cu",
+      "cpu": "champion.c"
+    }
   }
 ]
