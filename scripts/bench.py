@@ -446,6 +446,87 @@ def resolve_bench_shape(spec: dict[str, Any]) -> dict[str, Any]:
     return dict(shapes.get("bench") or shapes.get("target") or shapes.get("verify") or {})
 
 
+# --- Exact logical traffic accounting (one shared convention) ---
+# Consumed by scripts/bench.py, scripts/context_sweep.py and tests/test_logical_bytes.py.
+# Logical bytes are what a single invocation of the declared ABI must move through memory;
+# physical DRAM traffic (cache effects, re-reads, replication) is never inferred here and
+# stays None/unknown wherever it is reported.
+#
+# - Dense families (gemm, norms, quantization, sampling heads, vision, speculative decode,
+#   recurrence, dense attention): every declared input buffer is read once and every declared
+#   output buffer is written once, counted at the buffer's declared ABI storage type. Weights,
+#   quantization scales and activations all count; scalar register arguments do not. Recurrent
+#   state counts as written only when its ABI role is output; the arena recurrent ABIs take
+#   state read-only, so state bytes count once as a read there.
+# - Gather families (sparse-MoE expert tables, sparse-KV page pools, indexer top-k KV rows):
+#   the pool is only touched through its index gather, so its bytes scale by
+#   touched_slots / pool_slots, with touched slots counted worst-case-distinct within one
+#   invocation (an invocation selecting the same expert/page/row twice reads it once).
+
+ABI_ITEM_BYTES: dict[str, int] = {
+    "float*": 4,
+    "int8*": 1,
+    "uint8*": 1,
+    "int32*": 4,
+}
+
+# algorithm key -> (gathered pool buffer names, pool_slots_expr, touched_slots_fn(shape_env))
+SPARSE_GATHER_TRAFFIC: dict[str, tuple[tuple[str, ...], str, Callable[[dict[str, int]], int]]] = {
+    "moe/grouped_moe_fp4": (
+        ("gate_w_fp4", "gate_scales", "up_w_fp4", "up_scales", "down_w_fp4", "down_scales"),
+        "n_experts",
+        lambda env: min(env["n_experts"], env["tokens"] * env["top_k"]),
+    ),
+    "moe/mxfp4_eaq_moe_gemv": (
+        ("w13_nibble", "w13_scale", "w2_nibble", "w2_scale"),
+        "n_experts",
+        lambda env: min(env["n_experts"], env["num_tokens"] * env["top_k"]),
+    ),
+    "attention/qsa_verify_sparse": (
+        ("k_pages", "v_pages"),
+        "n_pages",
+        lambda env: min(env["n_pages"], env["n_sel_pages"]),
+    ),
+    "attention/csa2_indexer_sparse_attn": (
+        ("kv",),
+        "n_kv",
+        lambda env: env["q_tokens"] * min(env["n_kv"], env["top_k"]),
+    ),
+}
+
+
+def logical_bytes_moved(spec: dict[str, Any], shape: dict[str, Any] | None = None) -> int:
+    """Exact logical traffic (bytes) of one invocation at `shape` under the shared convention."""
+    env = {key: int(value) for key, value in dict(shape or resolve_bench_shape(spec)).items()}
+    pool_names, pool_expr, touched_fn = SPARSE_GATHER_TRAFFIC.get(
+        f"{spec['category']}/{spec['id']}", ((), "", lambda _env: 0)
+    )
+    total = 0
+    for arg in spec.get("c_abi", {}).get("args", []):
+        item_bytes = ABI_ITEM_BYTES.get(arg.get("type", ""))
+        if item_bytes is None:
+            continue
+        nbytes = eval_len_expr(arg["len_expr"], env) * item_bytes
+        if arg["name"] in pool_names:
+            pool_slots = eval_len_expr(pool_expr, env)
+            touched_slots = int(touched_fn(env))
+            if pool_slots <= 0 or (nbytes * touched_slots) % pool_slots != 0:
+                raise ValueError(
+                    f"inexact gather scaling for {spec['id']} buffer '{arg['name']}': "
+                    f"{nbytes} bytes x {touched_slots}/{pool_slots} is not integral"
+                )
+            nbytes = nbytes * touched_slots // pool_slots
+        total += nbytes
+    return total
+
+
+def logical_gbps(logical_bytes: int, latency_us: float | None) -> float | None:
+    """Logical bandwidth rate in GB/s; None whenever bytes or a positive latency are unavailable."""
+    if latency_us is None or latency_us <= 0 or logical_bytes <= 0:
+        return None
+    return (logical_bytes / latency_us) / 1e3
+
+
 def _cuda_dev_ptr_lines(ptr_args: list[tuple[int, dict[str, Any]]]) -> list[str]:
     out: list[str] = []
     for _, (arg_idx, arg) in enumerate(ptr_args):
@@ -2674,13 +2755,9 @@ def run_benchmark(
             exec_mode = f"{norm_backend}_native_compiled"
 
     bytes_moved = int(spec.get("bytes_moved_target", 0))
+    logical_bytes = logical_bytes_moved(spec)
     if cuda_real_mode and cand_gpu_us is not None:
         projected_latency_us = round(cand_gpu_us, 2)
-        gb_per_sec = (
-            round((bytes_moved / (cand_gpu_us * 1e-6)) / 1e9, 1)
-            if cand_gpu_us > 0 and bytes_moved > 0
-            else 0.0
-        )
     else:
         challenges_catalog_path = arena_root / "src" / "data" / "challenges.json"
         backend_baseline_us = champ_us
@@ -2694,11 +2771,9 @@ def run_benchmark(
                     break
 
         projected_latency_us = round(backend_baseline_us / max(speedup_vs_champ, 1e-6), 2)
-        gb_per_sec = (
-            round((bytes_moved / (projected_latency_us * 1e-6)) / 1e9, 1)
-            if projected_latency_us > 0 and bytes_moved > 0
-            else 0.0
-        )
+
+    logical_rate = logical_gbps(logical_bytes, projected_latency_us)
+    gb_per_sec = round(logical_rate, 1) if logical_rate is not None else 0.0
 
     result: dict[str, Any] = {
         "algo": f"{category}/{resolved_id}",
@@ -2729,6 +2804,11 @@ def run_benchmark(
         "cand_verify_us": round(cand_us, 3),
         "projected_latency_us": projected_latency_us,
         "throughput": f"{gb_per_sec} GB/s",
+        "bytes_moved_target": bytes_moved,
+        "logical_bytes_moved": logical_bytes,
+        "logical_gbps": gb_per_sec if logical_rate is not None else None,
+        "physical_dram_bytes": None,
+        "physical_dram_gbps": None,
         "speedup_x": round(speedup_vs_champ, 2),
         "gain_label": format_positive_gain(speedup_vs_champ),
         "speedup_vs_champion_x": round(speedup_vs_champ, 2),
@@ -2784,6 +2864,14 @@ def run_sync_check(arena_root: Path = ARENA_ROOT, repo_root: Path = REPO_ROOT) -
             champ_path = algo_dir / "backends" / backend / champ_name
             if not champ_path.exists():
                 errors.append(f"{algo_name}: missing champion file {champ_path.relative_to(arena_root)}")
+
+        try:
+            logical_bytes = logical_bytes_moved(spec)
+        except (KeyError, ValueError, SyntaxError) as exc:
+            errors.append(f"{algo_name}: logical traffic accounting failed: {exc}")
+        else:
+            if logical_bytes <= 0:
+                errors.append(f"{algo_name}: logical traffic accounting produced {logical_bytes} bytes")
 
     return {
         "ok": len(errors) == 0,

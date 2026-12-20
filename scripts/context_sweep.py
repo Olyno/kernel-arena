@@ -33,6 +33,12 @@ CTX_ALGO_BUILDERS: dict[str, Any] = {
 
 
 def estimate_bytes_for_ctx(algo: str, shape: dict[str, Any]) -> int:
+    """LEGACY per-context byte estimate, published only under the historical ``gbps`` field.
+
+    The exact logical accounting is bench.logical_bytes_moved and is published as
+    ``logical_gbps``; this estimate stays byte-for-byte stable so historical sweep points
+    and current consumers of ``gbps`` keep their meaning.
+    """
     if algo == "attention/qsa_decode":
         return 2 * int(shape["B"]) * int(shape["KV_heads"]) * int(shape["seq_len"]) * int(shape["D"])
     if algo == "attention/qsa_prefill_fa2":
@@ -83,6 +89,8 @@ def sweep_context_lengths(
                         "status": "skipped_dense_o_n2",
                         "latency_us": None,
                         "gbps": None,
+                        "logical_gbps": None,
+                        "physical_dram_gbps": None,
                         "note": "Engine switches to Sparse QSA above 64K; dense O(N^2) benchmark capped at 32K.",
                     })
                     continue
@@ -106,6 +114,8 @@ def sweep_context_lengths(
                         "attempted_shape": res.get("attempted_shape", shape),
                         "latency_us": None,
                         "gbps": None,
+                        "logical_gbps": None,
+                        "physical_dram_gbps": None,
                         "note": str(res.get("reason", "execution failed")),
                     })
                     continue
@@ -118,6 +128,8 @@ def sweep_context_lengths(
                         "bench_shape_used": res.get("bench_shape_used"),
                         "latency_us": None,
                         "gbps": None,
+                        "logical_gbps": None,
+                        "physical_dram_gbps": None,
                         "note": f"Geometry mismatch: requested {shape}, got {res.get('bench_shape_used')}",
                     })
                     continue
@@ -125,14 +137,19 @@ def sweep_context_lengths(
                 lat_us = float(res["bench_gpu_us"])
                 bytes_moved = estimate_bytes_for_ctx(algo_id, shape)
                 gbps = round((bytes_moved / max(lat_us * 1e-6, 1e-12)) / 1e9, 2)
+                logical_bytes = bench.logical_bytes_moved(spec, shape)
+                logical_gbps_pt = round(bench.logical_gbps(logical_bytes, max(lat_us, 1e-6)), 2)
                 points.append({
                     "ctx": ctx,
                     "status": "ok",
                     "latency_us": round(lat_us, 2),
                     "gbps": gbps,
+                    "logical_bytes_moved": logical_bytes,
+                    "logical_gbps": logical_gbps_pt,
+                    "physical_dram_gbps": None,
                     "spills_bytes": int(comp.get("spills_bytes", 0)),
                 })
-                print(f"[{algo_id}] ctx={ctx}: {lat_us:.2f} us ({gbps:.1f} GB/s)", flush=True)
+                print(f"[{algo_id}] ctx={ctx}: {lat_us:.2f} us ({gbps:.1f} GB/s, logical {logical_gbps_pt} GB/s)", flush=True)
 
         algo_sweeps[algo_id] = points
 
