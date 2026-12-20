@@ -54,6 +54,22 @@ def estimate_bytes_for_ctx(algo: str, shape: dict[str, Any]) -> int:
     return 0
 
 
+def estimate_tflops_for_ctx(algo: str, shape: dict[str, Any], latency_us: float) -> float | None:
+    """Compute effective TFLOP/s for compute-bound O(N^2) attention prefill kernels."""
+    if algo == "attention/qsa_prefill_fa2" and latency_us > 0:
+        seq_len = int(shape["seq_len"])
+        q_heads = int(shape["Q_heads"])
+        head_dim = int(shape["D"])
+        # Causal QK^T + PV: 2 * seq_len^2 * Q_heads * D FLOPs.
+        flops = 2.0 * seq_len * seq_len * q_heads * head_dim
+        return round((flops / (latency_us * 1e-6)) / 1e12, 2)
+    return None
+
+
+def _bound_for_algo(algo: str) -> str:
+    return "compute" if algo == "attention/qsa_prefill_fa2" else "memory"
+
+
 def sweep_context_lengths(
     *,
     ctx_lengths: list[int],
@@ -139,17 +155,27 @@ def sweep_context_lengths(
                 gbps = round((bytes_moved / max(lat_us * 1e-6, 1e-12)) / 1e9, 2)
                 logical_bytes = bench.logical_bytes_moved(spec, shape)
                 logical_gbps_pt = round(bench.logical_gbps(logical_bytes, max(lat_us, 1e-6)), 2)
-                points.append({
+                tflops = estimate_tflops_for_ctx(algo_id, shape, lat_us)
+                us_per_1k = round(lat_us / max(ctx / 1000.0, 1e-9), 3)
+                point: dict[str, Any] = {
                     "ctx": ctx,
                     "status": "ok",
+                    "bound": _bound_for_algo(algo_id),
                     "latency_us": round(lat_us, 2),
+                    "us_per_1k_tok": us_per_1k,
                     "gbps": gbps,
                     "logical_bytes_moved": logical_bytes,
                     "logical_gbps": logical_gbps_pt,
                     "physical_dram_gbps": None,
                     "spills_bytes": int(comp.get("spills_bytes", 0)),
-                })
-                print(f"[{algo_id}] ctx={ctx}: {lat_us:.2f} us ({gbps:.1f} GB/s, logical {logical_gbps_pt} GB/s)", flush=True)
+                }
+                if tflops is not None:
+                    point["tflops"] = tflops
+                points.append(point)
+                if tflops is not None:
+                    print(f"[{algo_id}] ctx={ctx}: {lat_us:.2f} us ({us_per_1k:.2f} us/1K tok, {tflops:.2f} TFLOP/s)", flush=True)
+                else:
+                    print(f"[{algo_id}] ctx={ctx}: {lat_us:.2f} us ({us_per_1k:.2f} us/1K tok, {gbps:.1f} GB/s, logical {logical_gbps_pt} GB/s)", flush=True)
 
         algo_sweeps[algo_id] = points
 

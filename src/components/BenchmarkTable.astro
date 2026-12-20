@@ -91,6 +91,8 @@ for (const c of challenges) {
   }
 }
 
+const unbenchmarkedChallenges = challenges.filter((c) => !bestSm121IdByChallenge.has(c.id));
+
 const peakLog = Math.log10(Math.max(...sortedAll.map((s) => Math.max(s.speedup_x, 1)), 2));
 ---
 
@@ -302,6 +304,106 @@ const peakLog = Math.log10(Math.max(...sortedAll.map((s) => Math.max(s.speedup_x
                           <code class="cmd-code">{benchCmd}</code>
                           <div class="drawer-actions">
                             <a class="subpage-link-btn" href={`/algo/${algoSlug}/`}>
+                              Full History &amp; Contributors &rarr;
+                            </a>
+                            <button type="button" class="copy-cmd-btn" data-copy-cmd={benchCmd}>
+                              Copy CLI
+                            </button>
+                          </div>
+                        </div>
+                      </div>
+                    </td>
+                  </tr>
+                </>
+              );
+            })}
+            {unbenchmarkedChallenges.map((ch) => {
+              const catKey = (ch.category || "general").toLowerCase();
+              const prioKey = (ch.priority || "general").toLowerCase();
+              const geomEntries = Object.entries(ch.geometry ?? {});
+              const rowId = `pending-${ch.id}`;
+              const benchCmd = `python3 scripts/bench.py --algo ${ch.algo} --backend cuda_sm121 --submission algorithms/${ch.algo}/backends/cuda_sm121/champion.cu`;
+              return (
+                <>
+                  <tr
+                    class="data-row"
+                    data-row-id={rowId}
+                    data-challenge={ch.id}
+                    data-backend="cuda_sm121"
+                    data-category={catKey}
+                    data-priority={prioKey}
+                    data-author="olyno"
+                    data-model="__none__"
+                    data-date="2026-12-20"
+                    data-sub-order="0"
+                    data-is-champion="true"
+                    data-is-primary="true"
+                    data-title={ch.title.toLowerCase()}
+                    data-algo={ch.algo.toLowerCase()}
+                    data-latency="0"
+                    data-throughput="0"
+                    data-speedup="0"
+                    aria-expanded="false"
+                    tabindex="0"
+                  >
+                    <td class="col-rank tnum rank-cell">-</td>
+                    <td>
+                      <div class="algo-cell">
+                        <a class="algo-title-link" href={`/algo/${ch.algo}/`}>
+                          {ch.title}
+                        </a>
+                        <div class="algo-subline">
+                          <code class="algo-code">{ch.algo}</code>
+                          {prioKey === "sm121_priority" && <span class="tag-sm121">SM121</span>}
+                          <span class="tag-history tnum">Pending</span>
+                        </div>
+                      </div>
+                    </td>
+                    <td>
+                      <span class={`cat-badge cat-${catKey}`}>{ch.category_label ?? catKey.toUpperCase()}</span>
+                    </td>
+                    <td>
+                      <div class="backend-cell">
+                        <span class="backend-dot b-cuda_sm121"></span>
+                        <span class="tnum">SM121</span>
+                      </div>
+                    </td>
+                    <td>
+                      <span class="tnum" style="color: var(--ink-muted);">Open</span>
+                    </td>
+                    <td class="tnum" style="white-space: nowrap; font-size: 0.78rem; color: var(--ink-muted);">—</td>
+                    <td class="num-col tnum" style="color: var(--ink-muted);">Pending</td>
+                    <td class="num-col tnum" style="color: var(--ink-muted);">—</td>
+                    <td class="num-col tnum" style="color: var(--ink-muted);">Open</td>
+                    <td class="col-expand">
+                      <span class="chevron" aria-hidden="true">▾</span>
+                    </td>
+                  </tr>
+                  <tr class="detail-row" data-detail-for={rowId} hidden>
+                    <td colspan="10">
+                      <div class="detail-drawer">
+                        <div class="detail-grid">
+                          <div class="detail-block">
+                            <h3>Specification &amp; Tolerances</h3>
+                            <p class="detail-desc">{ch.subtitle}</p>
+                            <div class="kv-chips">
+                              {geomEntries.map(([k, v]) => (
+                                <span class="kv-chip tnum">{k}: <strong>{String(v)}</strong></span>
+                              ))}
+                              <span class="kv-chip tnum">max_abs_err: <strong>{ch.tolerances.max_abs_err}</strong></span>
+                              <span class="kv-chip tnum">rel_l2: <strong>{ch.tolerances.rel_l2}</strong></span>
+                              <span class="kv-chip tnum">target: <strong>{ch.roofline_target}</strong></span>
+                            </div>
+                          </div>
+                          <div class="detail-block">
+                            <h3>Benchmark Status</h3>
+                            <p class="detail-desc">Registered in Kernel Arena; awaiting first live benchmark submission on target hardware.</p>
+                          </div>
+                        </div>
+                        <div class="detail-cmd-row">
+                          <code class="cmd-code">{benchCmd}</code>
+                          <div class="drawer-actions">
+                            <a class="subpage-link-btn" href={`/algo/${ch.algo}/`}>
                               Full History &amp; Contributors &rarr;
                             </a>
                             <button type="button" class="copy-cmd-btn" data-copy-cmd={benchCmd}>

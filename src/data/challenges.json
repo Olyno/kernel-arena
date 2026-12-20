@@ -1520,6 +1520,14 @@
     "champion_files": {
       "cuda_sm121": "champion.cu",
       "cpu": "champion.c"
+    },
+    "baselines": {
+      "cuda_sm121": {
+        "hardware": "NVIDIA GB10 (SM121)",
+        "latency_us": 322.88,
+        "throughput": "88.2 GB/s",
+        "champion_file": "algorithms/moe/proteus_trellis_gemv/backends/cuda_sm121/champion.cu"
+      }
     }
   },
   {
@@ -1552,6 +1560,14 @@
     "champion_files": {
       "cuda_sm121": "champion.cu",
       "cpu": "champion.c"
+    },
+    "baselines": {
+      "cuda_sm121": {
+        "hardware": "NVIDIA GB10 (SM121)",
+        "latency_us": 753.09,
+        "throughput": "0.8 GB/s",
+        "champion_file": "algorithms/moe/vera_kbvq_epilogue/backends/cuda_sm121/champion.cu"
+      }
     }
   },
   {
@@ -1577,6 +1593,14 @@
     "champion_files": {
       "cuda_sm121": "champion.cu",
       "cpu": "champion.c"
+    },
+    "baselines": {
+      "cuda_sm121": {
+        "hardware": "NVIDIA GB10 (SM121)",
+        "latency_us": 3330.59,
+        "throughput": "238.7 GB/s",
+        "champion_file": "algorithms/quantization/c12_bf16_gemv/backends/cuda_sm121/champion.cu"
+      }
     }
   },
   {
@@ -1604,6 +1628,14 @@
     "champion_files": {
       "cuda_sm121": "champion.cu",
       "cpu": "champion.c"
+    },
+    "baselines": {
+      "cuda_sm121": {
+        "hardware": "NVIDIA GB10 (SM121)",
+        "latency_us": 106083.01,
+        "throughput": "6.2 GB/s",
+        "champion_file": "algorithms/sampling/cert_int8_lmhead/backends/cuda_sm121/champion.cu"
+      }
     }
   },
   {
@@ -1628,6 +1660,14 @@
     "champion_files": {
       "cuda_sm121": "champion.cu",
       "cpu": "champion.c"
+    },
+    "baselines": {
+      "cuda_sm121": {
+        "hardware": "NVIDIA GB10 (SM121)",
+        "latency_us": 10.69,
+        "throughput": "490.4 GB/s",
+        "champion_file": "algorithms/quantization/mxs2_scale_pack/backends/cuda_sm121/champion.cu"
+      }
     }
   },
   {
@@ -1655,6 +1695,14 @@
     "champion_files": {
       "cuda_sm121": "champion.cu",
       "cpu": "champion.c"
+    },
+    "baselines": {
+      "cuda_sm121": {
+        "hardware": "NVIDIA GB10 (SM121)",
+        "latency_us": 20.86,
+        "throughput": "44.9 GB/s",
+        "champion_file": "algorithms/moe/cptc_bw16_gemv/backends/cuda_sm121/champion.cu"
+      }
     }
   },
   {
@@ -1684,6 +1732,14 @@
     "champion_files": {
       "cuda_sm121": "champion.cu",
       "cpu": "champion.c"
+    },
+    "baselines": {
+      "cuda_sm121": {
+        "hardware": "NVIDIA GB10 (SM121)",
+        "latency_us": 682.46,
+        "throughput": "666.2 GB/s",
+        "champion_file": "algorithms/moe/cats_masked_fold/backends/cuda_sm121/champion.cu"
+      }
     }
   },
   {
@@ -1709,6 +1765,14 @@
     "champion_files": {
       "cuda_sm121": "champion.cu",
       "cpu": "champion.c"
+    },
+    "baselines": {
+      "cuda_sm121": {
+        "hardware": "NVIDIA GB10 (SM121)",
+        "latency_us": 3604.99,
+        "throughput": "211.3 GB/s",
+        "champion_file": "algorithms/moe/zipserv_tca_gemv/backends/cuda_sm121/champion.cu"
+      }
     }
   },
   {
@@ -1735,6 +1799,14 @@
     "champion_files": {
       "cuda_sm121": "champion.cu",
       "cpu": "champion.c"
+    },
+    "baselines": {
+      "cuda_sm121": {
+        "hardware": "NVIDIA GB10 (SM121)",
+        "latency_us": 581.92,
+        "throughput": "11.2 GB/s",
+        "champion_file": "algorithms/moe/subspec_verify_gemv/backends/cuda_sm121/champion.cu"
+      }
     }
   },
   {
@@ -1760,6 +1832,14 @@
     "champion_files": {
       "cuda_sm121": "champion.cu",
       "cpu": "champion.c"
+    },
+    "baselines": {
+      "cuda_sm121": {
+        "hardware": "NVIDIA GB10 (SM121)",
+        "latency_us": 70.18,
+        "throughput": "510.1 GB/s",
+        "champion_file": "algorithms/moe/tile_rans_gemv/backends/cuda_sm121/champion.cu"
+      }
     }
   },
   {
@@ -1785,6 +1865,14 @@
     "champion_files": {
       "cuda_sm121": "champion.cu",
       "cpu": "champion.c"
+    },
+    "baselines": {
+      "cuda_sm121": {
+        "hardware": "NVIDIA GB10 (SM121)",
+        "latency_us": 20.8,
+        "throughput": "144.4 GB/s",
+        "champion_file": "algorithms/moe/cosvq_barq_gemv/backends/cuda_sm121/champion.cu"
+      }
     }
   },
   {
@@ -1842,6 +1930,14 @@
     "champion_files": {
       "cuda_sm121": "champion.cu",
       "cpu": "champion.c"
+    },
+    "baselines": {
+      "cuda_sm121": {
+        "hardware": "NVIDIA GB10 (SM121)",
+        "latency_us": 238.85,
+        "throughput": "10.4 GB/s",
+        "champion_file": "algorithms/attention/loom_aqua_kv/backends/cuda_sm121/champion.cu"
+      }
     }
   },
   {
@@ -1869,6 +1965,14 @@
     "champion_files": {
       "cuda_sm121": "champion.cu",
       "cpu": "champion.c"
+    },
+    "baselines": {
+      "cuda_sm121": {
+        "hardware": "NVIDIA GB10 (SM121)",
+        "latency_us": 6241.38,
+        "throughput": "12.1 GB/s",
+        "champion_file": "algorithms/gemm/nvfp4_fused_qkvg_mlp/backends/cuda_sm121/champion.cu"
+      }
     }
   },
   {
@@ -1976,6 +2080,107 @@
     "champion_files": {
       "cuda_sm121": "champion.cu",
       "cpu": "champion.c"
+    }
+  },
+  {
+    "id": "llvq_leech_gemv",
+    "algo": "moe/llvq_leech_gemv",
+    "issue": "CH-46",
+    "title": "24D Extended-Golay Leech-Lattice Register Decode GEMV",
+    "subtitle": "1.625 bpw branch-free Golay G24 XOR lattice decode in registers with per-row scale",
+    "category": "moe",
+    "category_label": "Mixture of Experts",
+    "priority": "sm121_priority",
+    "metric_unit": "GB/s",
+    "geometry": {
+      "num_tokens": 4,
+      "num_rows": 2048,
+      "hidden": 1920
+    },
+    "tolerances": {
+      "max_abs_err": 0.05,
+      "rel_l2": 0.005
+    },
+    "roofline_target": "39-bit per 24-weight Golay G24 stream decoded branch-free in registers via XOR basis masks with zero LUT lookups, zero global atomics, and zero PTX spills.",
+    "accent": "amber",
+    "champion_files": {
+      "cuda_sm121": "champion.cu",
+      "cpu": "champion.c"
+    },
+    "baselines": {
+      "cuda_sm121": {
+        "hardware": "NVIDIA GB10 (SM121)",
+        "latency_us": 18.78,
+        "throughput": "46.3 GB/s",
+        "champion_file": "algorithms/moe/llvq_leech_gemv/backends/cuda_sm121/champion.cu"
+      }
+    }
+  },
+  {
+    "id": "rvq_emeans_gemv",
+    "algo": "moe/rvq_emeans_gemv",
+    "issue": "CH-47",
+    "title": "8D Two-Stage Residual-VQ Dual-SMEM Decode GEMV",
+    "subtitle": "1.625 bpw 2-stage RVQ (256x8 + 32x8) fixed-point codebooks staged in SMEM with register dot product",
+    "category": "moe",
+    "category_label": "Mixture of Experts",
+    "priority": "sm121_priority",
+    "metric_unit": "GB/s",
+    "geometry": {
+      "num_tokens": 4,
+      "num_rows": 2048,
+      "hidden": 2048
+    },
+    "tolerances": {
+      "max_abs_err": 0.05,
+      "rel_l2": 0.005
+    },
+    "roofline_target": "13-bit per 8-weight index stream against 2304 B dual SMEM codebooks; weights stay compressed in registers with coalesced loads and zero PTX spills.",
+    "accent": "cyan",
+    "champion_files": {
+      "cuda_sm121": "champion.cu",
+      "cpu": "champion.c"
+    },
+    "baselines": {
+      "cuda_sm121": {
+        "hardware": "NVIDIA GB10 (SM121)",
+        "latency_us": 24.99,
+        "throughput": "37.1 GB/s",
+        "champion_file": "algorithms/moe/rvq_emeans_gemv/backends/cuda_sm121/champion.cu"
+      }
+    }
+  },
+  {
+    "id": "sym_bw16_gemv",
+    "algo": "moe/sym_bw16_gemv",
+    "issue": "CH-48",
+    "title": "Symmetric BW16 (1.6 bpw) MoE GEMV",
+    "subtitle": "1.600 bpw Barnes-Wall RM(1,4) lattice GEMV with SoA 2x uint4 streaming loads and FP32 sign-XOR accumulation",
+    "category": "moe",
+    "category_label": "Mixture of Experts",
+    "priority": "sm121_priority",
+    "metric_unit": "GB/s",
+    "geometry": {
+      "N": 18432,
+      "K": 5120
+    },
+    "tolerances": {
+      "max_abs_err": 0.05,
+      "rel_l2": 0.005
+    },
+    "roofline_target": "SoA 2x uint4 coalesced Barnes-Wall lattice streaming at 1.600 bpw with half2 c=1 dots, rem32 sign-XOR c=0 accumulation, and zero PTX spills.",
+    "accent": "emerald",
+    "champion_files": {
+      "cuda_sm121": "champion.cu",
+      "cpu": "champion.c"
+    },
+    "baselines": {
+      "cuda_sm121": {
+        "hardware": "NVIDIA GB10 (SM121)",
+        "latency_us": 127.42,
+        "throughput": "149.4 GB/s",
+        "champion_file": "algorithms/moe/sym_bw16_gemv/backends/cuda_sm121/champion.cu"
+      }
     }
   }
 ]

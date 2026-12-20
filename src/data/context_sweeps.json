@@ -10,49 +10,63 @@
         "status": "ok",
         "latency_us": 12.48,
         "gbps": 5.25,
-        "spills_bytes": 0
+        "spills_bytes": 0,
+        "bound": "memory",
+        "us_per_1k_tok": 195.0
       },
       {
         "ctx": 4096,
         "status": "ok",
         "latency_us": 64.99,
         "gbps": 64.54,
-        "spills_bytes": 0
+        "spills_bytes": 0,
+        "bound": "memory",
+        "us_per_1k_tok": 15.867
       },
       {
         "ctx": 9216,
         "status": "ok",
         "latency_us": 128.32,
         "gbps": 73.54,
-        "spills_bytes": 0
+        "spills_bytes": 0,
+        "bound": "memory",
+        "us_per_1k_tok": 13.924
       },
       {
         "ctx": 32768,
         "status": "ok",
         "latency_us": 457.95,
         "gbps": 73.27,
-        "spills_bytes": 0
+        "spills_bytes": 0,
+        "bound": "memory",
+        "us_per_1k_tok": 13.976
       },
       {
         "ctx": 65536,
         "status": "ok",
         "latency_us": 910.88,
         "gbps": 73.67,
-        "spills_bytes": 0
+        "spills_bytes": 0,
+        "bound": "memory",
+        "us_per_1k_tok": 13.899
       },
       {
         "ctx": 131072,
         "status": "ok",
         "latency_us": 1803.01,
         "gbps": 74.44,
-        "spills_bytes": 0
+        "spills_bytes": 0,
+        "bound": "memory",
+        "us_per_1k_tok": 13.756
       },
       {
         "ctx": 262144,
         "status": "ok",
         "latency_us": 3597.82,
         "gbps": 74.61,
-        "spills_bytes": 0
+        "spills_bytes": 0,
+        "bound": "memory",
+        "us_per_1k_tok": 13.725
       }
     ],
     "attention/qsa_prefill_fa2": [
@@ -61,49 +75,64 @@
         "status": "ok",
         "latency_us": 20.67,
         "gbps": 63.41,
-        "spills_bytes": 0
+        "spills_bytes": 0,
+        "bound": "compute",
+        "us_per_1k_tok": 322.969,
+        "tflops": 1.62
       },
       {
         "ctx": 4096,
         "status": "ok",
         "latency_us": 6159.01,
         "gbps": 13.62,
-        "spills_bytes": 0
+        "spills_bytes": 0,
+        "bound": "compute",
+        "us_per_1k_tok": 1503.665,
+        "tflops": 22.32
       },
       {
         "ctx": 9216,
         "status": "ok",
         "latency_us": 29918.3,
         "gbps": 6.31,
-        "spills_bytes": 0
+        "spills_bytes": 0,
+        "bound": "compute",
+        "us_per_1k_tok": 3246.343,
+        "tflops": 23.26
       },
       {
         "ctx": 32768,
         "status": "ok",
         "latency_us": 427283.72,
         "gbps": 1.57,
-        "spills_bytes": 0
+        "spills_bytes": 0,
+        "bound": "compute",
+        "us_per_1k_tok": 13039.664,
+        "tflops": 20.59
       },
       {
         "ctx": 65536,
         "status": "skipped_dense_o_n2",
         "latency_us": null,
         "gbps": null,
-        "note": "Engine switches to Sparse QSA above 64K; dense O(N^2) benchmark capped at 32K."
+        "note": "Engine switches to Sparse QSA above 64K; dense O(N^2) benchmark capped at 32K.",
+        "bound": "compute"
       },
       {
         "ctx": 131072,
         "status": "skipped_dense_o_n2",
         "latency_us": null,
         "gbps": null,
-        "note": "Engine switches to Sparse QSA above 64K; dense O(N^2) benchmark capped at 32K."
+        "note": "Engine switches to Sparse QSA above 64K; dense O(N^2) benchmark capped at 32K.",
+        "bound": "compute"
       },
       {
         "ctx": 262144,
         "status": "skipped_dense_o_n2",
         "latency_us": null,
         "gbps": null,
-        "note": "Engine switches to Sparse QSA above 64K; dense O(N^2) benchmark capped at 32K."
+        "note": "Engine switches to Sparse QSA above 64K; dense O(N^2) benchmark capped at 32K.",
+        "bound": "compute"
       }
     ],
     "attention/qsa_verify_sparse": [
@@ -112,49 +141,63 @@
         "status": "ok",
         "latency_us": 12.77,
         "gbps": 30.8,
-        "spills_bytes": 0
+        "spills_bytes": 0,
+        "bound": "memory",
+        "us_per_1k_tok": 199.531
       },
       {
         "ctx": 4096,
         "status": "ok",
         "latency_us": 106.94,
         "gbps": 40.45,
-        "spills_bytes": 0
+        "spills_bytes": 0,
+        "bound": "memory",
+        "us_per_1k_tok": 26.108
       },
       {
         "ctx": 9216,
         "status": "ok",
         "latency_us": 105.92,
         "gbps": 40.84,
-        "spills_bytes": 0
+        "spills_bytes": 0,
+        "bound": "memory",
+        "us_per_1k_tok": 11.493
       },
       {
         "ctx": 32768,
         "status": "ok",
         "latency_us": 105.92,
         "gbps": 40.84,
-        "spills_bytes": 0
+        "spills_bytes": 0,
+        "bound": "memory",
+        "us_per_1k_tok": 3.232
       },
       {
         "ctx": 65536,
         "status": "ok",
         "latency_us": 114.75,
         "gbps": 37.69,
-        "spills_bytes": 0
+        "spills_bytes": 0,
+        "bound": "memory",
+        "us_per_1k_tok": 1.751
       },
       {
         "ctx": 131072,
         "status": "ok",
         "latency_us": 107.68,
         "gbps": 40.17,
-        "spills_bytes": 0
+        "spills_bytes": 0,
+        "bound": "memory",
+        "us_per_1k_tok": 0.822
       },
       {
         "ctx": 262144,
         "status": "ok",
         "latency_us": 108.06,
         "gbps": 40.03,
-        "spills_bytes": 0
+        "spills_bytes": 0,
+        "bound": "memory",
+        "us_per_1k_tok": 0.412
       }
     ],
     "recurrence/gdn_prefill_flashqla": [
@@ -163,49 +206,63 @@
         "status": "ok",
         "latency_us": 28.22,
         "gbps": 74.3,
-        "spills_bytes": 0
+        "spills_bytes": 0,
+        "bound": "memory",
+        "us_per_1k_tok": 440.938
       },
       {
         "ctx": 4096,
         "status": "ok",
         "latency_us": 1933.31,
         "gbps": 69.42,
-        "spills_bytes": 0
+        "spills_bytes": 0,
+        "bound": "memory",
+        "us_per_1k_tok": 472.0
       },
       {
         "ctx": 9216,
         "status": "ok",
         "latency_us": 4728.42,
         "gbps": 63.87,
-        "spills_bytes": 0
+        "spills_bytes": 0,
+        "bound": "memory",
+        "us_per_1k_tok": 513.066
       },
       {
         "ctx": 32768,
         "status": "ok",
         "latency_us": 16108.86,
         "gbps": 66.66,
-        "spills_bytes": 0
+        "spills_bytes": 0,
+        "bound": "memory",
+        "us_per_1k_tok": 491.603
       },
       {
         "ctx": 65536,
         "status": "ok",
         "latency_us": 32751.74,
         "gbps": 65.57,
-        "spills_bytes": 0
+        "spills_bytes": 0,
+        "bound": "memory",
+        "us_per_1k_tok": 499.752
       },
       {
         "ctx": 131072,
         "status": "ok",
         "latency_us": 64051.58,
         "gbps": 67.05,
-        "spills_bytes": 0
+        "spills_bytes": 0,
+        "bound": "memory",
+        "us_per_1k_tok": 488.675
       },
       {
         "ctx": 262144,
         "status": "ok",
         "latency_us": 132557.92,
         "gbps": 64.8,
-        "spills_bytes": 0
+        "spills_bytes": 0,
+        "bound": "memory",
+        "us_per_1k_tok": 505.668
       }
     ],
     "quantization/kv_quant_pack": [
@@ -214,49 +271,63 @@
         "status": "ok",
         "latency_us": 3.1,
         "gbps": 52.78,
-        "spills_bytes": 0
+        "spills_bytes": 0,
+        "bound": "memory",
+        "us_per_1k_tok": 48.438
       },
       {
         "ctx": 4096,
         "status": "ok",
         "latency_us": 21.89,
         "gbps": 479.06,
-        "spills_bytes": 0
+        "spills_bytes": 0,
+        "bound": "memory",
+        "us_per_1k_tok": 5.344
       },
       {
         "ctx": 9216,
         "status": "ok",
         "latency_us": 133.44,
         "gbps": 176.81,
-        "spills_bytes": 0
+        "spills_bytes": 0,
+        "bound": "memory",
+        "us_per_1k_tok": 14.479
       },
       {
         "ctx": 32768,
         "status": "ok",
         "latency_us": 606.21,
         "gbps": 138.38,
-        "spills_bytes": 0
+        "spills_bytes": 0,
+        "bound": "memory",
+        "us_per_1k_tok": 18.5
       },
       {
         "ctx": 65536,
         "status": "ok",
         "latency_us": 1204.38,
         "gbps": 139.3,
-        "spills_bytes": 0
+        "spills_bytes": 0,
+        "bound": "memory",
+        "us_per_1k_tok": 18.377
       },
       {
         "ctx": 131072,
         "status": "ok",
         "latency_us": 2400.54,
         "gbps": 139.78,
-        "spills_bytes": 0
+        "spills_bytes": 0,
+        "bound": "memory",
+        "us_per_1k_tok": 18.315
       },
       {
         "ctx": 262144,
         "status": "ok",
         "latency_us": 4820.42,
         "gbps": 139.22,
-        "spills_bytes": 0
+        "spills_bytes": 0,
+        "bound": "memory",
+        "us_per_1k_tok": 18.388
       }
     ]
   },

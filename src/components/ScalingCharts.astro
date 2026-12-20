@@ -2,8 +2,11 @@
 interface AlgoSweepPoint {
   ctx: number;
   status: string;
+  bound?: "compute" | "memory";
   latency_us: number | null;
+  us_per_1k_tok?: number | null;
   gbps: number | null;
+  tflops?: number | null;
   spills_bytes?: number;
   note?: string;
 }
@@ -75,15 +78,18 @@ const scalingPayload = JSON.stringify({
     <div class="aa-panel chart-card scaling-card">
       <div class="chart-toolbar scaling-toolbar">
         <div>
-          <h3 class="scaling-card-title">SM121 Kernel Scaling (64 &rarr; 256K)</h3>
-          <p class="scaling-card-sub">Latency (µs, log) - lower &amp; flatter = better scaling as context grows from 64 to 256K tokens · toggle metric or series inline</p>
+          <h3 class="scaling-card-title">SM121 Kernel Scaling vs. Context Length (64 &rarr; 256K tok)</h3>
+          <p class="scaling-card-sub" id="scaling-kernel-sub">X-axis is prompt context size (not time) · per-1K-token cost (µs, log) — ↓ lower &amp; flatter = better scaling</p>
         </div>
         <div class="metric-switch" role="group" aria-label="Kernel scaling metric">
-          <button type="button" class="metric-btn" aria-pressed="true" data-scaling-metric="latency">
-            Latency (µs, log)
+          <button type="button" class="metric-btn" aria-pressed="true" data-scaling-metric="per1k">
+            Cost / 1K Tok (µs, log)
+          </button>
+          <button type="button" class="metric-btn" aria-pressed="false" data-scaling-metric="latency">
+            Total Latency (µs, log)
           </button>
           <button type="button" class="metric-btn" aria-pressed="false" data-scaling-metric="gbps">
-            Bandwidth (GB/s)
+            HBM Bandwidth (GB/s)
           </button>
         </div>
       </div>
@@ -114,16 +120,26 @@ const scalingPayload = JSON.stringify({
         ></svg>
         <div id="scaling-kernel-tip" class="chart-floating-tip" hidden></div>
       </div>
+      <p class="scaling-note" id="scaling-kernel-note">
+        Total latency naturally rises as context grows from 64 to 256K tokens (more work per step). Switch to <strong>Cost / 1K Tok</strong> to compare scaling efficiency, or <strong>HBM Bandwidth</strong> for sustained memory-bound throughput.
+      </p>
     </div>
 
-    <!-- Graph 2: End-to-End Cold TTFT & Prefill Throughput (42 -> 222K tokens) -->
+    <!-- Graph 2: End-to-End Cold Prefill Line Chart (64 -> 222K tokens) -->
     <div class="aa-panel chart-card scaling-card">
       <div class="chart-toolbar scaling-toolbar">
         <div>
-          <h3 class="scaling-card-title">Cold Prefill TTFT &amp; Prefill Rate (64 &rarr; 222K)</h3>
-          <p class="scaling-card-sub">Cold-cache C=1 sweep on GB10 (prefix reuse = 0) · bars show Cold TTFT (s), line shows prefill rate</p>
+          <h3 class="scaling-card-title">Cold Prefill Scaling (64 &rarr; 222K)</h3>
+          <p class="scaling-card-sub" id="scaling-engine-sub">Cold-cache C=1 sweep on GB10 (prefix reuse = 0) · prefill rate (tok/s) — ↑ higher = faster</p>
         </div>
-        <span class="tag-history tnum">LIVE E2E SWEEP</span>
+        <div class="metric-switch" role="group" aria-label="Cold prefill metric">
+          <button type="button" class="metric-btn" aria-pressed="true" data-engine-metric="prefill">
+            Prefill Rate (tok/s)
+          </button>
+          <button type="button" class="metric-btn" aria-pressed="false" data-engine-metric="ttft">
+            Cold TTFT (s)
+          </button>
+        </div>
       </div>
 
       <div class="svg-stage" style="margin-top: 0.75rem;">
@@ -133,12 +149,12 @@ const scalingPayload = JSON.stringify({
           width="100%"
           height="auto"
           role="img"
-          aria-label="Cold prefill TTFT and prefill throughput from 64 to 222K context"
+          aria-label="Cold prefill rate and TTFT line chart from 64 to 222K context"
         ></svg>
         <div id="scaling-engine-tip" class="chart-floating-tip" hidden></div>
       </div>
       <p class="scaling-note">
-        Prefill rate peaks around 9K context then tapers: attention cost grows quadratically with context length (O(N&sup2;)), so each additional token costs more to prefill as the window expands.
+        Prefill rate peaks around 9K context then tapers: dense attention grows quadratically with context length (O(N&sup2;)), so each additional token costs more to prefill as the window expands.
       </p>
     </div>
   </div>
@@ -179,8 +195,11 @@ const scalingPayload = JSON.stringify({
   interface SweepPt {
     ctx: number;
     status: string;
+    bound?: "compute" | "memory";
     latency_us: number | null;
+    us_per_1k_tok?: number | null;
     gbps: number | null;
+    tflops?: number | null;
     note?: string;
   }
 
@@ -218,7 +237,8 @@ const scalingPayload = JSON.stringify({
   const engineCtx: EngineSweepPt[] = scalingParsed.engineCtx || [];
   const draftingAb: DraftPt[] = scalingParsed.draftingAb || [];
 
-  let scalingMetric: "latency" | "gbps" = "latency";
+  let scalingMetric: "per1k" | "latency" | "gbps" = "per1k";
+  let engineMetric: "prefill" | "ttft" = "prefill";
   const enabledSeries = new Set<string>(algoSweeps.map((s) => s.algo));
   let globalCategoryFilter = "All";
 
@@ -237,16 +257,55 @@ const scalingPayload = JSON.stringify({
     positionTip(tip, (cx / W) * 100, (cy / H) * 100, accent);
   }
 
+  function isComputeBound(series: AlgoSweepSeries): boolean {
+    return series.algo === "attention/qsa_prefill_fa2" || series.points.some((p) => p.bound === "compute");
+  }
+
+  function metricValue(pt: SweepPt, metric: "per1k" | "latency" | "gbps"): number | null {
+    if (metric === "latency") return pt.latency_us;
+    if (metric === "per1k") {
+      if (pt.us_per_1k_tok !== undefined && pt.us_per_1k_tok !== null) return pt.us_per_1k_tok;
+      if (pt.latency_us !== null && pt.ctx > 0) return pt.latency_us / (pt.ctx / 1000);
+      return null;
+    }
+    return pt.gbps;
+  }
+
   function renderKernelScaling() {
     const svg = document.getElementById("scaling-kernel-svg") as SVGSVGElement | null;
     const tip = document.getElementById("scaling-kernel-tip");
+    const subEl = document.getElementById("scaling-kernel-sub");
+    const noteEl = document.getElementById("scaling-kernel-note");
     if (!svg) return;
     svg.innerHTML = "";
     if (tip) tip.hidden = true;
 
+    if (subEl) {
+      if (scalingMetric === "per1k") {
+        subEl.textContent = "X-axis is prompt context size (not time) · cost per 1K tokens (µs, log) — ↓ lower & flatter = better scaling";
+      } else if (scalingMetric === "latency") {
+        subEl.textContent = "X-axis is prompt context size (not time) · total latency (µs, log) — ↓ lower = faster";
+      } else {
+        subEl.textContent = "X-axis is prompt context size (not time) · HBM bandwidth (GB/s) for memory-bound O(N) kernels — ↑ higher = better";
+      }
+    }
+    if (noteEl) {
+      if (scalingMetric === "gbps") {
+        noteEl.innerHTML =
+          "HBM GB/s shows memory-bound O(N) kernels (flat plateau = sustained GB10 bandwidth saturation). O(N&sup2;) <strong>QSA Prefill FA2</strong> is compute-bound (measured in <strong>TFLOP/s</strong>, excluded from HBM GB/s; view in Latency / Cost tooltips).";
+      } else if (scalingMetric === "per1k") {
+        noteEl.innerHTML =
+          "Per-1K-token cost drops or stays flat for O(1)/O(N) kernels as context grows, while dense O(N&sup2;) <strong>QSA Prefill FA2</strong> climbs steeply past 4K tokens.";
+      } else {
+        noteEl.innerHTML =
+          "Total latency naturally grows with prompt length (64 &rarr; 256K tokens is larger workload, not regression over time). Compare slope across kernels.";
+      }
+    }
+
     const activeSeries = algoSweeps.filter((s) => {
       if (!enabledSeries.has(s.algo)) return false;
       if (globalCategoryFilter !== "All" && s.category !== globalCategoryFilter) return false;
+      if (scalingMetric === "gbps" && isComputeBound(s)) return false;
       return true;
     });
 
@@ -264,7 +323,9 @@ const scalingPayload = JSON.stringify({
         sSvgEl(
           "text",
           { x: W / 2, y: H / 2, "text-anchor": "middle", fill: "#52525B", "font-size": 12.5 },
-          "No kernel scaling curves match active category / series toggles."
+          scalingMetric === "gbps"
+            ? "Selected kernel is compute-bound (TFLOP/s); switch to Cost/1K Tok or Total Latency."
+            : "No kernel scaling curves match active category / series toggles."
         )
       );
       return;
@@ -273,7 +334,7 @@ const scalingPayload = JSON.stringify({
     const vals: number[] = [];
     activeSeries.forEach((s) =>
       s.points.forEach((p) => {
-        const v = scalingMetric === "latency" ? p.latency_us : p.gbps;
+        const v = metricValue(p, scalingMetric);
         if (v !== null && v > 0) vals.push(v);
       })
     );
@@ -284,7 +345,7 @@ const scalingPayload = JSON.stringify({
       PAD_L + ((Math.log2(Math.max(ctx, 64)) - logCtxMin) / (logCtxMax - logCtxMin)) * PW;
 
     let yPos: (v: number) => number;
-    if (scalingMetric === "latency") {
+    if (scalingMetric === "latency" || scalingMetric === "per1k") {
       const yLogs = vals.map((v) => Math.log10(v));
       const yMin = Math.floor(Math.min(...yLogs));
       const yMax = Math.ceil(Math.max(...yLogs));
@@ -323,8 +384,14 @@ const scalingPayload = JSON.stringify({
     });
 
     svg.appendChild(
-      sSvgEl("text", { x: PAD_L + PW / 2, y: H - 5, "text-anchor": "middle", fill: "#18181B", "font-size": 10.5, "font-weight": 700 }, "Context Length (tokens, log₂)")
+      sSvgEl("text", { x: PAD_L + PW / 2, y: H - 5, "text-anchor": "middle", fill: "#18181B", "font-size": 10.5, "font-weight": 700 }, "Context Length (tokens, log₂) — workload size, not time")
     );
+    const yAxisLabel =
+      scalingMetric === "per1k"
+        ? "Cost / 1K Tok (µs, log) ↓"
+        : scalingMetric === "latency"
+          ? "Total Latency (µs, log) ↓"
+          : "HBM Bandwidth (GB/s) ↑";
     svg.appendChild(
       sSvgEl(
         "text",
@@ -337,13 +404,13 @@ const scalingPayload = JSON.stringify({
           "font-weight": 700,
           transform: `rotate(-90 14 ${PAD_T + PH / 2})`,
         },
-        scalingMetric === "latency" ? "Latency (µs, log)" : "Bandwidth (GB/s)"
+        yAxisLabel
       )
     );
 
     activeSeries.forEach((series) => {
       const validPts = series.points
-        .map((p) => ({ pt: p, val: scalingMetric === "latency" ? p.latency_us : p.gbps }))
+        .map((p) => ({ pt: p, val: metricValue(p, scalingMetric) }))
         .filter((item): item is { pt: SweepPt; val: number } => item.val !== null && item.val > 0);
 
       if (validPts.length > 1) {
@@ -360,6 +427,7 @@ const scalingPayload = JSON.stringify({
         );
       }
 
+      const compute = isComputeBound(series);
       validPts.forEach((item) => {
         const cx = xPos(item.pt.ctx);
         const cy = yPos(item.val);
@@ -378,19 +446,28 @@ const scalingPayload = JSON.stringify({
           if (!tip) return;
           const ctxTag = CTX_LABELS[item.pt.ctx] ?? String(item.pt.ctx);
           const latStr = item.pt.latency_us !== null ? `${item.pt.latency_us.toFixed(2)} µs` : "-";
-          const bwStr = item.pt.gbps !== null ? `${item.pt.gbps.toFixed(1)} GB/s` : "-";
+          const per1kVal = metricValue(item.pt, "per1k");
+          const per1kStr = per1kVal !== null ? `${per1kVal.toFixed(2)} µs/1K` : "-";
+          const thirdLabel = compute ? "Compute" : "Bandwidth";
+          const thirdVal = compute
+            ? item.pt.tflops !== undefined && item.pt.tflops !== null
+              ? `${item.pt.tflops.toFixed(2)} TFLOP/s`
+              : "-"
+            : item.pt.gbps !== null
+              ? `${item.pt.gbps.toFixed(1)} GB/s`
+              : "-";
           tip.innerHTML = `
             <div class="tip-head">
               <span class="tip-title">${esc(series.label)}</span>
               <span class="tip-badge" style="background:${series.color}">${esc(ctxTag)} ctx</span>
             </div>
             <div class="tip-grid">
-              <div class="tip-kv"><span>Context</span><strong>${item.pt.ctx.toLocaleString()} tok</strong></div>
-              <div class="tip-kv"><span>Latency</span><strong>${esc(latStr)}</strong></div>
-              <div class="tip-kv"><span>Bandwidth</span><strong>${esc(bwStr)}</strong></div>
+              <div class="tip-kv"><span>Total Latency</span><strong>${esc(latStr)}</strong></div>
+              <div class="tip-kv"><span>Cost / 1K Tok</span><strong>${esc(per1kStr)}</strong></div>
+              <div class="tip-kv"><span>${thirdLabel}</span><strong>${esc(thirdVal)}</strong></div>
               <div class="tip-kv"><span>PTX Spills</span><strong>0 bytes</strong></div>
             </div>
-            <div class="tip-footer"><span>SM121 (GB10)</span><span>Click for algo &rarr;</span></div>`;
+            <div class="tip-footer"><span>SM121 (GB10) · ${compute ? "Compute-bound O(N²)" : "Memory-bound O(N)"}</span><span>Click for algo &rarr;</span></div>`;
           positionScalingTip(tip, cx, cy, W, H, series.color);
         };
         g.addEventListener("mouseenter", showTip);
@@ -405,7 +482,15 @@ const scalingPayload = JSON.stringify({
       });
     });
 
-    if (scalingMetric === "latency" && activeSeries.some((s) => s.algo === "attention/qsa_verify_sparse")) {
+    if (scalingMetric === "per1k" && activeSeries.some((s) => s.algo === "attention/qsa_verify_sparse")) {
+      const sparseEndY = yPos(108.06 / 262.144);
+      svg.appendChild(
+        sSvgEl("rect", { x: xPos(32768) - 20, y: Math.max(PAD_T + 4, sparseEndY - 26), width: 170, height: 18, rx: 4, fill: "#FFFFFF", stroke: "#0096C7", "stroke-width": 1 })
+      );
+      svg.appendChild(
+        sSvgEl("text", { x: xPos(32768) + 65, y: Math.max(PAD_T + 16, sparseEndY - 14), "text-anchor": "middle", fill: "#0369A1", "font-family": "monospace", "font-size": 9.2, "font-weight": 700 }, "Sparse verify: 0.41µs/1K @ 256K")
+      );
+    } else if (scalingMetric === "latency" && activeSeries.some((s) => s.algo === "attention/qsa_verify_sparse")) {
       const sparseEndY = yPos(108.06);
       svg.appendChild(
         sSvgEl("rect", { x: xPos(65536) - 62, y: sparseEndY + 9, width: 158, height: 18, rx: 4, fill: "#FFFFFF", stroke: "#0096C7", "stroke-width": 1 })
@@ -419,63 +504,52 @@ const scalingPayload = JSON.stringify({
   function renderEngineScaling() {
     const svg = document.getElementById("scaling-engine-svg") as SVGSVGElement | null;
     const tip = document.getElementById("scaling-engine-tip");
+    const subEl = document.getElementById("scaling-engine-sub");
     if (!svg || engineCtx.length === 0) return;
     svg.innerHTML = "";
     if (tip) tip.hidden = true;
 
+    const isPrefill = engineMetric === "prefill";
+    const accent = isPrefill ? "#FF4D00" : "#18181B";
+    if (subEl) {
+      subEl.textContent = isPrefill
+        ? "Cold-cache C=1 sweep on GB10 (prefix reuse = 0) · prefill rate (tok/s) — ↑ higher = faster"
+        : "Cold-cache C=1 sweep on GB10 (prefix reuse = 0) · cold TTFT (s) — ↓ lower = faster";
+    }
+
     const W = 560;
     const H = 325;
-    const PAD_L = 52;
-    const PAD_R = 54;
+    const PAD_L = 56;
+    const PAD_R = 26;
     const PAD_T = 26;
     const PAD_B = 46;
     const PW = W - PAD_L - PAD_R;
     const PH = H - PAD_T - PAD_B;
 
-    const rows = engineCtx.filter((r) => r.cold_ttft_s !== undefined);
-    const maxTtft = Math.max(...rows.map((r) => r.cold_ttft_s ?? 0), 10) * 1.12;
-    const maxPrefill = Math.max(...rows.map((r) => r.prefill_tok_s ?? 0), 1000) * 1.15;
+    const rows = engineCtx.filter((r) => (isPrefill ? r.prefill_tok_s !== undefined : r.cold_ttft_s !== undefined));
+    if (rows.length === 0) return;
 
+    const values = rows.map((r) => (isPrefill ? (r.prefill_tok_s ?? 0) : (r.cold_ttft_s ?? 0)));
+    const maxVal = Math.max(...values, isPrefill ? 1000 : 10) * 1.16;
     const slotW = PW / Math.max(rows.length, 1);
-    const barW = Math.min(38, slotW * 0.46);
-    const yTtft = (sec: number) => PAD_T + PH - (sec / maxTtft) * PH;
-    const yPrefill = (tps: number) => PAD_T + PH - (tps / maxPrefill) * PH;
+    const xAt = (idx: number) => PAD_L + slotW * (idx + 0.5);
+    const yAt = (v: number) => PAD_T + PH - (v / maxVal) * PH;
 
     [0, 0.25, 0.5, 0.75, 1].forEach((f) => {
-      const sec = maxTtft * f;
-      const y = yTtft(sec);
+      const val = maxVal * f;
+      const y = yAt(val);
       svg.appendChild(sSvgEl("line", { x1: PAD_L, y1: y, x2: W - PAD_R, y2: y, stroke: "#E4E4E7", "stroke-width": 1 }));
+      const tickLabel = isPrefill ? `${(val / 1000).toFixed(1)}k` : `${Math.round(val)}s`;
       svg.appendChild(
-        sSvgEl("text", { x: PAD_L - 8, y: y + 4, "text-anchor": "end", fill: "#52525B", "font-family": "monospace", "font-size": 10 }, `${Math.round(sec)}s`)
-      );
-      const tps = maxPrefill * f;
-      svg.appendChild(
-        sSvgEl("text", { x: W - PAD_R + 8, y: y + 4, "text-anchor": "start", fill: "#FF4D00", "font-family": "monospace", "font-size": 10 }, `${(tps / 1000).toFixed(1)}k`)
+        sSvgEl("text", { x: PAD_L - 8, y: y + 4, "text-anchor": "end", fill: accent, "font-family": "monospace", "font-size": 10 }, tickLabel)
       );
     });
 
     const linePts: string[] = [];
     rows.forEach((r, idx) => {
-      const cx = PAD_L + slotW * (idx + 0.5);
-      const ttft = r.cold_ttft_s ?? 0;
-      const bh = Math.max(3, (ttft / maxTtft) * PH);
-      const by = PAD_T + PH - bh;
-
-      const rect = sSvgEl("rect", {
-        x: (cx - barW / 2).toFixed(1),
-        y: by.toFixed(1),
-        width: barW.toFixed(1),
-        height: bh.toFixed(1),
-        rx: 4,
-        fill: "#18181B",
-        "fill-opacity": 0.85,
-      });
-      svg.appendChild(rect);
-
-      if (r.prefill_tok_s !== undefined) {
-        linePts.push(`${cx.toFixed(1)},${yPrefill(r.prefill_tok_s).toFixed(1)}`);
-      }
-
+      const cx = xAt(idx);
+      const val = isPrefill ? (r.prefill_tok_s ?? 0) : (r.cold_ttft_s ?? 0);
+      linePts.push(`${cx.toFixed(1)},${yAt(val).toFixed(1)}`);
       svg.appendChild(
         sSvgEl("text", { x: cx.toFixed(1), y: H - 22, "text-anchor": "middle", fill: "#18181B", "font-family": "monospace", "font-size": 10, "font-weight": 700 }, r.target)
       );
@@ -483,15 +557,32 @@ const scalingPayload = JSON.stringify({
 
     if (linePts.length > 1) {
       svg.appendChild(
-        sSvgEl("polyline", { fill: "none", stroke: "#FF4D00", "stroke-width": 2.4, "stroke-linecap": "round", "stroke-linejoin": "round", points: linePts.join(" ") })
+        sSvgEl("polyline", { fill: "none", stroke: accent, "stroke-width": 2.6, "stroke-linecap": "round", "stroke-linejoin": "round", points: linePts.join(" ") })
       );
     }
 
     rows.forEach((r, idx) => {
-      const cx = PAD_L + slotW * (idx + 0.5);
-      const py = yPrefill(r.prefill_tok_s ?? 0);
+      const cx = xAt(idx);
+      const val = isPrefill ? (r.prefill_tok_s ?? 0) : (r.cold_ttft_s ?? 0);
+      const py = yAt(val);
       const g = sSvgEl("g", { class: "scatter-node", tabindex: 0 });
-      g.appendChild(sSvgEl("circle", { cx: cx.toFixed(1), cy: py.toFixed(1), r: 5, fill: "#FF4D00", stroke: "#FFFFFF", "stroke-width": 1.4 }));
+      g.appendChild(sSvgEl("circle", { cx: cx.toFixed(1), cy: py.toFixed(1), r: 5, fill: accent, stroke: "#FFFFFF", "stroke-width": 1.5 }));
+      const valLbl = isPrefill ? `${Math.round(val)}` : `${val >= 10 ? val.toFixed(1) : val.toFixed(2)}s`;
+      g.appendChild(
+        sSvgEl(
+          "text",
+          {
+            x: cx.toFixed(1),
+            y: (py - 10).toFixed(1),
+            "text-anchor": "middle",
+            fill: accent,
+            "font-family": "monospace",
+            "font-size": 9.5,
+            "font-weight": 700,
+          },
+          valLbl
+        )
+      );
       const hit = sSvgEl("rect", {
         x: (cx - slotW * 0.42).toFixed(1),
         y: PAD_T,
@@ -512,16 +603,16 @@ const scalingPayload = JSON.stringify({
         tip.innerHTML = `
           <div class="tip-head">
             <span class="tip-title">Context ${esc(r.target)}</span>
-            <span class="tip-badge" style="background:#FF4D00">${r.prompt_tokens?.toLocaleString() ?? "?"} tok</span>
+            <span class="tip-badge" style="background:${accent}">${r.prompt_tokens?.toLocaleString() ?? "?"} tok</span>
           </div>
           <div class="tip-grid">
-            <div class="tip-kv"><span>Cold TTFT</span><strong>${(r.cold_ttft_s ?? 0).toFixed(3)}s</strong></div>
             <div class="tip-kv"><span>Prefill</span><strong>${Math.round(r.prefill_tok_s ?? 0)} tok/s</strong></div>
+            <div class="tip-kv"><span>Cold TTFT</span><strong>${(r.cold_ttft_s ?? 0).toFixed(3)}s</strong></div>
             <div class="tip-kv"><span>Decode</span><strong>${esc(decNote)}</strong></div>
             <div class="tip-kv"><span>Prefix Reuse</span><strong>0 (cold)</strong></div>
           </div>
           <div class="tip-footer"><span>Cold cache · C=1</span><span>NVIDIA GB10</span></div>`;
-        positionScalingTip(tip, cx, py, W, H, "#FF4D00");
+        positionScalingTip(tip, cx, py, W, H, accent);
       };
       g.addEventListener("mouseenter", showTip);
       g.addEventListener("focus", showTip);
@@ -531,38 +622,19 @@ const scalingPayload = JSON.stringify({
       svg.appendChild(g);
     });
 
-    svg.appendChild(sSvgEl("text", { x: PAD_L + 4, y: 14, fill: "#18181B", "font-family": "monospace", "font-size": 9.8, "font-weight": 700 }, "Bars: Cold TTFT (s)"));
-    svg.appendChild(sSvgEl("text", { x: W - PAD_R - 4, y: 14, "text-anchor": "end", fill: "#FF4D00", "font-family": "monospace", "font-size": 9.8, "font-weight": 700 }, "Line: Prefill tok/s"));
-
-    // Explicit Y axis titles: left = Cold TTFT, right = Prefill Rate
     svg.appendChild(
       sSvgEl(
         "text",
         {
-          x: 12,
+          x: 13,
           y: PAD_T + PH / 2,
           "text-anchor": "middle",
-          fill: "#18181B",
+          fill: accent,
           "font-size": 10.5,
           "font-weight": 700,
-          transform: `rotate(-90 12 ${PAD_T + PH / 2})`,
+          transform: `rotate(-90 13 ${PAD_T + PH / 2})`,
         },
-        "Cold TTFT (s)"
-      )
-    );
-    svg.appendChild(
-      sSvgEl(
-        "text",
-        {
-          x: W - 10,
-          y: PAD_T + PH / 2,
-          "text-anchor": "middle",
-          fill: "#FF4D00",
-          "font-size": 10.5,
-          "font-weight": 700,
-          transform: `rotate(90 ${W - 10} ${PAD_T + PH / 2})`,
-        },
-        "Prefill Rate (tok/s)"
+        isPrefill ? "Prefill Rate (tok/s) ↑" : "Cold TTFT (s) ↓"
       )
     );
     svg.appendChild(sSvgEl("text", { x: PAD_L + PW / 2, y: H - 5, "text-anchor": "middle", fill: "#18181B", "font-size": 10.5, "font-weight": 700 }, "Prompt Context Window"));
@@ -661,11 +733,21 @@ const scalingPayload = JSON.stringify({
 
   document.querySelectorAll<HTMLButtonElement>("[data-scaling-metric]").forEach((btn) => {
     btn.addEventListener("click", () => {
-      scalingMetric = (btn.dataset.scalingMetric || "latency") as "latency" | "gbps";
+      scalingMetric = (btn.dataset.scalingMetric || "per1k") as "per1k" | "latency" | "gbps";
       document.querySelectorAll<HTMLButtonElement>("[data-scaling-metric]").forEach((b) => {
         b.setAttribute("aria-pressed", b === btn ? "true" : "false");
       });
       renderKernelScaling();
+    });
+  });
+
+  document.querySelectorAll<HTMLButtonElement>("[data-engine-metric]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      engineMetric = (btn.dataset.engineMetric || "prefill") as "prefill" | "ttft";
+      document.querySelectorAll<HTMLButtonElement>("[data-engine-metric]").forEach((b) => {
+        b.setAttribute("aria-pressed", b === btn ? "true" : "false");
+      });
+      renderEngineScaling();
     });
   });
 
