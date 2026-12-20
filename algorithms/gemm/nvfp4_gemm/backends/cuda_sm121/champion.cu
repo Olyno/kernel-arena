@@ -5,6 +5,8 @@
 #include <cuda_runtime.h>
 #include <stdint.h>
 
+#include "nvfp4_rmsnorm_fp4.cuh"
+
 namespace {
 
 constexpr int NV4_SPLIT_K = 3;
