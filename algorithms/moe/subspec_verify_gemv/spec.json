@@ -1,0 +1,94 @@
+{
+  "id": "subspec_verify_gemv",
+  "category": "moe",
+  "title": "Batched Speculative Native MXFP4 Expert Verify GEMV",
+  "priority": "sm121_priority",
+  "summary": "Native MXFP4 (E2M1 nibble + per-32 UE8M0 scale) MoE GEMV that loads each weight block exactly once and folds the dot products of up to 12 speculative tokens through one decode pass with register-resident accumulators, while a per-row verify mask skips every weight load for experts already verified exact in RAM or inactive.",
+  "engine_sources": [],
+  "shapes": {
+    "target": {
+      "N": 2304,
+      "K": 5120,
+      "B": 8
+    },
+    "verify": {
+      "N": 64,
+      "K": 256,
+      "B": 4
+    }
+  },
+  "seed": 4417,
+  "bytes_moved_target": 6506752,
+  "tolerances": {
+    "max_abs_err": 0.05,
+    "rel_l2": 0.005
+  },
+  "metric_unit": "GB/s",
+  "c_abi": {
+    "symbol": "subspec_verify_gemv_run",
+    "args": [
+      {
+        "name": "N",
+        "type": "int"
+      },
+      {
+        "name": "K",
+        "type": "int"
+      },
+      {
+        "name": "B",
+        "type": "int"
+      },
+      {
+        "name": "x",
+        "type": "float*",
+        "len_expr": "B*K",
+        "init": {
+          "kind": "uniform",
+          "low": -0.5,
+          "high": 0.5
+        }
+      },
+      {
+        "name": "w_q4",
+        "type": "uint8*",
+        "len_expr": "N*K/2",
+        "init": {
+          "kind": "randint",
+          "low": 0,
+          "high": 255
+        }
+      },
+      {
+        "name": "w_scale",
+        "type": "uint8*",
+        "len_expr": "N*K/32",
+        "init": {
+          "kind": "randint",
+          "low": 122,
+          "high": 126
+        }
+      },
+      {
+        "name": "verify_mask",
+        "type": "uint8*",
+        "len_expr": "N",
+        "init": {
+          "kind": "randint",
+          "low": 0,
+          "high": 1
+        }
+      },
+      {
+        "name": "out",
+        "type": "float*",
+        "role": "output",
+        "len_expr": "B*N"
+      }
+    ]
+  },
+  "target_backends": [
+    "cuda_sm121",
+    "cpu"
+  ]
+}

@@ -1710,5 +1710,31 @@
       "cuda_sm121": "champion.cu",
       "cpu": "champion.c"
     }
+  },
+  {
+    "id": "subspec_verify_gemv",
+    "algo": "moe/subspec_verify_gemv",
+    "issue": "CH-36",
+    "title": "Batched Speculative Native MXFP4 Expert Verify GEMV",
+    "subtitle": "One Weight Load Feeds Every Speculative Token; Masked Rows Skip DRAM",
+    "category": "moe",
+    "category_label": "Mixture of Experts",
+    "priority": "sm121_priority",
+    "metric_unit": "GB/s",
+    "geometry": {
+      "N": 2304,
+      "K": 5120,
+      "B": 8
+    },
+    "tolerances": {
+      "max_abs_err": 0.05,
+      "rel_l2": 0.005
+    },
+    "roofline_target": "Warp-per-row uint4 MXFP4 block streaming, single decode serving up to 12 speculative tokens with register-resident accumulators, per-row verify mask issuing zero weight traffic for dormant experts.",
+    "accent": "cyan",
+    "champion_files": {
+      "cuda_sm121": "champion.cu",
+      "cpu": "champion.c"
+    }
   }
 ]
