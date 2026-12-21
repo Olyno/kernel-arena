@@ -1,13 +1,24 @@
 // SM121 Challenger (`vhead_ldcs_4x4`) for sampling/vhead_bitplane:
 // Processes 4 vocab rows/warp (v, v+1, v+2, v+3) sharing every sx4 SMEM load across 4 weights,
 // uses streaming __ldcs (no L2 cache pollution), unbranched nr==4 path, and 192 SMs-aligned CTAs.
+// The per-row reduction state lives in caller-owned scratch (never a shared device global), so
+// concurrent streams and graph replays can never alias each other's accumulators.
 #include <cuda_runtime.h>
 #include <stdint.h>
 
 namespace {
 
 static constexpr int kMaxBatchedRows = 64;
-__device__ uint64_t g_vhead4_row_best[kMaxBatchedRows];
+
+// Scratch contract: one packed uint64 (ord, ~id) per batch row at offset 0 of the caller's
+// block, on a kVh4ScratchAlign-byte base. The geometry requirement is rows * kVh4RowBytes.
+static constexpr unsigned long long kVh4RowBytes = 8ull;
+static constexpr unsigned long long kVh4ScratchAlign = 256ull;
+
+// Contract verdicts: 0 accepted; a refusal performs no launch and leaves every buffer alone.
+static constexpr int kVh4RcMemory = 3;
+static constexpr int kVh4RcUnsatisfied = 4;  // capacity short or base misaligned
+static constexpr int kVh4RcInvalid = 5;      // unusable geometry or null buffer
 
 __device__ __forceinline__ uint32_t vh4_float_to_ord(float f) {
     if (!(f == f)) return 0u;
@@ -28,15 +39,16 @@ __device__ __forceinline__ uint64_t vh4_pack_best(float val, int id) {
     return (static_cast<uint64_t>(ord) << 32) | static_cast<uint64_t>(inv_id);
 }
 
-__global__ void vh4_init_best_kernel(int rows) {
+__global__ void vh4_init_best_kernel(uint64_t* __restrict__ row_best, int rows) {
     const int r = static_cast<int>(threadIdx.x);
-    if (r < rows && r < kMaxBatchedRows) g_vhead4_row_best[r] = 0ull;
+    if (r < rows && r < kMaxBatchedRows) row_best[r] = 0ull;
 }
 
 __global__ void __launch_bounds__(128) vh_ldcs_4x4_kernel(
     int rows, int vocab, int dim,
     const float* __restrict__ x,
-    const float* __restrict__ lm_head_w
+    const float* __restrict__ lm_head_w,
+    uint64_t* __restrict__ row_best
 ) {
     const int row_base = static_cast<int>(blockIdx.y) * 4;
     const int rem = rows - row_base;
@@ -195,15 +207,17 @@ __global__ void __launch_bounds__(128) vh_ldcs_4x4_kernel(
             const uint64_t cand = sh_warp_best[warp][w];
             if (cand > blk_best) blk_best = cand;
         }
-        atomicMax(reinterpret_cast<unsigned long long*>(&g_vhead4_row_best[row_base + warp]),
+        atomicMax(reinterpret_cast<unsigned long long*>(&row_best[row_base + warp]),
                   static_cast<unsigned long long>(blk_best));
     }
 }
 
-__global__ void vh4_finalize_kernel(int rows, float* __restrict__ out) {
+__global__ void vh4_finalize_kernel(
+    const uint64_t* __restrict__ row_best, int rows, float* __restrict__ out
+) {
     const int r = static_cast<int>(threadIdx.x);
     if (r >= rows || r >= kMaxBatchedRows) return;
-    const uint64_t packed = g_vhead4_row_best[r];
+    const uint64_t packed = row_best[r];
     const uint32_t ord = static_cast<uint32_t>(packed >> 32);
     const int id = static_cast<int>(0xFFFFFFFFu - static_cast<uint32_t>(packed & 0xFFFFFFFFull));
     out[r * 2 + 0] = static_cast<float>(id);
@@ -238,25 +252,83 @@ __global__ void __launch_bounds__(256) vh4_fb_kernel(
     }
 }
 
-}  // namespace
+// Host side: geometry-sized scratch requirement and the stream-ordered launch contract.
+bool vh4_use_fast_path(int rows, int dim) {
+    return rows <= kMaxBatchedRows && (dim & 3) == 0 && static_cast<size_t>(dim) * 4u <= 12288u;
+}
 
-extern "C" void vhead_bitplane_cuda_launch(
-    int rows, int vocab, int dim, const float* x, const float* lm_head_w, float* out, cudaStream_t stream
+unsigned long long vh4_scratch_bytes(int rows, int dim) {
+    return vh4_use_fast_path(rows, dim) ? static_cast<unsigned long long>(rows) * kVh4RowBytes : 0ull;
+}
+
+// Stream-ordered launch on scratch the caller (or this function, for a stream) owns. The init
+// pass zeroes exactly the `rows` slots on the same stream before any accumulation, and the
+// pool block taken for an implicit workspace is recycled only after that stream has passed
+// every launch that referenced it -- no mutex, no device-wide synchronisation, no aliasing
+// between streams, and legal to capture into a CUDA graph when the workspace is explicit.
+int vh4_launch_core(
+    int rows, int vocab, int dim, const float* x, const float* lm_head_w, float* out,
+    void* ws, unsigned long long ws_bytes, cudaStream_t stream
 ) {
-    if (rows <= kMaxBatchedRows && (dim & 3) == 0 && static_cast<size_t>(dim) * 4u <= 12288u) {
+    if (rows < 1 || vocab < 1 || dim < 1 || x == nullptr || lm_head_w == nullptr || out == nullptr) {
+        return kVh4RcInvalid;
+    }
+    const bool fast = vh4_use_fast_path(rows, dim);
+    const unsigned long long need = vh4_scratch_bytes(rows, dim);
+    if (ws != nullptr) {
+        const uintptr_t addr = reinterpret_cast<uintptr_t>(ws);
+        if ((addr & (kVh4ScratchAlign - 1ull)) != 0ull || ws_bytes < need) return kVh4RcUnsatisfied;
+    }
+    if (fast) {
         static int carve = 0;
         if (!carve) {
             cudaFuncSetAttribute(vh_ldcs_4x4_kernel, cudaFuncAttributePreferredSharedMemoryCarveout,
                                  cudaSharedmemCarveoutMaxShared);
             carve = 1;
         }
-        vh4_init_best_kernel<<<1, rows, 0, stream>>>(rows);
+    }
+    uint64_t* row_best = reinterpret_cast<uint64_t*>(ws);
+    void* ws_base = nullptr;
+    if (need > 0ull && ws == nullptr) {
+        // Backward-compatible implicit workspace: a per-stream block from the async pool, so
+        // simultaneous owners on different streams never share a scratch block.
+        const size_t request = static_cast<size_t>(need + kVh4ScratchAlign);
+        if (cudaMallocAsync(&ws_base, request, stream) != cudaSuccess) return kVh4RcMemory;
+        const uintptr_t raw = reinterpret_cast<uintptr_t>(ws_base);
+        row_best = reinterpret_cast<uint64_t*>(
+            (raw + (kVh4ScratchAlign - 1ull)) & ~(uintptr_t)(kVh4ScratchAlign - 1ull));
+    }
+    if (fast) {
+        vh4_init_best_kernel<<<1, rows, 0, stream>>>(row_best, rows);
         const int row_groups = (rows + 3) / 4;
         const int grid_v = (vocab >= 4096) ? 192 : ((vocab + 7) / 8);
         const size_t smem = static_cast<size_t>((rows < 4 ? rows : 4) * dim) * sizeof(float);
-        vh_ldcs_4x4_kernel<<<dim3(grid_v, row_groups), 128, smem, stream>>>(rows, vocab, dim, x, lm_head_w);
-        vh4_finalize_kernel<<<1, rows, 0, stream>>>(rows, out);
+        vh_ldcs_4x4_kernel<<<dim3(grid_v, row_groups), 128, smem, stream>>>(rows, vocab, dim, x, lm_head_w, row_best);
+        vh4_finalize_kernel<<<1, rows, 0, stream>>>(row_best, rows, out);
     } else {
         vh4_fb_kernel<<<rows, 256, 0, stream>>>(rows, vocab, dim, x, lm_head_w, out);
     }
+    if (ws_base != nullptr) cudaFreeAsync(ws_base, stream);
+    return 0;
+}
+
+}  // namespace
+
+// Workspace-aware entry (the contract the generated arena runner speaks once a workspace is
+// declared): the caller owns the stream and a kVh4ScratchAlign-aligned block of at least
+// rows * kVh4RowBytes bytes, sized by geometry before capture, and nothing here allocates,
+// copies, synchronises or serialises. Returns 0 when the launch was accepted.
+extern "C" int vhead_bitplane_cuda_launch_ws(
+    int rows, int vocab, int dim, const float* x, const float* lm_head_w, float* out,
+    void* ws, unsigned long long ws_bytes, cudaStream_t stream
+) {
+    return vh4_launch_core(rows, vocab, dim, x, lm_head_w, out, ws, ws_bytes, stream);
+}
+
+// Backward-compatible stateless launcher for callers with no scratch pointer: takes a
+// per-stream isolated block from the stream-ordered pool for the duration of the launch.
+extern "C" void vhead_bitplane_cuda_launch(
+    int rows, int vocab, int dim, const float* x, const float* lm_head_w, float* out, cudaStream_t stream
+) {
+    (void)vh4_launch_core(rows, vocab, dim, x, lm_head_w, out, nullptr, 0ull, stream);
 }
