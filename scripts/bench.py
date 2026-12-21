@@ -1657,6 +1657,134 @@ def generate_cuda_runner_source(
     return "\n".join(lines)
 
 
+# ---------------------------------------------------------------------------
+# Compiler resource report (registers per thread + spill stores/loads, per
+# compiled entry function and target architecture)
+#
+# `nvcc -Xptxas -v` reports resources once per specialization: one block per
+# (entry function, architecture). Every block is retained so per-kernel
+# register counts are exposed beside the spill diagnostics the strict gate
+# already reads, and cached builds replay the retained report instead of a
+# bare number. ptxas omits a resource field when its value is zero, so a
+# field missing from a reported entry is a genuine zero; an entry block (or
+# the whole report) that never appears is UNKNOWN -- spelled None, never 0.
+# The strict zero-spill gate certifies an explicit zero only: a nonzero spill
+# and a missing report are both refused, never certified.
+# ---------------------------------------------------------------------------
+
+_PTXAS_ENTRY_RE = re.compile(r"Compiling entry function '([^']*)' for '([^']*)'")
+_PTXAS_FNP_RE = re.compile(r"Function properties for (\S+)")
+_PTXAS_REGS_RE = re.compile(r"Used\s+(\d+)\s+registers")
+_PTXAS_STORES_RE = re.compile(r"(\d+)\s+bytes\s+spill\s+stores")
+_PTXAS_LOADS_RE = re.compile(r"(\d+)\s+bytes\s+spill\s+loads")
+
+
+def _ptxas_record(function: str | None = None, arch: str | None = None) -> dict[str, Any]:
+    return {"function": function, "arch": arch, "registers": None, "spill_stores": None, "spill_loads": None}
+
+
+def parse_ptxas_resource_report(text: str) -> list[dict[str, Any]]:
+    """Retain per-entry-function compiler resources from a ptxas -v log.
+
+    One record per (entry function, architecture) specialization carries
+    ``registers``, ``spill_stores`` and ``spill_loads``, each None when that
+    entry reported no such field. An empty list means the log carries no
+    resource report at all: an unknown, never a zero-spill certification.
+    """
+    records: list[dict[str, Any]] = []
+    current: dict[str, Any] | None = None
+    for line in text.splitlines():
+        entry_match = _PTXAS_ENTRY_RE.search(line)
+        if entry_match is not None:
+            current = _ptxas_record(entry_match.group(1), entry_match.group(2))
+            records.append(current)
+            continue
+        fnp_match = _PTXAS_FNP_RE.search(line)
+        if fnp_match is not None:
+            # Attach to the entry block just announced; only a record that
+            # already holds resource fields starts a new one.
+            filled = current is not None and any(
+                current[key] is not None for key in ("registers", "spill_stores", "spill_loads")
+            )
+            if current is None or filled:
+                current = _ptxas_record(fnp_match.group(1))
+                records.append(current)
+            continue
+        regs = _PTXAS_REGS_RE.search(line)
+        stores = _PTXAS_STORES_RE.search(line)
+        loads = _PTXAS_LOADS_RE.search(line)
+        if regs is None and stores is None and loads is None:
+            continue
+        if current is None:
+            current = _ptxas_record()
+            records.append(current)
+        if regs is not None:
+            current["registers"] = int(regs.group(1))
+        if stores is not None:
+            current["spill_stores"] = int(stores.group(1))
+        if loads is not None:
+            current["spill_loads"] = int(loads.group(1))
+    return records
+
+
+def _summarize_ptxas_records(records: list[dict[str, Any]]) -> dict[str, int | None]:
+    """Aggregate retained records; a None field is unknown, never 0.
+
+    ``spills_bytes`` keeps the arena's existing convention (spill stores plus
+    spill loads summed over every specialization) and becomes None as soon as
+    any entry carries no spill field. ``registers`` is the maximum
+    registers-per-thread across entries, None when any entry lacks it.
+    """
+    spills = 0
+    registers = 0
+    spills_known = bool(records)
+    registers_known = bool(records)
+    for record in records:
+        if record["spill_stores"] is None and record["spill_loads"] is None:
+            spills_known = False
+        else:
+            spills += int(record["spill_stores"] or 0) + int(record["spill_loads"] or 0)
+        if record["registers"] is None:
+            registers_known = False
+        else:
+            registers = max(registers, int(record["registers"]))
+    return {
+        "spills_bytes": spills if spills_known else None,
+        "registers": registers if registers_known else None,
+    }
+
+
+def _strict_ptx_refusal(spills_bytes: int | None) -> str | None:
+    """Refusal reason of the NIE_STRICT_PTX=1 zero-spill gate; None certifies.
+
+    A nonzero spill is rejected as always; a missing resource report cannot be
+    certified because an unknown is not zero.
+    """
+    if spills_bytes is None:
+        return (
+            "NIE_STRICT_PTX=1 cannot certify kernel: no ptxas resource report was "
+            "parsed and missing diagnostics are not zero spills"
+        )
+    if spills_bytes > 0:
+        return f"NIE_STRICT_PTX=1 rejected kernel with {spills_bytes} spill bytes"
+    return None
+
+
+def _ptxas_resources_from_meta(meta: dict[str, Any]) -> tuple[list[dict[str, Any]], dict[str, int | None]]:
+    """Replay a cached build's retained resource report; nothing cached stays unknown.
+
+    A cache meta written before per-kernel retention records only the aggregated
+    spill bytes: that observation stays authoritative for the spill gate while
+    per-kernel registers remain honestly None (unknown), never invented zeros.
+    """
+    entries = [dict(entry) for entry in (meta.get("ptxas_entries") or []) if isinstance(entry, dict)]
+    summary = _summarize_ptxas_records(entries)
+    raw = meta.get("spills_bytes")
+    if isinstance(raw, int) and not isinstance(raw, bool):
+        summary["spills_bytes"] = raw
+    return entries, summary
+
+
 def compile_cuda_shared_runner(
     algo_id: str,
     spec: dict[str, Any],
@@ -1709,20 +1837,26 @@ def compile_cuda_shared_runner(
         and cached_k_meta.is_file()
     ):
         meta = json.loads(cached_k_meta.read_text(encoding="utf-8"))
-        spills = int(meta.get("spills_bytes", 0))
-        if strict_ptx and spills > 0:
+        entries, resources = _ptxas_resources_from_meta(meta)
+        spills = resources["spills_bytes"]
+        refusal = _strict_ptx_refusal(spills) if strict_ptx else None
+        if refusal is not None:
             return {
                 "compiled": False,
                 "compiler": "nvcc",
                 "ptx_spill_rejected": True,
                 "spills_bytes": spills,
+                "registers": resources["registers"],
+                "ptxas_entries": entries,
                 "cache_hit": True,
-                "reason": f"NIE_STRICT_PTX=1 rejected kernel with {spills} spill bytes",
+                "reason": refusal,
             }
         return {
             "compiled": True,
             "compiler": "nvcc",
             "spills_bytes": spills,
+            "registers": resources["registers"],
+            "ptxas_entries": entries,
             "launch_symbol": launch_symbol,
             "so_path": str(cached_so),
             "cache_hit": True,
@@ -1736,19 +1870,26 @@ def compile_cuda_shared_runner(
         and cached_k_meta.is_file()
     )
     spills: int | None = None
+    registers: int | None = None
+    entries: list[dict[str, Any]] = []
     kernel_obj = tmp_dir / f"{tag}_kernel.o"
     if kernel_cached:
         assert cached_k_meta is not None and cached_k_obj is not None
         meta = json.loads(cached_k_meta.read_text(encoding="utf-8"))
-        spills = int(meta.get("spills_bytes", 0))
-        if strict_ptx and spills > 0:
+        entries, resources = _ptxas_resources_from_meta(meta)
+        spills = resources["spills_bytes"]
+        registers = resources["registers"]
+        refusal = _strict_ptx_refusal(spills) if strict_ptx else None
+        if refusal is not None:
             return {
                 "compiled": False,
                 "compiler": "nvcc",
                 "ptx_spill_rejected": True,
                 "spills_bytes": spills,
+                "registers": registers,
+                "ptxas_entries": entries,
                 "cache_hit": True,
-                "reason": f"NIE_STRICT_PTX=1 rejected kernel with {spills} spill bytes",
+                "reason": refusal,
             }
         kernel_obj = cached_k_obj
 
@@ -1805,20 +1946,26 @@ def compile_cuda_shared_runner(
     if proc_k is not None:
         if proc_k.returncode != 0:
             return {"compiled": False, "compiler": "nvcc", "reason": proc_k.stderr.strip()}
-        spill_match = re.findall(r"(\d+)\s+bytes\s+spill\s+(?:stores|loads)", proc_k.stderr)
-        spills = sum(int(x) for x in spill_match)
+        entries = parse_ptxas_resource_report(proc_k.stderr)
+        resources = _summarize_ptxas_records(entries)
+        spills = resources["spills_bytes"]
+        registers = resources["registers"]
         if cached_k_obj is not None and cached_k_meta is not None and kernel_obj.is_file():
             _atomic_copy_file(kernel_obj, cached_k_obj)
             _atomic_write_text(
-                cached_k_meta, json.dumps({"spills_bytes": spills, "launch_symbol": launch_symbol})
+                cached_k_meta,
+                json.dumps({"spills_bytes": spills, "launch_symbol": launch_symbol, "ptxas_entries": entries}),
             )
-        if strict_ptx and spills > 0:
+        refusal = _strict_ptx_refusal(spills) if strict_ptx else None
+        if refusal is not None:
             return {
                 "compiled": False,
                 "compiler": "nvcc",
                 "ptx_spill_rejected": True,
                 "spills_bytes": spills,
-                "reason": f"NIE_STRICT_PTX=1 rejected kernel with {spills} spill bytes",
+                "registers": registers,
+                "ptxas_entries": entries,
+                "reason": refusal,
             }
 
     if proc_r is not None:
@@ -1839,7 +1986,9 @@ def compile_cuda_shared_runner(
     return {
         "compiled": True,
         "compiler": "nvcc",
-        "spills_bytes": int(spills or 0),
+        "spills_bytes": spills,
+        "registers": registers,
+        "ptxas_entries": entries,
         "launch_symbol": launch_symbol,
         "so_path": str(so_path),
         "cache_hit": False,
@@ -2319,23 +2468,35 @@ def compile_gpu_kernel(
         if not nvcc:
             return {"compiled": False, "compiler": None, "reason": "nvcc not installed on host"}
         obj_path = tmp_dir / f"{tag}.o"
-        cmd = [nvcc, "-O3", "--use_fast_math", "-c", str(kernel_path), "-o", str(obj_path)]
+        cmd = [nvcc, "-O3", "--use_fast_math", "-c", str(kernel_path), "-o", str(obj_path), "-Xptxas", "-v"]
         if backend == "cuda_sm121":
-            cmd.extend(["-arch=sm_121a", "-Xptxas", "-v"])
+            cmd.append("-arch=sm_121a")
         proc = subprocess.run(cmd, capture_output=True, text=True)
         if proc.returncode != 0:
             return {"compiled": False, "compiler": "nvcc", "reason": proc.stderr.strip()}
-        spill_match = re.findall(r"(\d+)\s+bytes\s+spill\s+(?:stores|loads)", proc.stderr)
-        spills = sum(int(x) for x in spill_match)
+        entries = parse_ptxas_resource_report(proc.stderr)
+        resources = _summarize_ptxas_records(entries)
+        spills = resources["spills_bytes"]
         strict_ptx = os.environ.get("NIE_STRICT_PTX", "0") == "1"
-        if strict_ptx and spills > 0:
+        refusal = _strict_ptx_refusal(spills) if strict_ptx else None
+        if refusal is not None:
             return {
                 "compiled": False,
                 "compiler": "nvcc",
+                "ptx_spill_rejected": True,
                 "spills_bytes": spills,
-                "reason": f"NIE_STRICT_PTX=1 rejected kernel with {spills} spill bytes",
+                "registers": resources["registers"],
+                "ptxas_entries": entries,
+                "reason": refusal,
             }
-        return {"compiled": True, "compiler": "nvcc", "spills_bytes": spills, "reason": "ok"}
+        return {
+            "compiled": True,
+            "compiler": "nvcc",
+            "spills_bytes": spills,
+            "registers": resources["registers"],
+            "ptxas_entries": entries,
+            "reason": "ok",
+        }
 
     if suffix == ".hip":
         hipcc = shutil.which("hipcc")
