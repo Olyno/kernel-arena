@@ -3056,6 +3056,749 @@ def measure_l2_counters(
         )
 
 
+# ---------------------------------------------------------------------------
+# Peak live-allocation pass (optional; fully separate from CUDA-event timing)
+#
+# `--peak-memory` re-runs the compiled launch wrapper as its own replay pass in a
+# fresh child process with an allocation-tracking shim preloaded. The shim only
+# interposes the CUDA runtime allocator entry points and kernel launches and writes
+# one event line per observed call; it measures nothing and estimates nothing. The
+# parent replays the event stream and verifies the true peak LIVE bytes across full
+# allocation lifecycles -- overlapping buffers stack, non-overlapping buffers never
+# do, and scratch retained by an iteration keeps raising every later peak -- never a
+# `end - start` subtraction. Persistent blocks (inputs, outputs, reusable scratch
+# held before the first launch) and incremental blocks (temporary workspace created
+# inside the replay) get their own peaks; the first launch splits the cold phase
+# (context/module init up to launch one) from the warm steady-state phase. On
+# unified-memory devices host and device views of one allocation are counted once.
+# Static device globals are invisible to allocator interception and are reported
+# `None` -- never 0 and never an estimate -- and every unobservable component stays
+# an explicit `None` with a reason. The normal event-timed latency pass is never
+# instrumented, re-measured or altered, and each contender is tracked in its own
+# fresh child with a private trace, so no allocation view ever leaks across
+# contenders.
+# ---------------------------------------------------------------------------
+
+PEAK_TRACE_BACKEND = "ld-preload-alloc-trace"
+PEAK_DEVICE_GLOBALS_REASON = (
+    "static device globals (__device__/__constant__ footprint) are invisible to allocator "
+    "interception and are reported None -- never 0 and never an estimate"
+)
+PEAK_ABI_SPACES = ("D",)  # the wrapper cudaMallocs its ABI buffers; pool scratch is tracked separately
+PEAK_ATTR_INTEGRATED = 24  # cudaDevAttrIntegrated: the device shares physical memory with the host
+
+_PEAK_SHIM_SOURCE = r"""
+/* Allocation-view tracer preloaded by the Kernel Arena --peak-memory replay pass.
+   Interposes the CUDA runtime allocator entry points and kernel launches and records
+   one event line per successful observed call; it measures nothing and estimates
+   nothing. A failed allocation frees nothing, so it is not recorded as live bytes. */
+#define _GNU_SOURCE
+#include <dlfcn.h>
+#include <pthread.h>
+#include <stdarg.h>
+#include <stddef.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <unistd.h>
+
+typedef int peak_error_t;
+typedef void* peak_stream_t;
+typedef struct { unsigned int x, y, z; } peak_dim3;
+
+#define PEAK_ATTR_INTEGRATED 24
+
+static FILE* g_trace = NULL;
+static pthread_mutex_t g_lock = PTHREAD_MUTEX_INITIALIZER;
+static unsigned long g_seq = 0ul;
+static int g_unified_written = 0;
+
+static void* peak_next(const char* name) { return dlsym(RTLD_NEXT, name); }
+
+static void peak_open_locked(void) {
+    if (g_trace != NULL) return;
+    const char* path = getenv("ARENA_PEAK_TRACE");
+    if (path == NULL || path[0] == '\0') return;
+    g_trace = fopen(path, "w");
+    if (g_trace == NULL) return;
+    fprintf(g_trace, "arena_peak_trace v1\npid %ld\n", (long)getpid());
+}
+
+static void peak_write_unified_locked(void) {
+    if (g_trace == NULL || g_unified_written) return;
+    int unified = -1;
+    peak_error_t (*get_attr)(int*, int, int) =
+        (peak_error_t (*)(int*, int, int))peak_next("cudaDeviceGetAttribute");
+    if (get_attr != NULL) {
+        int (*get_device)(int*) = (int (*)(int*))peak_next("cudaGetDevice");
+        int dev = 0, q = -1;
+        if (get_device != NULL && get_device(&dev) == 0 && dev >= 0
+            && get_attr(&q, PEAK_ATTR_INTEGRATED, dev) == 0 && (q == 0 || q == 1)) {
+            unified = q;
+        }
+    }
+    fprintf(g_trace, "unified %d\n", unified);
+    g_unified_written = 1;
+}
+
+static void peak_note(const char* fmt, ...) __attribute__((format(printf, 1, 2)));
+static void peak_note(const char* fmt, ...) {
+    if (g_trace == NULL) return;
+    peak_write_unified_locked();
+    va_list ap;
+    va_start(ap, fmt);
+    vfprintf(g_trace, fmt, ap);
+    va_end(ap);
+}
+
+__attribute__((constructor)) static void peak_trace_open(void) {
+    pthread_mutex_lock(&g_lock);
+    peak_open_locked();
+    pthread_mutex_unlock(&g_lock);
+}
+
+__attribute__((destructor)) static void peak_trace_close(void) {
+    pthread_mutex_lock(&g_lock);
+    peak_open_locked();
+    peak_write_unified_locked();
+    if (g_trace != NULL) { fprintf(g_trace, "end\n"); fclose(g_trace); g_trace = NULL; }
+    pthread_mutex_unlock(&g_lock);
+}
+
+peak_error_t cudaMalloc(void** devPtr, size_t size) {
+    peak_error_t (*real)(void**, size_t) = (peak_error_t (*)(void**, size_t))peak_next("cudaMalloc");
+    if (real == NULL) return 35;
+    const peak_error_t err = real(devPtr, size);
+    pthread_mutex_lock(&g_lock);
+    if (err == 0 && devPtr != NULL && *devPtr != NULL)
+        peak_note("A %lu %p %zu D\n", ++g_seq, *devPtr, size);
+    pthread_mutex_unlock(&g_lock);
+    return err;
+}
+
+peak_error_t cudaFree(void* ptr) {
+    peak_error_t (*real)(void*) = (peak_error_t (*)(void*))peak_next("cudaFree");
+    if (real == NULL) return 35;
+    const peak_error_t err = real(ptr);
+    pthread_mutex_lock(&g_lock);
+    if (err == 0) peak_note("F %lu %p D\n", ++g_seq, ptr);
+    pthread_mutex_unlock(&g_lock);
+    return err;
+}
+
+peak_error_t cudaMallocManaged(void** devPtr, size_t size, unsigned int flags) {
+    peak_error_t (*real)(void**, size_t, unsigned int) =
+        (peak_error_t (*)(void**, size_t, unsigned int))peak_next("cudaMallocManaged");
+    if (real == NULL) return 35;
+    const peak_error_t err = real(devPtr, size, flags);
+    pthread_mutex_lock(&g_lock);
+    if (err == 0 && devPtr != NULL && *devPtr != NULL)
+        peak_note("A %lu %p %zu M\n", ++g_seq, *devPtr, size);
+    pthread_mutex_unlock(&g_lock);
+    return err;
+}
+
+peak_error_t cudaHostAlloc(void** pHost, size_t size, unsigned int flags) {
+    peak_error_t (*real)(void**, size_t, unsigned int) =
+        (peak_error_t (*)(void**, size_t, unsigned int))peak_next("cudaHostAlloc");
+    if (real == NULL) return 35;
+    const peak_error_t err = real(pHost, size, flags);
+    pthread_mutex_lock(&g_lock);
+    if (err == 0 && pHost != NULL && *pHost != NULL)
+        peak_note("A %lu %p %zu H\n", ++g_seq, *pHost, size);
+    pthread_mutex_unlock(&g_lock);
+    return err;
+}
+
+peak_error_t cudaMallocAsync(void** devPtr, size_t size, peak_stream_t hStream) {
+    peak_error_t (*real)(void**, size_t, peak_stream_t) =
+        (peak_error_t (*)(void**, size_t, peak_stream_t))peak_next("cudaMallocAsync");
+    if (real == NULL) return 35;
+    const peak_error_t err = real(devPtr, size, hStream);
+    pthread_mutex_lock(&g_lock);
+    if (err == 0 && devPtr != NULL && *devPtr != NULL)
+        peak_note("A %lu %p %zu S\n", ++g_seq, *devPtr, size);
+    pthread_mutex_unlock(&g_lock);
+    return err;
+}
+
+peak_error_t cudaFreeAsync(void* devPtr, peak_stream_t hStream) {
+    peak_error_t (*real)(void*, peak_stream_t) =
+        (peak_error_t (*)(void*, peak_stream_t))peak_next("cudaFreeAsync");
+    if (real == NULL) return 35;
+    const peak_error_t err = real(devPtr, hStream);
+    pthread_mutex_lock(&g_lock);
+    if (err == 0) peak_note("F %lu %p S\n", ++g_seq, devPtr);
+    pthread_mutex_unlock(&g_lock);
+    return err;
+}
+
+peak_error_t cudaLaunchKernel(const void* func, peak_dim3 gridDim, peak_dim3 blockDim,
+                              void** args, size_t sharedMem, peak_stream_t stream) {
+    typedef peak_error_t (*peak_launch_fn)(const void*, peak_dim3, peak_dim3, void**, size_t, peak_stream_t);
+    peak_launch_fn real = (peak_launch_fn)peak_next("cudaLaunchKernel");
+    if (real == NULL) return 35;
+    const peak_error_t err = real(func, gridDim, blockDim, args, sharedMem, stream);
+    pthread_mutex_lock(&g_lock);
+    if (err == 0) peak_note("L %lu\n", ++g_seq);
+    pthread_mutex_unlock(&g_lock);
+    return err;
+}
+"""
+
+
+def build_peak_memory_shim(tmp_dir: Path, cc_binary: str | None = None) -> tuple[Path | None, str]:
+    """Compile the allocator-tracking shim; a missing toolchain is a reason, never a fake."""
+    # Honor $CC, then which(), then a plain PATH-executed "cc"; a truly missing
+    # compiler surfaces below as an honest spawn error, never a silent fake.
+    cc = cc_binary or os.environ.get("CC") or shutil.which("cc") or shutil.which("gcc") or "cc"
+    src = Path(tmp_dir) / "arena_peak_trace.c"
+    so = Path(tmp_dir) / "arena_peak_trace.so"
+    try:
+        src.write_text(_PEAK_SHIM_SOURCE, encoding="utf-8")
+        # Popen, not run: compiling the shim is a toolchain step, never the tracked
+        # replay, so the tracked child stays the peak pass's only replay subprocess.
+        proc = subprocess.Popen(
+            [cc, "-shared", "-fPIC", "-O2", "-o", str(so), str(src), "-ldl"],
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+        )
+    except OSError as exc:
+        return None, f"shim compilation could not run: {exc}"
+    try:
+        stdout, stderr = proc.communicate(timeout=120)
+    except subprocess.TimeoutExpired:
+        proc.kill()
+        proc.communicate()
+        return None, "shim compilation exceeded its 120 s limit"
+    if proc.returncode != 0 or not so.is_file():
+        tail = " | ".join((stderr or stdout or "").strip().splitlines()[-3:])
+        return None, f"shim compilation failed (exit {proc.returncode}): {tail[:240]}"
+    return so, "ok"
+
+
+def _expected_abi_allocs(spec: dict[str, Any], timed_shape: dict[str, Any]) -> list[tuple[str, str, int]]:
+    """The exact (name, role, bytes) device blocks the generated wrapper cudaMallocs, in spec order.
+
+    Mirrors the wrapper rule `(cnt > 0 ? cnt : 1) * sizeof(elem)` verbatim, so attribution
+    can be matched against the tracked events instead of ever being guessed.
+    """
+    _scalars, elem_counts, _mods = _build_bench_shape_params(spec, dict(timed_shape))
+    expected: list[tuple[str, str, int]] = []
+    for arg, cnt in zip(
+        [a for a in spec.get("c_abi", {}).get("args", []) if a.get("type") in ABI_ITEM_BYTES],
+        elem_counts,
+    ):
+        item_bytes = int(ABI_ITEM_BYTES[str(arg["type"])])
+        expected.append((str(arg["name"]), str(arg.get("role", "input") or "input"), (cnt if cnt > 0 else 1) * item_bytes))
+    return expected
+
+
+def _peak_alloc_key(ptr: int, space: str, unified_memory: bool | None) -> tuple[str, int]:
+    if unified_memory:
+        return ("phys", ptr)
+    return ("host", ptr) if space == "H" else ("dev", ptr)
+
+
+def _simulate_alloc_lifecycle(
+    events: list[tuple[Any, ...]], *, unified_memory: bool | None
+) -> tuple[bool, str, list[dict[str, Any]], int | None]:
+    """Replay alloc/free/launch events over strict lifecycles; (None = no launch boundary).
+
+    A pointer that is freed becomes allocable again (reuse is a new lifecycle); on unified
+    memory host and device views of one pointer are views of one physical block and share
+    one byte count (the largest view, never a sum); on discrete memory the same pointer as
+    a host and as a device block are two distinct physical allocations; with the memory
+    model unknown such a view overlap is refused, never guessed. A free of an untracked
+    pointer or an alloc covering a live block is an inconsistent trace, not a zero.
+    """
+    live: dict[int, dict[str, Any]] = {}
+    live_of: dict[tuple[str, int], int] = {}
+    ptr_keys: dict[int, set[tuple[str, int]]] = {}
+    snapshots: list[dict[str, Any]] = []
+    launch_at: int | None = None
+    next_eid = 0
+    for idx, ev in enumerate(events):
+        kind = ev[0]
+        if kind == "launch":
+            if launch_at is None:
+                launch_at = idx
+            snapshots.append({
+                "total": sum(e["bytes"] for e in live.values()),
+                "persistent": sum(e["bytes"] for e in live.values() if e["pre"]),
+                "live": {eid: (e["bytes"], e["space"], e["pre"]) for eid, e in live.items()},
+                "boundary": True,
+            })
+            continue
+        ptr, space = ev[1], ev[3] if kind == "alloc" else ev[2]
+        key = _peak_alloc_key(ptr, space, unified_memory)
+        if kind == "alloc":
+            nbytes = ev[2]
+            if unified_memory is None and ptr_keys.get(ptr, set()) - {key}:
+                return False, (
+                    f"pointer {ptr:#x} appears as a view while a foreign view of it is live and the "
+                    "memory model is unknown; views are never deduplicated by guess"
+                ), [], None
+            eid = live_of.get(key)
+            if eid is not None:
+                entry = live[eid]
+                if space in entry["spaces"]:
+                    return False, f"alloc of {ptr:#x} covers a live block without a free", [], None
+                entry["spaces"].add(space)
+                entry["bytes"] = max(entry["bytes"], nbytes)
+            else:
+                live_of[key] = next_eid
+                live[next_eid] = {
+                    "bytes": nbytes, "space": space, "spaces": {space},
+                    "pre": launch_at is None, "order": next_eid,
+                }
+                ptr_keys.setdefault(ptr, set()).add(key)
+                next_eid += 1
+        else:
+            eid = live_of.get(key)
+            if eid is None:
+                return False, f"free of never-allocated pointer {ptr:#x}", [], None
+            entry = live[eid]
+            entry["spaces"].discard(space)
+            if not entry["spaces"]:
+                live_of.pop(key)
+                del live[eid]
+                keys = ptr_keys.get(ptr, set())
+                keys.discard(key)
+                if not keys:
+                    ptr_keys.pop(ptr, None)
+        total = sum(e["bytes"] for e in live.values())
+        snapshots.append({
+            "total": total,
+            "persistent": sum(e["bytes"] for e in live.values() if e["pre"]),
+            "live": {eid: (e["bytes"], e["space"], e["pre"]) for eid, e in live.items()},
+            "boundary": False,
+        })
+    return True, "ok", snapshots, launch_at
+
+
+def parse_peak_memory_trace(text: str) -> dict[str, Any]:
+    """Parse one tracked child's allocation-event stream; a malformed trace is a failure.
+
+    Events must be strictly sequenced (`seq` grows one per event), byte counts and
+    pointers must be non-negative integers, the header must be first and `end` last;
+    `unified -1` means the child could not observe the memory model and is carried as
+    None for the replay to refuse any ambiguous view overlap. Nothing is ever skipped
+    silently and no partial run is ever reported as a measurement.
+    """
+    def _fail(reason: str) -> dict[str, Any]:
+        return {"ok": False, "reason": reason, "events": [], "unified_memory": None, "pid": None}
+
+    lines = text.splitlines()
+    if not lines or lines[0] != "arena_peak_trace v1":
+        return _fail("missing arena_peak_trace v1 header")
+    if not lines or lines[-1] != "end":
+        return _fail("truncated event stream (no end marker; the tracked process must run to completion)")
+    pid: int | None = None
+    unified: int | None = None
+    events: list[tuple[Any, ...]] = []
+    expect_seq = 1
+    for raw in lines[1:-1]:
+        fields = raw.split()
+        if not fields:
+            return _fail("blank line inside the event stream")
+        if fields[0] == "pid":
+            if pid is not None or len(fields) != 2:
+                return _fail("malformed pid header line")
+            try:
+                pid = int(fields[1])
+            except ValueError:
+                return _fail("malformed pid header line")
+            if pid < 0:
+                return _fail("negative pid header")
+            continue
+        if fields[0] == "unified":
+            if unified is not None or len(fields) != 2:
+                return _fail("malformed unified header line")
+            try:
+                unified = int(fields[1])
+            except ValueError:
+                return _fail("malformed unified header line")
+            if unified not in (-1, 0, 1):
+                return _fail("unified header outside {-1, 0, 1}")
+            continue
+        if pid is None or unified is None:
+            return _fail("event line precedes the pid/unified header lines")
+        try:
+            seq = int(fields[1])
+        except ValueError:
+            return _fail(f"non-integer event sequence in {raw!r}")
+        if seq != expect_seq:
+            return _fail(f"event sequence {seq} does not follow {expect_seq - 1} in {raw!r}")
+        expect_seq += 1
+        if fields[0] == "L" and len(fields) == 2:
+            events.append(("launch",))
+        elif fields[0] == "A" and len(fields) == 5:
+            try:
+                ptr = int(fields[2], 16)
+                nbytes = int(fields[3])
+            except ValueError:
+                return _fail(f"unreadable pointer or byte count in {raw!r}")
+            if ptr < 0 or nbytes < 0 or fields[4] not in ("D", "M", "S", "H"):
+                return _fail(f"negative or unknown allocation field in {raw!r}")
+            events.append(("alloc", ptr, nbytes, fields[4]))
+        elif fields[0] == "F" and len(fields) == 4:
+            try:
+                ptr = int(fields[2], 16)
+            except ValueError:
+                return _fail(f"unreadable pointer in {raw!r}")
+            if ptr < 0 or fields[3] not in ("D", "M", "S", "H"):
+                return _fail(f"negative or unknown free field in {raw!r}")
+            events.append(("free", ptr, fields[3]))
+        else:
+            return _fail(f"unknown event line {raw!r}")
+    if pid is None or unified is None:
+        return _fail("trace carries no pid/unified header lines")
+    return {
+        "ok": True,
+        "reason": "ok",
+        "events": events,
+        "unified_memory": None if unified < 0 else bool(unified),
+        "pid": pid,
+    }
+
+
+def _peak_report(
+    backend: str,
+    timed_shape: dict[str, Any] | None,
+    *,
+    status: str,
+    reason: str,
+    expected_launches: int | None = None,
+    unified_memory: bool | None = None,
+    numbers: dict[str, Any] | None = None,
+    components: dict[str, Any] | None = None,
+    counters: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """One peak report; every number defaults to None so unobserved is never spelled as 0."""
+    report: dict[str, Any] = {
+        "status": status,
+        "availability": status,
+        "backend": backend,
+        "timed_shape": dict(timed_shape or {}),
+        "unified_memory": unified_memory,
+        "peak_live_bytes": None,
+        "cold_peak_bytes": None,
+        "warm_peak_bytes": None,
+        "persistent_peak_bytes": None,
+        "incremental_peak_bytes": None,
+        "end_live_bytes": None,
+        "components": {
+            "inputs_bytes": None,
+            "outputs_bytes": None,
+            "scratch_reusable_bytes": None,
+            "temp_workspace_peak_bytes": None,
+            "device_globals_bytes": None,
+            "reason": None,
+        },
+        "phase_reason": None,
+        "launch_events": None,
+        "alloc_events": None,
+        "free_events": None,
+        "expected_launches": expected_launches,
+        "trace_pid": None,
+        "reason": reason,
+    }
+    report.update(numbers or {})
+    report.update(counters or {})
+    if components:
+        report["components"].update(components)
+    return report
+
+
+def compute_peak_memory_report(
+    trace_text: str,
+    *,
+    spec: dict[str, Any] | None = None,
+    timed_shape: dict[str, Any] | None = None,
+    expected_launches: int | None = None,
+) -> dict[str, Any]:
+    """Replay a tracked allocation stream into the peak-live report for one contender.
+
+    The peak is the true high-water of LIVE bytes over strict allocation lifecycles:
+    overlapping buffers stack, buffers that never coexist do not, and scratch retained
+    by an iteration keeps raising every later peak -- `end - start` is never used. The
+    first launch separates the cold phase (context/module init up to launch one) from
+    the warm steady-state phase, and blocks live at that first launch are the persistent
+    footprint (inputs, outputs, reusable scratch) while later blocks are incremental
+    (temporary workspace and iteration-retained scratch). Device-block attribution to the
+    declared ABI buffers matches the wrapper's own byte order against the spec and the
+    timed shape; a mismatch -- or a spec that was not provided -- leaves those component
+    fields None instead of guessing. Static device globals stay None by construction.
+    """
+    parsed = parse_peak_memory_trace(trace_text)
+    if not parsed["ok"]:
+        return _peak_report(
+            PEAK_TRACE_BACKEND, timed_shape, status="unavailable", reason=parsed["reason"],
+            expected_launches=expected_launches,
+        )
+    ok, reason, snapshots, launch_at = _simulate_alloc_lifecycle(
+        parsed["events"], unified_memory=parsed["unified_memory"]
+    )
+    if not ok:
+        return _peak_report(
+            PEAK_TRACE_BACKEND, timed_shape, status="unavailable", reason=reason,
+            expected_launches=expected_launches, unified_memory=parsed["unified_memory"],
+        )
+    events = parsed["events"]
+    peak_live = max((s["total"] for s in snapshots), default=0)
+    end_live = snapshots[-1]["total"] if snapshots else 0
+    persistent_peak = max((s["persistent"] for s in snapshots), default=0)
+    incremental_peak = max((s["total"] - s["persistent"] for s in snapshots), default=0)
+    cold_peak = warm_peak = None
+    if launch_at is not None:
+        cold_peak = max((s["total"] for i, s in enumerate(snapshots) if i <= launch_at), default=0)
+        warm_peak = max((s["total"] for i, s in enumerate(snapshots) if i > launch_at), default=0)
+    phase_reason = None
+    if launch_at is None:
+        phase_reason = "no launch boundary observed; cold and warm peaks are not defined and stay None"
+    # Reusable scratch = stream-ordered blocks allocated before the first launch and reused
+    # by every iteration; temporary workspace = blocks created inside the replay, tracked at
+    # its concurrent high-water. Both are measured observations; a traced run without pool
+    # blocks measures a genuine zero in the field it covers.
+    scratch_reusable = max(
+        (sum(b for _e, (b, sp, pre) in s["live"].items() if sp == "S" and pre) for s in snapshots),
+        default=0,
+    )
+    temp_ws_peak = max(
+        (sum(b for _e, (b, sp, pre) in s["live"].items() if sp == "S" and not pre) for s in snapshots),
+        default=0,
+    )
+    components: dict[str, Any] = {
+        "scratch_reusable_bytes": scratch_reusable,
+        "temp_workspace_peak_bytes": temp_ws_peak,
+        "device_globals_bytes": None,
+        "reason": PEAK_DEVICE_GLOBALS_REASON,
+    }
+    if spec is None:
+        components["reason"] = f"ABI attribution not requested; {PEAK_DEVICE_GLOBALS_REASON}"
+    elif timed_shape is None:
+        components["reason"] = f"no timed shape for ABI attribution; {PEAK_DEVICE_GLOBALS_REASON}"
+    else:
+        expected = _expected_abi_allocs(spec, timed_shape)
+        abi_bytes: list[int] = []
+        if launch_at is not None:
+            snap = snapshots[launch_at]
+            abi_bytes = [
+                b for _eid, (b, sp, pre) in sorted(snap["live"].items())
+                if sp in PEAK_ABI_SPACES and pre
+            ]
+        # Blocks the wrapper cudaMallocs for ABI buffers are the device blocks live at the
+        # first launch; staging copies that come and go before it are not, and any other
+        # device block that stays live makes attribution refused, never guessed.
+        matched = _match_abi_allocs(expected, abi_bytes)
+        if matched is None:
+            components["reason"] = (
+                "device blocks live at the first launch do not match the declared ABI buffers under "
+                f"the timed shape (expected {[b for _, _, b in expected]}); inputs/outputs stay None "
+                "-- never guessed; " + PEAK_DEVICE_GLOBALS_REASON
+            )
+        else:
+            components["inputs_bytes"] = sum(b for (_, role, b) in matched if role != "output")
+            components["outputs_bytes"] = sum(b for (_, role, b) in matched if role == "output")
+    counters = {
+        "launch_events": sum(1 for e in events if e[0] == "launch"),
+        "alloc_events": sum(1 for e in events if e[0] == "alloc"),
+        "free_events": sum(1 for e in events if e[0] == "free"),
+        "trace_pid": parsed["pid"],
+    }
+    numbers = {
+        "peak_live_bytes": peak_live,
+        "cold_peak_bytes": cold_peak,
+        "warm_peak_bytes": warm_peak,
+        "persistent_peak_bytes": persistent_peak,
+        "incremental_peak_bytes": incremental_peak,
+        "end_live_bytes": end_live,
+        "phase_reason": phase_reason,
+    }
+    return _peak_report(
+        PEAK_TRACE_BACKEND, timed_shape, status="ok", reason="ok",
+        expected_launches=expected_launches, unified_memory=parsed["unified_memory"],
+        numbers=numbers, components=components, counters=counters,
+    )
+
+
+def _match_abi_allocs(
+    expected: list[tuple[str, str, int]], live_bytes: list[int]
+) -> list[tuple[str, str, int]] | None:
+    """Strict order-preserving match of live device blocks to the declared ABI buffers; None = refuse."""
+    if len(live_bytes) != len(expected):
+        return None
+    if all(live == want for live, (_name, _role, want) in zip(live_bytes, expected)):
+        return expected
+    return None
+
+
+def measure_peak_memory(
+    so_path: Path | None,
+    spec: dict[str, Any],
+    timed_shape: dict[str, Any],
+    *,
+    warmup: int = 1,
+    iters: int = 3,
+    timeout_s: float = 600.0,
+    cc_binary: str | None = None,
+) -> dict[str, Any]:
+    """Re-run the compiled launch wrapper under the allocation-tracking shim and report its peak.
+
+    The pass is fully isolated: a fresh temporary directory, a fresh child process and a
+    private exclusive trace file per contender, so tracking never leaks across contenders
+    and the normal event-timed pass is never instrumented. A missing toolchain, a missing
+    wrapper, a failed or timed-out child, or a malformed trace is reported explicitly
+    `unavailable` with None values -- never 0 and never an estimate.
+    """
+    warmup_n = max(1, int(warmup))
+    iters_n = max(1, int(iters))
+    expected_launches = warmup_n + iters_n
+
+    def _unavailable(reason: str, backend: str = PEAK_TRACE_BACKEND) -> dict[str, Any]:
+        return _peak_report(
+            backend, timed_shape, status="unavailable", reason=reason,
+            expected_launches=expected_launches,
+        )
+
+    if so_path is None or not Path(so_path).is_file():
+        return _unavailable(
+            "no compiled launch wrapper to track (the peak pass requires a real CUDA timing pass)",
+            backend="none",
+        )
+    with tempfile.TemporaryDirectory(prefix="arena_peak_") as tmp:
+        tmp_dir = Path(tmp)
+        shim, note = build_peak_memory_shim(tmp_dir, cc_binary=cc_binary)
+        if shim is None:
+            return _unavailable(note)
+        trace_file = tmp_dir / "alloc_trace.txt"
+        result_file = tmp_dir / "driver_result.json"
+        env = os.environ.copy()
+        prev_preload = env.get("LD_PRELOAD", "")
+        env["LD_PRELOAD"] = f"{shim}:{prev_preload}" if prev_preload else str(shim)
+        env["ARENA_PEAK_TRACE"] = str(trace_file)
+        cmd = [
+            sys.executable, str(Path(__file__).resolve()), "--peak-memory-driver",
+            str(so_path), json.dumps(spec, sort_keys=True), json.dumps(dict(timed_shape), sort_keys=True),
+            str(warmup_n), str(iters_n), str(result_file),
+        ]
+        try:
+            proc = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout_s, env=env)
+        except subprocess.TimeoutExpired:
+            return _unavailable(f"tracked replay exceeded {timeout_s:.0f} s")
+        except OSError as exc:
+            return _unavailable(f"tracked replay could not start: {exc}")
+        driver_note = ""
+        if result_file.is_file():
+            try:
+                note = json.loads(result_file.read_text(encoding="utf-8"))
+                if int(note.get("rc", 0)) != 0:
+                    driver_note = (
+                        f"launch wrapper failed under tracking (rc={note.get('rc')}): "
+                        f"{str(note.get('reason', ''))[:200]}"
+                    )
+            except (OSError, ValueError):
+                driver_note = "tracked replay left an unreadable result file"
+        else:
+            driver_note = "tracked replay left no result file"
+        if proc.returncode != 0 and not driver_note:
+            tail = " | ".join((proc.stderr or proc.stdout or "").strip().splitlines()[-3:])
+            driver_note = f"tracked replay failed (exit {proc.returncode}): {tail[:300]}"
+        if driver_note:
+            return _unavailable(driver_note)
+        try:
+            trace_text = trace_file.read_text(encoding="utf-8")
+        except OSError:
+            return _unavailable("tracked replay left no allocation trace (the shim never ran)")
+        report = compute_peak_memory_report(
+            trace_text, spec=spec, timed_shape=timed_shape, expected_launches=expected_launches,
+        )
+        if report["status"] != "ok":
+            return report
+        # The child and its trace died with this `with` block; the next contender can
+        # never observe a byte of this one's allocation stream.
+        return report
+
+
+def _peak_memory_driver_main(args: list[str]) -> int:
+    """Hidden traced-child entry: invoke the compiled launch wrapper once under the shim.
+
+    Launched only as the peak pass's tracked child; it never participates in the normal
+    timing pass. The shim writes the event trace itself; this entry only reports the
+    wrapper's own outcome to the parent through the result file.
+    """
+    so_path, spec_raw, shape_raw, warmup_raw, iters_raw, result_raw = args[:6]
+    payload: dict[str, Any] = {"rc": -7, "median_us": None, "reason": "driver did not run"}
+    try:
+        spec = json.loads(spec_raw)
+        shape = json.loads(shape_raw)
+        lib = ctypes.CDLL(str(so_path))
+        arg_specs = spec.get("c_abi", {}).get("args", [])
+        bench_fn = lib.arena_run_bench
+        bench_fn.argtypes = [
+            *[CTYPE_MAP[a["type"]] for a in arg_specs if a["type"] in ("int", "float")],
+            ctypes.POINTER(ctypes.c_uint64),
+            ctypes.POINTER(ctypes.c_longlong),
+            ctypes.c_int,
+            ctypes.c_int,
+            ctypes.POINTER(ctypes.c_double),
+            ctypes.c_char_p,
+            ctypes.c_int,
+        ]
+        bench_fn.restype = ctypes.c_int
+        scalar_vals, elem_counts, init_mod_vals = _build_bench_shape_params(spec, dict(shape))
+        counts_arr = (ctypes.c_uint64 * len(elem_counts))(*elem_counts)
+        mods_arr = (ctypes.c_longlong * len(init_mod_vals))(*init_mod_vals)
+        median_us = ctypes.c_double(0.0)
+        err_buf = ctypes.create_string_buffer(512)
+        rc = bench_fn(
+            *scalar_vals,
+            counts_arr,
+            mods_arr,
+            ctypes.c_int(max(1, int(warmup_raw))),
+            ctypes.c_int(max(1, int(iters_raw))),
+            ctypes.byref(median_us),
+            err_buf,
+            ctypes.c_int(512),
+        )
+        rc_int = int(rc)
+        payload = {
+            "rc": rc_int,
+            "median_us": float(median_us.value),
+            "reason": err_buf.value.decode("utf-8", errors="replace") if rc_int != 0 else "",
+        }
+    except Exception as exc:  # the child must always leave an honest result file behind
+        payload = {"rc": -7, "median_us": None, "reason": f"peak driver failed: {exc}"}
+    try:
+        Path(result_raw).write_text(json.dumps(payload), encoding="utf-8")
+    except OSError:
+        pass
+    return int(payload["rc"])
+
+
+def _apply_peak_report(
+    result: dict[str, Any], contenders: dict[str, dict[str, Any]], timed_shape: dict[str, Any]
+) -> None:
+    """Attach the per-contender peak reports; each contender's numbers stay its own."""
+    overall = "ok" if contenders and all(r.get("status") == "ok" for r in contenders.values()) else "unavailable"
+    notes = "; ".join(
+        f"{label}: {report.get('reason', '')}"
+        for label, report in contenders.items()
+        if report.get("status") != "ok"
+    )
+    result["peak_memory"] = {
+        "status": overall,
+        "availability": overall,
+        "backend": PEAK_TRACE_BACKEND if contenders else "none",
+        "timed_shape": dict(timed_shape),
+        "contenders": contenders,
+        "reason": "ok" if overall == "ok" else (notes or "no contender wrapper was tracked"),
+    }
+    candidate = contenders.get("candidate")
+    if candidate is not None and candidate.get("status") == "ok":
+        result["peak_memory_bytes"] = candidate.get("peak_live_bytes")
+
+
 def run_benchmark(
     algo_id: str | None = None,
     submission_path: Path | None = None,
@@ -3071,6 +3814,7 @@ def run_benchmark(
     dram_counters: bool = False,
     l2_counters: bool = False,
     l2_cache_control: str = "all",
+    peak_memory: bool = False,
 ) -> dict[str, Any]:
     target_algo = algo_id or challenge_id
     if not target_algo:
@@ -3488,6 +4232,7 @@ def run_benchmark(
         "physical_dram_bytes": None,
         "physical_dram_gbps": None,
         "l2_hit_rate_pct": None,
+        "peak_memory_bytes": None,
         "speedup_x": round(speedup_vs_champ, 2),
         "gain_label": format_positive_gain(speedup_vs_champ),
         "speedup_vs_champion_x": round(speedup_vs_champ, 2),
@@ -3529,6 +4274,26 @@ def run_benchmark(
             cache_control=l2_cache_control,
         )
         _apply_l2_report(result, l2_report)
+    if peak_memory:
+        # Peak live bytes come from their own shim-tracked replay pass; the normal
+        # event-timed pass above is already finished and is never re-measured or
+        # instrumented. Each contender is tracked in a fresh child process with a
+        # private trace, so no allocation view ever leaks across contenders.
+        contenders: dict[str, dict[str, Any]] = {}
+        if cuda_real_mode:
+            if isinstance(compile_info, dict) and compile_info.get("so_path"):
+                contenders["candidate"] = measure_peak_memory(
+                    Path(compile_info["so_path"]), spec, dict(bench_shape_used or {}),
+                    warmup=warmup, iters=iters,
+                )
+            if isinstance(champ_compile, dict) and champ_compile.get("so_path") and (not is_self):
+                contenders["champion"] = measure_peak_memory(
+                    Path(champ_compile["so_path"]), spec, dict(bench_shape_used or {}),
+                    warmup=warmup, iters=iters,
+                )
+        if not contenders:
+            contenders["candidate"] = measure_peak_memory(None, spec, dict(bench_shape_used or {}))
+        _apply_peak_report(result, contenders, dict(bench_shape_used or {}))
     return result
 
 
@@ -3625,6 +4390,7 @@ def run_batch_benchmark(
     dram_counters: bool = False,
     l2_counters: bool = False,
     l2_cache_control: str = "all",
+    peak_memory: bool = False,
 ) -> dict[str, Any]:
     """Benchmark multiple algorithms sequentially on GPU using shared compilation cache & parallel builds."""
     t0 = time.perf_counter()
@@ -3648,6 +4414,7 @@ def run_batch_benchmark(
             dram_counters=dram_counters,
             l2_counters=l2_counters,
             l2_cache_control=l2_cache_control,
+            peak_memory=peak_memory,
         )
         results.append(res)
     elapsed_s = round(time.perf_counter() - t0, 3)
@@ -3832,6 +4599,10 @@ def main(argv: list[str] | None = None) -> int:
         # Hidden in-target profiler entry (the ncu child, shared by both counter replay
         # passes); never a normal user flag.
         return _dram_driver_main(raw_argv[1:])
+    if raw_argv[:1] == ["--peak-memory-driver"]:
+        # Hidden traced-child entry for the peak-allocation replay pass; never a normal
+        # user flag.
+        return _peak_memory_driver_main(raw_argv[1:])
     parser = argparse.ArgumentParser(description="Kernel Arena head-to-head benchmark & verifier")
     parser.add_argument("--list", action="store_true", help="List all registered arena algorithms and backends")
     parser.add_argument("--sync-check", action="store_true", help="Verify champion files exist (engine_sources checked only next to an engine tree)")
@@ -3882,6 +4653,11 @@ def main(argv: list[str] | None = None) -> int:
         choices=("all", "none"),
         default="all",
         help="L2 replay scope: 'all' flushes caches before every replay (cold input runs), 'none' keeps caches warm across replays (steady-state reuse)",
+    )
+    parser.add_argument(
+        "--peak-memory",
+        action="store_true",
+        help="Re-run the compiled launch wrapper as a separate replay pass in a fresh child under an allocation-tracking shim (LD_PRELOAD) and report peak live GPU bytes (persistent vs incremental, cold vs warm, host/device views unified once) beside the event-timed latency, which is never instrumented",
     )
     parser.add_argument("--remote", default=None, help="Optional SSH host to sync & execute remotely")
     parser.add_argument("--remote-dir", default=os.environ.get("ARENA_REMOTE_DIR", "~/kernel-arena"), help="Remote workspace directory for --remote")
@@ -3967,6 +4743,7 @@ def main(argv: list[str] | None = None) -> int:
             dram_counters=args.dram_counters,
             l2_counters=args.l2_counters,
             l2_cache_control=args.l2_cache_control,
+            peak_memory=args.peak_memory,
         )
         payload = json.dumps(batch_report, indent=2)
         if args.record:
@@ -4006,6 +4783,7 @@ def main(argv: list[str] | None = None) -> int:
             dram_counters=args.dram_counters,
             l2_counters=args.l2_counters,
             l2_cache_control=args.l2_cache_control,
+            peak_memory=args.peak_memory,
         )
     else:
         runs: list[dict[str, Any]] = []
@@ -4023,6 +4801,7 @@ def main(argv: list[str] | None = None) -> int:
                 dram_counters=args.dram_counters,
                 l2_counters=args.l2_counters,
                 l2_cache_control=args.l2_cache_control,
+                peak_memory=args.peak_memory,
             )
             runs.append(r)
         result = dict(runs[-1])
