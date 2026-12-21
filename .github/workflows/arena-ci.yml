@@ -31,6 +31,9 @@ jobs:
         with:
           python-version: "3.12"
 
+      - name: Install Python test dependencies
+        run: python3 -m pip install --upgrade pip numpy
+
       - name: Verify Engine Sync & No Python Submissions
         run: python3 scripts/bench.py --sync-check
 
