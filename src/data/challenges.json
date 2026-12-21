@@ -2305,5 +2305,35 @@
       "cpu": "champion.c"
     },
     "baselines": {}
+  },
+  {
+    "id": "cats_maskedfold",
+    "algo": "gemm/cats_maskedfold",
+    "issue": "CH-51",
+    "title": "CATS+MaskedFold TEAL Gated SwiGLU MLP",
+    "subtitle": "Dense INT8 row-scaled gated SwiGLU MLP GEMV that evaluates every gate row first, skips the W_up rows and W_down fold-tile chunks whose max gate magnitude stays at or below the closed-gate threshold, and folds the offline static closed-gate mean bias into the output.",
+    "category": "gemm",
+    "category_label": "GEMM",
+    "priority": "sm121_priority",
+    "metric_unit": "GB/s",
+    "geometry": {
+      "tokens": 4,
+      "hidden": 4096,
+      "inter": 14336,
+      "fold_tile": 128,
+      "gate_thr": 68.0
+    },
+    "tolerances": {
+      "max_abs_err": 1.0,
+      "rel_l2": 0.005
+    },
+    "roofline_target": "Gate rows always streamed; open tiles touch only their own W_up rows and W_down chunks; closed tiles add one folded static-mean bias vector and zero weight bytes, cutting 30-50% of W_up/W_down DRAM tile loads.",
+    "accent": "vermilion",
+    "engine_sources": [],
+    "champion_files": {
+      "cuda_sm121": "champion.cu",
+      "cpu": "champion.c"
+    },
+    "baselines": {}
   }
 ]

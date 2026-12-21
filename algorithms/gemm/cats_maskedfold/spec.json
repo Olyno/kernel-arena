@@ -1,0 +1,147 @@
+{
+  "id": "cats_maskedfold",
+  "category": "gemm",
+  "title": "CATS+MaskedFold TEAL Gated SwiGLU MLP",
+  "priority": "sm121_priority",
+  "summary": "Dense INT8 row-scaled gated SwiGLU MLP GEMV that evaluates every gate row first, skips the W_up rows and W_down fold-tile chunks whose max gate magnitude stays at or below the closed-gate threshold, and folds the offline static closed-gate mean bias into the output.",
+  "roofline_target": "Gate rows always streamed; open tiles touch only their own W_up rows and W_down chunks; closed tiles add one folded static-mean bias vector and zero weight bytes, cutting 30-50% of W_up/W_down DRAM tile loads.",
+  "engine_sources": [],
+  "shapes": {
+    "target": {
+      "tokens": 4,
+      "hidden": 4096,
+      "inter": 14336,
+      "fold_tile": 128,
+      "gate_thr": 68.0
+    },
+    "verify": {
+      "tokens": 2,
+      "hidden": 64,
+      "inter": 32,
+      "fold_tile": 8,
+      "gate_thr": 5.0
+    }
+  },
+  "seed": 7717,
+  "bytes_moved_target": 178298880,
+  "tolerances": {
+    "max_abs_err": 1.0,
+    "rel_l2": 0.005
+  },
+  "metric_unit": "GB/s",
+  "c_abi": {
+    "symbol": "cats_maskedfold_run",
+    "args": [
+      {
+        "name": "tokens",
+        "type": "int"
+      },
+      {
+        "name": "hidden",
+        "type": "int"
+      },
+      {
+        "name": "inter",
+        "type": "int"
+      },
+      {
+        "name": "fold_tile",
+        "type": "int"
+      },
+      {
+        "name": "gate_thr",
+        "type": "float"
+      },
+      {
+        "name": "x",
+        "type": "float*",
+        "len_expr": "tokens*hidden",
+        "init": {
+          "kind": "uniform",
+          "low": -0.5,
+          "high": 0.5
+        }
+      },
+      {
+        "name": "w_gate",
+        "type": "int8*",
+        "len_expr": "inter*hidden",
+        "init": {
+          "kind": "randint",
+          "low": -120,
+          "high": 120
+        }
+      },
+      {
+        "name": "s_gate",
+        "type": "float*",
+        "len_expr": "inter",
+        "init": {
+          "kind": "uniform",
+          "low": 0.01,
+          "high": 0.03
+        }
+      },
+      {
+        "name": "w_up",
+        "type": "int8*",
+        "len_expr": "inter*hidden",
+        "init": {
+          "kind": "randint",
+          "low": -120,
+          "high": 120
+        }
+      },
+      {
+        "name": "s_up",
+        "type": "float*",
+        "len_expr": "inter",
+        "init": {
+          "kind": "uniform",
+          "low": 0.01,
+          "high": 0.03
+        }
+      },
+      {
+        "name": "w_down",
+        "type": "int8*",
+        "len_expr": "hidden*inter",
+        "init": {
+          "kind": "randint",
+          "low": -120,
+          "high": 120
+        }
+      },
+      {
+        "name": "s_down",
+        "type": "float*",
+        "len_expr": "inter",
+        "init": {
+          "kind": "uniform",
+          "low": 0.01,
+          "high": 0.03
+        }
+      },
+      {
+        "name": "static_bias",
+        "type": "float*",
+        "len_expr": "(inter + fold_tile - 1) / fold_tile * hidden",
+        "init": {
+          "kind": "uniform",
+          "low": -0.25,
+          "high": 0.25
+        }
+      },
+      {
+        "name": "out",
+        "type": "float*",
+        "role": "output",
+        "len_expr": "tokens*hidden"
+      }
+    ]
+  },
+  "target_backends": [
+    "cuda_sm121",
+    "cpu"
+  ]
+}
