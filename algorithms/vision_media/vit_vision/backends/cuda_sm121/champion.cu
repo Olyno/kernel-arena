@@ -4,15 +4,20 @@
 #include <stdint.h>
 
 namespace {
-
 constexpr float kLoScale = 2048.0f;
 constexpr float kInvLoScale = 1.0f / 2048.0f;
 constexpr int kSplitK = 3;
 constexpr int kMaxAccElems = 65536;  // 64 * 1024
 constexpr int kMaxTiles = 64;
 
-__device__ float g_vit_acc[kMaxAccElems];
-__device__ int g_vit_tile_done[kMaxTiles];
+// Caller-owned scratch handed to the launch entry points: split-K fp32 accumulator slice
+// [0, align256(m*n*4)) then per-tile arrival counters, each sub-region 256-byte aligned. A
+// completed launch restores both to zero, so one zeroed-once slice serves repeats and replays.
+constexpr size_t kScratchAlign = 256u;
+constexpr int kLaunchWsUnsatisfied = 4;
+constexpr size_t align256(size_t v) {
+    return (v + (kScratchAlign - 1u)) & ~(kScratchAlign - 1u);
+}
 
 __device__ __forceinline__ uint32_t cvt_smem_u32(const void* p) {
 #if defined(__CUDA_ARCH__)
@@ -81,7 +86,9 @@ __global__ void __launch_bounds__(256, 1) vit_fp16_bm64_bn64_atomic_kernel(
     const float* __restrict__ w,
     const float* __restrict__ bias,
     float* __restrict__ out,
-    int m, int n, int k
+    int m, int n, int k,
+    float* __restrict__ acc_ws,
+    int* __restrict__ done_ws
 ) {
     const int m_blk = static_cast<int>(blockIdx.y) * 64;
     const int n_blk = static_cast<int>(blockIdx.x) * 64;
@@ -232,25 +239,25 @@ __global__ void __launch_bounds__(256, 1) vit_fp16_bm64_bn64_atomic_kernel(
         const int nc0 = n_blk + wn * 32 + nt * 8 + tid * 2;
         const int nc1 = nc0 + 1;
         if (mr_lo < m) {
-            if (nc0 < n) atomicAdd(&g_vit_acc[static_cast<size_t>(mr_lo) * n + nc0], fmaf(d_hl[nt][0], kInvLoScale, d_hh[nt][0]));
-            if (nc1 < n) atomicAdd(&g_vit_acc[static_cast<size_t>(mr_lo) * n + nc1], fmaf(d_hl[nt][1], kInvLoScale, d_hh[nt][1]));
+            if (nc0 < n) atomicAdd(&acc_ws[static_cast<size_t>(mr_lo) * n + nc0], fmaf(d_hl[nt][0], kInvLoScale, d_hh[nt][0]));
+            if (nc1 < n) atomicAdd(&acc_ws[static_cast<size_t>(mr_lo) * n + nc1], fmaf(d_hl[nt][1], kInvLoScale, d_hh[nt][1]));
         }
         if (mr_hi < m) {
-            if (nc0 < n) atomicAdd(&g_vit_acc[static_cast<size_t>(mr_hi) * n + nc0], fmaf(d_hl[nt][2], kInvLoScale, d_hh[nt][2]));
-            if (nc1 < n) atomicAdd(&g_vit_acc[static_cast<size_t>(mr_hi) * n + nc1], fmaf(d_hl[nt][3], kInvLoScale, d_hh[nt][3]));
+            if (nc0 < n) atomicAdd(&acc_ws[static_cast<size_t>(mr_hi) * n + nc0], fmaf(d_hl[nt][2], kInvLoScale, d_hh[nt][2]));
+            if (nc1 < n) atomicAdd(&acc_ws[static_cast<size_t>(mr_hi) * n + nc1], fmaf(d_hl[nt][3], kInvLoScale, d_hh[nt][3]));
         }
     }
 
     __syncthreads();
     __threadfence();
     if (tx == 0) {
-        const int done = atomicAdd(&g_vit_tile_done[tile_id], 1) + 1;
+        const int done = atomicAdd(&done_ws[tile_id], 1) + 1;
         sh_is_last = (done == SPLIT_K) ? 1 : 0;
     }
     __syncthreads();
     if (!sh_is_last) return;
 
-    if (tx == 0) g_vit_tile_done[tile_id] = 0;
+    if (tx == 0) done_ws[tile_id] = 0;
 
     // Finalize this 64x64 tile: 64 * 16 float4s = 1024 float4s across 256 threads (4 passes)
     const int tile_m = (m - m_blk < 64) ? (m - m_blk) : 64;
@@ -261,8 +268,8 @@ __global__ void __launch_bounds__(256, 1) vit_fp16_bm64_bn64_atomic_kernel(
         const int gr = m_blk + lr;
         const int gc = n_blk + (lc4 << 2);
         const size_t goff = static_cast<size_t>(gr) * n + gc;
-        float4 s = *reinterpret_cast<const float4*>(&g_vit_acc[goff]);
-        *reinterpret_cast<float4*>(&g_vit_acc[goff]) = make_float4(0.0f, 0.0f, 0.0f, 0.0f);
+        float4 s = *reinterpret_cast<const float4*>(&acc_ws[goff]);
+        *reinterpret_cast<float4*>(&acc_ws[goff]) = make_float4(0.0f, 0.0f, 0.0f, 0.0f);
         const float4 bv = __ldg(reinterpret_cast<const float4*>(bias + gc));
         const float4 res = make_float4(
             gelu(s.x + bv.x), gelu(s.y + bv.y), gelu(s.z + bv.z), gelu(s.w + bv.w)
@@ -284,25 +291,104 @@ __global__ void __launch_bounds__(256) vit_fallback_kernel(
     c[static_cast<size_t>(r) * n + col] = 0.5f * v * (1.0f + erff(v * 0.7071067811865475f));
 }
 
-}  // namespace
+// Stateless launcher decision tree: fp16x2 tiled path on aligned geometry, scratch-backed
+// split-K=3 when it fits and a slice exists; non-split paths pass null acc_ws/done_ws.
+inline bool split_k_fits(int m, int n, int k) {
+    const size_t tiles = static_cast<size_t>((n + 63) / 64) * static_cast<size_t>((m + 63) / 64);
+    return (k & 31) == 0 && (n & 3) == 0 && (k >> 5) >= 6
+        && static_cast<size_t>(m) * static_cast<size_t>(n) <= static_cast<size_t>(kMaxAccElems)
+        && tiles <= static_cast<size_t>(kMaxTiles);
+}
 
-extern "C" void vit_vision_cuda_launch(
-    int m, int n, int k, const float* a, const float* w, const float* bias, float* out, cudaStream_t stream
+inline size_t acc_region_bytes(int m, int n) {
+    return align256(static_cast<size_t>(m) * static_cast<size_t>(n) * 4u);
+}
+
+inline size_t scratch_bytes_required(int m, int n, int k) {
+    if (!split_k_fits(m, n, k)) return 0u;
+    const size_t tiles = static_cast<size_t>((n + 63) / 64) * static_cast<size_t>((m + 63) / 64);
+    return acc_region_bytes(m, n) + align256(tiles * 4u);
+}
+
+inline void launch_selected(
+    int m, int n, int k, const float* a, const float* w, const float* bias, float* out,
+    float* acc_ws, int* done_ws, cudaStream_t stream
 ) {
     if ((k & 31) == 0 && (n & 3) == 0 && ((((uintptr_t)a | (uintptr_t)w | (uintptr_t)bias | (uintptr_t)out) & 15u) == 0u)) {
-        const int n_stages = k >> 5;
         const int tiles_x = (n + 63) / 64;
         const int tiles_y = (m + 63) / 64;
-        if (n_stages >= 6 && static_cast<size_t>(m) * n <= kMaxAccElems && tiles_x * tiles_y <= kMaxTiles) {
+        if (acc_ws != nullptr && done_ws != nullptr && split_k_fits(m, n, k)) {
             dim3 grid(tiles_x, tiles_y, kSplitK);
-            vit_fp16_bm64_bn64_atomic_kernel<kSplitK><<<grid, 256, 0, stream>>>(a, w, bias, out, m, n, k);
+            vit_fp16_bm64_bn64_atomic_kernel<kSplitK><<<grid, 256, 0, stream>>>(a, w, bias, out, m, n, k, acc_ws, done_ws);
         } else {
             dim3 grid(tiles_x, tiles_y, 1);
-            vit_fp16_bm64_bn64_atomic_kernel<1><<<grid, 256, 0, stream>>>(a, w, bias, out, m, n, k);
+            vit_fp16_bm64_bn64_atomic_kernel<1><<<grid, 256, 0, stream>>>(a, w, bias, out, m, n, k, nullptr, nullptr);
         }
     } else {
         dim3 block(16, 16);
         dim3 grid((n + 15) / 16, (m + 15) / 16);
         vit_fallback_kernel<<<grid, block, 0, stream>>>(a, w, bias, out, m, n, k);
     }
+}
+}  // namespace
+
+extern "C" unsigned long long vit_vision_scratch_bytes(int m, int n, int k) {
+    return static_cast<unsigned long long>(scratch_bytes_required(m, n, k));
+}
+
+/* Capture-safe explicit-workspace entry: caller owns the 256-byte-aligned slice sized by
+   vit_vision_scratch_bytes and zeroed once; every completed launch hands it back zeroed.
+   No allocation, copy, event or sync (capture-legal); refusal code when the slice is bad. */
+extern "C" int vit_vision_cuda_launch_ws(
+    int m, int n, int k, const float* a, const float* w, const float* bias, float* out,
+    void* ws, unsigned long long ws_bytes, cudaStream_t stream
+) {
+    const size_t need = scratch_bytes_required(m, n, k);
+    const uintptr_t addr = reinterpret_cast<uintptr_t>(ws);
+    if (ws_bytes < need || (need > 0u && (addr == 0u || (addr & (kScratchAlign - 1u)) != 0u))) {
+        return kLaunchWsUnsatisfied;
+    }
+    if (need == 0u) {
+        launch_selected(m, n, k, a, w, bias, out, nullptr, nullptr, stream);
+    } else {
+        char* const base = static_cast<char*>(ws);
+        launch_selected(
+            m, n, k, a, w, bias, out,
+            reinterpret_cast<float*>(base),
+            reinterpret_cast<int*>(base + acc_region_bytes(m, n)),
+            stream
+        );
+    }
+    return 0;
+}
+
+/* Backward-compatible runner entry: the same eight-argument ABI the arena runner binds.
+   Without an explicit slice it stream-order-allocates (cudaMallocAsync/cudaFreeAsync, no
+   device-wide sync), zeroes the fresh slice, launches and frees; streams never alias it. */
+extern "C" void vit_vision_cuda_launch(
+    int m, int n, int k, const float* a, const float* w, const float* bias, float* out, cudaStream_t stream
+) {
+    const size_t need = scratch_bytes_required(m, n, k);
+    if (need == 0u) {
+        launch_selected(m, n, k, a, w, bias, out, nullptr, nullptr, stream);
+        return;
+    }
+    void* raw = nullptr;
+    const size_t request = need + kScratchAlign;  // headroom so the slice honours the alignment
+    if (cudaMallocAsync(&raw, request, stream) != cudaSuccess) {
+        raw = nullptr;
+        (void)cudaGetLastError();
+        launch_selected(m, n, k, a, w, bias, out, nullptr, nullptr, stream);
+        return;
+    }
+    const uintptr_t raw_addr = reinterpret_cast<uintptr_t>(raw);
+    char* const slice = reinterpret_cast<char*>((raw_addr + (kScratchAlign - 1u)) & ~(uintptr_t)(kScratchAlign - 1u));
+    (void)cudaMemsetAsync(slice, 0, need, stream);
+    launch_selected(
+        m, n, k, a, w, bias, out,
+        reinterpret_cast<float*>(slice),
+        reinterpret_cast<int*>(slice + acc_region_bytes(m, n)),
+        stream
+    );
+    (void)cudaFreeAsync(raw, stream);
 }
