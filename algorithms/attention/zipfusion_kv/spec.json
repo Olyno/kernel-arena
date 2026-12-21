@@ -1,0 +1,142 @@
+{
+  "id": "zipfusion_kv",
+  "category": "attention",
+  "title": "ZipFusion-KV Lossless Prefix-Nibble Paged KV Flash-Decode",
+  "priority": "sm121_priority",
+  "summary": "Paged group-query flash-decode attention over a losslessly prefix-nibble-compressed K/V cache: each (page, kv-head) block carries one 3-bit mode selecting the widest retained high-nibble width j (1..8 nibbles, j=8 raw), all j stored nibbles sit left-justified in ceil(j/2) bytes per value so the original IEEE-754 bit pattern is reconstructed shift-free in registers (zero separate decompression pass, zero entropy decode latency). BF16-origin activations, whose low 16 mantissa bits are provably zero, compress to 2 bytes/value; adversarial pages degrade gracefully to raw storage at identical output. A deterministic sign-preserving clamp of magnitudes above 1e30 runs identically in the fused and the uncompressed oracle kernels, so every decode result is bit-exact against the oracle: the fused path and the oracle share one arithmetic pipeline and differ only in the K/V fetch policy.",
+  "shapes": {
+    "target": {
+      "B": 4,
+      "H_q": 32,
+      "H_kv": 2,
+      "D": 128,
+      "P": 256,
+      "page_size": 16
+    },
+    "verify": {
+      "B": 2,
+      "H_q": 8,
+      "H_kv": 2,
+      "D": 64,
+      "P": 8,
+      "page_size": 4
+    }
+  },
+  "seed": 52831,
+  "bytes_moved_target": 8524800,
+  "tolerances": {
+    "max_abs_err": 0.0005,
+    "rel_l2": 0.0005
+  },
+  "metric_unit": "us",
+  "c_abi": {
+    "symbol": "zipfusion_kv_decode_run",
+    "cuda_symbol": "zipfusion_kv_decode_cuda_launch",
+    "args": [
+      {
+        "name": "B",
+        "type": "int"
+      },
+      {
+        "name": "H_q",
+        "type": "int"
+      },
+      {
+        "name": "H_kv",
+        "type": "int"
+      },
+      {
+        "name": "D",
+        "type": "int"
+      },
+      {
+        "name": "P",
+        "type": "int"
+      },
+      {
+        "name": "page_size",
+        "type": "int"
+      },
+      {
+        "name": "q",
+        "type": "float*",
+        "len_expr": "B*H_q*D",
+        "init": {
+          "kind": "uniform",
+          "low": -0.5,
+          "high": 0.5
+        }
+      },
+      {
+        "name": "k_meta",
+        "type": "uint8*",
+        "len_expr": "P*H_kv",
+        "init": {
+          "kind": "randint",
+          "low": 0,
+          "high": 255
+        }
+      },
+      {
+        "name": "k_off",
+        "type": "int32*",
+        "len_expr": "P*H_kv",
+        "init": {
+          "kind": "randint",
+          "low": 0,
+          "high": 15
+        }
+      },
+      {
+        "name": "k_blob",
+        "type": "uint8*",
+        "len_expr": "P*H_kv*page_size*D*4",
+        "init": {
+          "kind": "randint",
+          "low": 0,
+          "high": 255
+        }
+      },
+      {
+        "name": "v_meta",
+        "type": "uint8*",
+        "len_expr": "P*H_kv",
+        "init": {
+          "kind": "randint",
+          "low": 0,
+          "high": 255
+        }
+      },
+      {
+        "name": "v_off",
+        "type": "int32*",
+        "len_expr": "P*H_kv",
+        "init": {
+          "kind": "randint",
+          "low": 0,
+          "high": 15
+        }
+      },
+      {
+        "name": "v_blob",
+        "type": "uint8*",
+        "len_expr": "P*H_kv*page_size*D*4",
+        "init": {
+          "kind": "randint",
+          "low": 0,
+          "high": 255
+        }
+      },
+      {
+        "name": "out",
+        "type": "float*",
+        "role": "output",
+        "len_expr": "B*H_q*D"
+      }
+    ]
+  },
+  "target_backends": [
+    "cuda_sm121",
+    "cpu"
+  ]
+}

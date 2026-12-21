@@ -2363,5 +2363,36 @@
       "cpu": "champion.c"
     },
     "baselines": {}
+  },
+  {
+    "id": "zipfusion_kv",
+    "algo": "attention/zipfusion_kv",
+    "issue": "CH-53",
+    "title": "ZipFusion-KV Lossless Prefix-Nibble Paged KV Flash-Decode",
+    "subtitle": "Paged group-query flash-decode attention over a losslessly prefix-nibble-compressed K/V cache: each (page, kv-head) block carries one 3-bit mode selecting the widest retained high-nibble width j (1..8 nibbles, j=8 raw), all j stored nibbles sit left-justified in ceil(j/2) bytes per value so the original IEEE-754 bit pattern is reconstructed shift-free in registers (zero separate decompression pass, zero entropy decode latency). BF16-origin activations, whose low 16 mantissa bits are provably zero, compress to 2 bytes/value; adversarial pages degrade gracefully to raw storage at identical output. A deterministic sign-preserving clamp of magnitudes above 1e30 runs identically in the fused and the uncompressed oracle kernels, so every decode result is bit-exact against the oracle: the fused path and the oracle share one arithmetic pipeline and differ only in the K/V fetch policy.",
+    "category": "attention",
+    "category_label": "Attention",
+    "priority": "sm121_priority",
+    "metric_unit": "us",
+    "geometry": {
+      "B": 4,
+      "H_q": 32,
+      "H_kv": 2,
+      "D": 128,
+      "P": 256,
+      "page_size": 16
+    },
+    "tolerances": {
+      "max_abs_err": 0.0005,
+      "rel_l2": 0.0005
+    },
+    "roofline_target": "85% Peak Bandwidth",
+    "accent": "vermilion",
+    "engine_sources": [],
+    "champion_files": {
+      "cuda_sm121": "champion.cu",
+      "cpu": "champion.c"
+    },
+    "baselines": {}
   }
 ]
