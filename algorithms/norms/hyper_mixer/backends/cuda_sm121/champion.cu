@@ -1,24 +1,45 @@
 #include <cuda_runtime.h>
 #include <math.h>
 #include <stdint.h>
+#include <stddef.h>
+
+#if !defined(__CUDA_RUNTIME_H__)
+/* A host-side syntax stub may omit the stream-ordered allocator entry points; declare
+ * them so this translation unit still checks against a minimal stub. The real
+ * <cuda_runtime.h> always defines __CUDA_RUNTIME_H__, so this never shadows it. */
+extern "C" cudaError_t cudaMallocAsync(void** ptr, size_t size, cudaStream_t stream);
+extern "C" cudaError_t cudaFreeAsync(void* ptr, cudaStream_t stream);
+extern "C" cudaError_t cudaMemsetAsync(void* ptr, int value, size_t count, cudaStream_t stream);
+#endif
 
 namespace {
 
-__device__ float g_hm_acc[8][32][32];
-__device__ float g_hm_ss[8][32];
-__device__ int g_hm_done = 0;
+constexpr size_t kHmWsAlign = 256;
 
-float* g_hm_normed_fb = nullptr;
-size_t g_hm_normed_fb_cap = 0;
+struct HmWsLayout {
+    size_t ss_off;
+    size_t done_off;
+    size_t normed_off;
+    size_t reserved;
+};
 
-bool ensure_normed_fb(size_t elems) {
-    if (elems <= g_hm_normed_fb_cap && g_hm_normed_fb != nullptr) return true;
-    if (g_hm_normed_fb) cudaFree(g_hm_normed_fb);
-    g_hm_normed_fb = nullptr;
-    g_hm_normed_fb_cap = 0;
-    if (cudaMalloc(reinterpret_cast<void**>(&g_hm_normed_fb), elems * sizeof(float)) != cudaSuccess) return false;
-    g_hm_normed_fb_cap = elems;
-    return true;
+inline size_t hm_align_up(size_t v) { return (v + kHmWsAlign - 1u) & ~(kHmWsAlign - 1u); }
+
+/* Geometry-sized scratch carved out of a caller-owned block: `acc` holds one slot per
+ * stream, row and output accumulated with atomics, `ss` the per-row sums of squares,
+ * `done` a single arrival counter and `normed` the staging buffer used only by the
+ * generic fallback. Every sub-region starts on a 256-byte boundary and `reserved`
+ * covers the whole block, so no other object may live in the padding. */
+inline HmWsLayout hm_ws_layout(int rows, int hc, int hidden_size, int low_rank) {
+    HmWsLayout l;
+    const size_t acc_bytes = static_cast<size_t>(hc) * static_cast<size_t>(rows) * low_rank * sizeof(float);
+    const size_t ss_bytes = static_cast<size_t>(hc) * static_cast<size_t>(rows) * sizeof(float);
+    l.ss_off = hm_align_up(acc_bytes);
+    l.done_off = hm_align_up(l.ss_off + ss_bytes);
+    l.normed_off = hm_align_up(l.done_off + sizeof(int));
+    const size_t fb_bytes = static_cast<size_t>(rows) * static_cast<size_t>(hc) * hidden_size * sizeof(float);
+    l.reserved = hm_align_up(l.normed_off + fb_bytes);
+    return l;
 }
 
 template <int SK_MAX>
@@ -28,7 +49,8 @@ __global__ void __launch_bounds__(256, 3) hyper_mixer_fp32_fused_atomic_kernel(
     const float* __restrict__ hidden,
     const float* __restrict__ norm_w,
     const float* __restrict__ down_w,
-    float* __restrict__ out
+    float* __restrict__ out,
+    float* acc_ws, float* ss_ws, int* done_ws
 ) {
     const int cta = static_cast<int>(blockIdx.x);
     const int total_ctas = static_cast<int>(gridDim.x);
@@ -126,38 +148,39 @@ __global__ void __launch_bounds__(256, 3) hyper_mixer_fp32_fused_atomic_kernel(
         sv += __shfl_xor_sync(0xffffffffu, sv, 1);
         sv += __shfl_xor_sync(0xffffffffu, sv, 2);
         if ((lidx & 3) == 0 && lr < rows) {
-            atomicAdd(&g_hm_ss[s][lr], sv);
+            atomicAdd(ss_ws + static_cast<size_t>(s) * rows + lr, sv);
         }
     }
 
     const int r0 = ty * 2;
     const int n0 = nx * 2;
     if (r0 < rows && n0 < low_rank) {
-        atomicAdd(&g_hm_acc[s][r0][n0], c00);
-        if (n0 + 1 < low_rank) atomicAdd(&g_hm_acc[s][r0][n0 + 1], c01);
+        float* const cell = acc_ws + (static_cast<size_t>(s) * rows + r0) * low_rank + n0;
+        atomicAdd(cell, c00);
+        if (n0 + 1 < low_rank) atomicAdd(cell + 1, c01);
         if (r0 + 1 < rows) {
-            atomicAdd(&g_hm_acc[s][r0 + 1][n0], c10);
-            if (n0 + 1 < low_rank) atomicAdd(&g_hm_acc[s][r0 + 1][n0 + 1], c11);
+            atomicAdd(cell + low_rank, c10);
+            if (n0 + 1 < low_rank) atomicAdd(cell + low_rank + 1, c11);
         }
     }
 
     __syncthreads();
     __threadfence();
     if (tx == 0) {
-        const int done = atomicAdd(&g_hm_done, 1) + 1;
+        const int done = atomicAdd(done_ws, 1) + 1;
         sh_is_last = (done == total_ctas) ? 1 : 0;
     }
     __syncthreads();
     if (!sh_is_last) return;
 
-    if (tx == 0) g_hm_done = 0;
+    if (tx == 0) *done_ws = 0;
     const int n_ss = hc * rows;
     const float inv_h = 1.0f / static_cast<float>(hidden_size);
     for (int idx = tx; idx < n_ss; idx += 256) {
         const int si = idx / rows;
         const int r = idx - si * rows;
-        const float ss = g_hm_ss[si][r];
-        g_hm_ss[si][r] = 0.0f;
+        const float ss = ss_ws[idx];
+        ss_ws[idx] = 0.0f;
         sh_rinv[si][r] = rsqrtf(ss * inv_h + eps);
     }
     __syncthreads();
@@ -168,8 +191,9 @@ __global__ void __launch_bounds__(256, 3) hyper_mixer_fp32_fused_atomic_kernel(
         const int o = idx - r * low_rank;
         float acc = 0.0f;
         for (int si = 0; si < hc; ++si) {
-            const float val = g_hm_acc[si][r][o];
-            g_hm_acc[si][r][o] = 0.0f;
+            const size_t ao = (static_cast<size_t>(si) * rows + r) * low_rank + o;
+            const float val = acc_ws[ao];
+            acc_ws[ao] = 0.0f;
             acc = fmaf(val, sh_rinv[si][r], acc);
         }
         const float v = acc * silu_scale;
@@ -233,33 +257,68 @@ __global__ void __launch_bounds__(256, 2) hyper_mixer_down_silu_fb(
 
 }  // namespace
 
-extern "C" void hyper_mixer_cuda_launch(
-    int rows, int hc, int hidden_size, int low_rank, float eps,
-    const float* hidden, const float* norm_w, const float* down_w, float* out, cudaStream_t stream
-) {
-    if (rows <= 0 || hc <= 0 || hidden_size <= 0 || low_rank <= 0) return;
+extern "C" size_t hyper_mixer_cuda_workspace_bytes(int rows, int hc, int hidden_size, int low_rank) {
+    if (rows <= 0 || hc <= 0 || hidden_size <= 0 || low_rank <= 0) return 0;
+    return hm_ws_layout(rows, hc, hidden_size, low_rank).reserved;
+}
 
+/* Launches entirely from caller-owned scratch: `ws` must be 256-byte aligned and hold at
+ * least `hyper_mixer_cuda_workspace_bytes(...)` bytes, otherwise a non-zero code is returned
+ * and nothing is launched. A stream-ordered zero-fill of the acc/ss/done region keeps the
+ * fused kernel's self-reset contract intact across launches, and the generic fallback
+ * stages its normed buffer from `normed_off`, so concurrent streams given disjoint
+ * blocks never share scratch. */
+extern "C" int hyper_mixer_cuda_launch_ws(
+    int rows, int hc, int hidden_size, int low_rank, float eps,
+    const float* hidden, const float* norm_w, const float* down_w, float* out,
+    void* ws, size_t ws_bytes, cudaStream_t stream
+) {
+    if (rows <= 0 || hc <= 0 || hidden_size <= 0 || low_rank <= 0) return 1;
+    if (ws == nullptr || (((uintptr_t)ws & (kHmWsAlign - 1u)) != 0u)) return 2;
+    const HmWsLayout l = hm_ws_layout(rows, hc, hidden_size, low_rank);
+    if (ws_bytes < l.reserved) return 3;
+
+    char* const base = static_cast<char*>(ws);
     const bool fp32_ok =
         rows <= 32 && low_rank <= 32 && hc <= 8 && (hidden_size & 15) == 0 &&
         ((((uintptr_t)hidden | (uintptr_t)norm_w | (uintptr_t)down_w) & 15u) == 0u);
 
     if (fp32_ok) {
+        if (cudaMemsetAsync(ws, 0, l.normed_off, stream) != cudaSuccess) return 4;
         const int tiles_per_s = hidden_size >> 4;
         const int sk_per_s = (tiles_per_s >= 24) ? 24 : ((tiles_per_s > 0) ? tiles_per_s : 1);
         const int total_ctas = hc * sk_per_s;
         hyper_mixer_fp32_fused_atomic_kernel<24><<<total_ctas, 256, 0, stream>>>(
             rows, hc, hidden_size, low_rank, sk_per_s, eps, 1.0f / static_cast<float>(hc),
-            hidden, norm_w, down_w, out);
-        return;
+            hidden, norm_w, down_w, out,
+            reinterpret_cast<float*>(base),
+            reinterpret_cast<float*>(base + l.ss_off),
+            reinterpret_cast<int*>(base + l.done_off));
+        return 0;
     }
 
-    const size_t elems = static_cast<size_t>(rows) * hc * hidden_size;
-    if (!ensure_normed_fb(elems)) return;
+    float* const normed_ws = reinterpret_cast<float*>(base + l.normed_off);
     hyper_mixer_norm_stage_fb<<<dim3(hc, rows), 256, 0, stream>>>(
-        rows, hc, hidden_size, eps, hidden, norm_w, g_hm_normed_fb);
+        rows, hc, hidden_size, eps, hidden, norm_w, normed_ws);
     hyper_mixer_down_silu_fb<<<dim3((low_rank + 7) / 8, rows), 256, 0, stream>>>(
         rows, hc * hidden_size, low_rank, 1.0f / static_cast<float>(hc),
-        g_hm_normed_fb, down_w, out);
+        normed_ws, down_w, out);
+    return 0;
+}
+
+/* Backward-compatible entry point: a per-launch temporary block, allocated and freed on
+ * the caller's stream, isolates scratch so concurrent streams can never alias it. */
+extern "C" void hyper_mixer_cuda_launch(
+    int rows, int hc, int hidden_size, int low_rank, float eps,
+    const float* hidden, const float* norm_w, const float* down_w, float* out, cudaStream_t stream
+) {
+    if (rows <= 0 || hc <= 0 || hidden_size <= 0 || low_rank <= 0) return;
+    const size_t bytes = hm_ws_layout(rows, hc, hidden_size, low_rank).reserved;
+    void* tmp = nullptr;
+    if (cudaMallocAsync(&tmp, bytes, stream) != cudaSuccess) return;
+    (void)hyper_mixer_cuda_launch_ws(
+        rows, hc, hidden_size, low_rank, eps, hidden, norm_w, down_w, out, tmp, bytes, stream);
+    cudaFreeAsync(tmp, stream);
 }
 
 extern "C" void hyper_inject_residual_norm_cuda_launch(
