@@ -2335,5 +2335,33 @@
       "cpu": "champion.c"
     },
     "baselines": {}
+  },
+  {
+    "id": "cptc_xor_trellis",
+    "algo": "gemm/cptc_xor_trellis",
+    "issue": "CH-52",
+    "title": "CPTC XOR-Trellis PAIR1 Decode (2-IMUL + 64B LUT, Rotation-Free)",
+    "subtitle": "Rotation-free dense SM121a decode over Computed-Permutation Trellis Coding: each weight spends one 2-bit branch label (sub-4-bit payload, two labels per byte quadruple-word per 16-weight tile) and one carry-free XOR-trellis state chain (u = (s*45) mod 64, v = (b*53) mod 63-space, index = u XOR v into a 64-byte shaped int8 codebook, next state s' = ((u>>2) XOR (v<<1)) mod 16, row seed (row*13+3) mod 16) so every code costs exactly two integer multiplies plus one 64-byte lookup. Decoded codes stream as FP16 operands into mma.sync.aligned.m16n8k16 FP32-accumulating products with dual-rate FP32 group folds (gate rows group-16, up rows group-64). The PAIR1 entry applies silu(gate)*up in registers with no activation-side transform at all: the odd-multiplier computed permutation inside the trellis supplies the incoherence offline, eliminating the runtime Hadamard/FWHT rotation pass entirely while keeping the trellis distortion shaping of computed-permutation coding. Weight tiles stream through L2::evict_first and both launchers use Programmatic Dependent Launch signaling.",
+    "category": "gemm",
+    "category_label": "GEMM",
+    "priority": "sm121_priority",
+    "metric_unit": "GB/s",
+    "geometry": {
+      "T": 64,
+      "N": 12288,
+      "K": 4096
+    },
+    "tolerances": {
+      "max_abs_err": 2.0,
+      "rel_l2": 0.01
+    },
+    "roofline_target": "85% Peak Bandwidth",
+    "accent": "vermilion",
+    "engine_sources": [],
+    "champion_files": {
+      "cuda_sm121": "champion.cu",
+      "cpu": "champion.c"
+    },
+    "baselines": {}
   }
 ]

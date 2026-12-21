@@ -1,0 +1,94 @@
+{
+  "id": "cptc_xor_trellis",
+  "category": "gemm",
+  "title": "CPTC XOR-Trellis PAIR1 Decode (2-IMUL + 64B LUT, Rotation-Free)",
+  "priority": "sm121_priority",
+  "summary": "Rotation-free dense SM121a decode over Computed-Permutation Trellis Coding: each weight spends one 2-bit branch label (sub-4-bit payload, two labels per byte quadruple-word per 16-weight tile) and one carry-free XOR-trellis state chain (u = (s*45) mod 64, v = (b*53) mod 63-space, index = u XOR v into a 64-byte shaped int8 codebook, next state s' = ((u>>2) XOR (v<<1)) mod 16, row seed (row*13+3) mod 16) so every code costs exactly two integer multiplies plus one 64-byte lookup. Decoded codes stream as FP16 operands into mma.sync.aligned.m16n8k16 FP32-accumulating products with dual-rate FP32 group folds (gate rows group-16, up rows group-64). The PAIR1 entry applies silu(gate)*up in registers with no activation-side transform at all: the odd-multiplier computed permutation inside the trellis supplies the incoherence offline, eliminating the runtime Hadamard/FWHT rotation pass entirely while keeping the trellis distortion shaping of computed-permutation coding. Weight tiles stream through L2::evict_first and both launchers use Programmatic Dependent Launch signaling.",
+  "shapes": {
+    "target": {
+      "T": 64,
+      "N": 12288,
+      "K": 4096
+    },
+    "verify": {
+      "T": 8,
+      "N": 256,
+      "K": 128
+    }
+  },
+  "seed": 41337,
+  "bytes_moved_target": 23068672,
+  "tolerances": {
+    "max_abs_err": 2.0,
+    "rel_l2": 0.01
+  },
+  "metric_unit": "GB/s",
+  "c_abi": {
+    "symbol": "cptc_xor_trellis_gate_up_run",
+    "cuda_symbol": "cptc_xor_trellis_gate_up_cuda_launch",
+    "args": [
+      {
+        "name": "T",
+        "type": "int"
+      },
+      {
+        "name": "N",
+        "type": "int"
+      },
+      {
+        "name": "K",
+        "type": "int"
+      },
+      {
+        "name": "sym",
+        "type": "uint8*",
+        "len_expr": "N*K/4",
+        "init": {
+          "kind": "randint",
+          "low": 0,
+          "high": 255
+        }
+      },
+      {
+        "name": "scales_gate",
+        "type": "float*",
+        "len_expr": "(N/2)*(K/16)",
+        "init": {
+          "kind": "uniform",
+          "low": 0.05,
+          "high": 0.45
+        }
+      },
+      {
+        "name": "scales_up",
+        "type": "float*",
+        "len_expr": "(N/2)*(K/64)",
+        "init": {
+          "kind": "uniform",
+          "low": 0.05,
+          "high": 0.45
+        }
+      },
+      {
+        "name": "x",
+        "type": "float*",
+        "len_expr": "T*K",
+        "init": {
+          "kind": "uniform",
+          "low": -1.0,
+          "high": 1.0
+        }
+      },
+      {
+        "name": "out",
+        "type": "float*",
+        "role": "output",
+        "len_expr": "T*N/2"
+      }
+    ]
+  },
+  "target_backends": [
+    "cuda_sm121",
+    "cpu"
+  ]
+}
