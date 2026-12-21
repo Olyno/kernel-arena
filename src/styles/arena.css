@@ -1952,3 +1952,160 @@ tr.detail-row td {
 .tech-spec-details summary:hover {
   color: var(--ink);
 }
+
+.snapshot-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
+  margin-top: 0.65rem;
+}
+
+.snapshot-note {
+  font-size: 0.72rem;
+  color: var(--ink-subtle);
+  background: var(--surface);
+  border: 1px solid var(--border-color);
+  border-radius: 999px;
+  padding: 0.22rem 0.6rem;
+}
+
+.promo-band {
+  padding-block: 1.25rem 0.5rem;
+}
+
+.promo-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0.65rem;
+  margin-bottom: 0.7rem;
+}
+
+.promo-sub {
+  font-size: 0.78rem;
+  color: var(--ink-muted);
+}
+
+.promo-strip {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+  gap: 0.65rem;
+}
+
+.promo-card {
+  display: flex;
+  flex-direction: column;
+  gap: 0.28rem;
+  padding: 0.7rem 0.85rem;
+  border: 1px solid var(--border-color);
+  border-radius: 8px;
+  background: var(--paper);
+  color: var(--ink);
+  text-decoration: none;
+  transition: border-color 140ms ease, transform 140ms var(--ease-out);
+}
+
+.promo-card:hover {
+  border-color: var(--vermilion);
+  transform: translateY(-1px);
+}
+
+.promo-top {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+.promo-date {
+  font-size: 0.7rem;
+  color: var(--ink-subtle);
+}
+
+.promo-badge {
+  font-size: 0.72rem;
+  font-weight: 800;
+  color: #15803d;
+  background: rgba(22, 163, 74, 0.12);
+  padding: 0.1rem 0.45rem;
+  border-radius: 999px;
+}
+
+.promo-title {
+  font-size: 0.86rem;
+  font-weight: 700;
+}
+
+.promo-delta {
+  font-size: 0.74rem;
+  color: var(--ink-muted);
+}
+
+.ba-strip {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 1rem;
+  margin: 1rem 0 0.85rem;
+  padding: 0.8rem 1rem;
+  border: 1.5px solid var(--border-color);
+  border-radius: 10px;
+  background: var(--surface);
+}
+
+.ba-node {
+  display: flex;
+  flex-direction: column;
+  gap: 0.1rem;
+}
+
+.ba-node-champ .ba-val {
+  color: var(--vermilion);
+}
+
+.ba-label {
+  font-size: 0.7rem;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--ink-subtle);
+  font-weight: 700;
+}
+
+.ba-val {
+  font-size: 1.25rem;
+  font-weight: 800;
+}
+
+.ba-sub {
+  font-size: 0.74rem;
+  color: var(--ink-muted);
+}
+
+.ba-arrow {
+  font-size: 1.3rem;
+  color: var(--ink-subtle);
+  font-weight: 700;
+}
+
+.ba-pill-wrap {
+  margin-left: auto;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 0.25rem;
+}
+
+.ba-gain {
+  font-size: 0.88rem;
+  font-weight: 800;
+  color: #15803d;
+  background: rgba(22, 163, 74, 0.12);
+  padding: 0.2rem 0.65rem;
+  border-radius: 999px;
+}
+
+.ba-meta {
+  font-size: 0.72rem;
+  color: var(--ink-muted);
+}

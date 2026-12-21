@@ -31,9 +31,29 @@ interface DraftingRow {
   mean_ttft_ms: number;
 }
 
+interface EngineCtxSnapshot {
+  id: string;
+  label: string;
+  date: string;
+  model?: string;
+  color?: string;
+  is_current?: boolean;
+  rows: EngineCtxRow[];
+}
+
+interface AlgoSweepSnapshot {
+  id: string;
+  label: string;
+  date: string;
+  is_current?: boolean;
+  points: AlgoSweepPoint[];
+}
+
 interface ContextSweepsPayload {
   algo_sweeps?: Record<string, AlgoSweepPoint[]>;
+  algo_sweep_history?: Record<string, AlgoSweepSnapshot[]>;
   engine_ctx_sweep?: EngineCtxRow[];
+  engine_ctx_history?: EngineCtxSnapshot[];
   drafting_ab?: DraftingRow[];
   metadata?: { hardware?: string; model_note?: string };
 }
@@ -59,9 +79,16 @@ const algoEntries = Object.entries(contextSweeps.algo_sweeps ?? {}).map(([algo, 
   points,
 }));
 
+const engineCtxHistory = contextSweeps.engine_ctx_history ?? [];
+const algoSweepHistory = contextSweeps.algo_sweep_history ?? {};
+const hasEngineHistory = engineCtxHistory.length >= 2;
+const hasAlgoHistory = Object.values(algoSweepHistory).some((arr) => arr.length >= 2);
+
 const scalingPayload = JSON.stringify({
   algoSweeps: algoEntries,
+  algoSweepHistory,
   engineCtx: contextSweeps.engine_ctx_sweep ?? [],
+  engineCtxHistory,
   draftingAb: contextSweeps.drafting_ab ?? [],
 });
 ---
@@ -140,6 +167,20 @@ const scalingPayload = JSON.stringify({
             Cold TTFT (s)
           </button>
         </div>
+      </div>
+
+      <div class="snapshot-bar">
+        {hasEngineHistory ? (
+          <button type="button" class="scaling-series-chip" id="engine-compare-toggle" aria-pressed="true">
+            <span class="dot" style="background: #16A34A;"></span>
+            <span>Compare vs. Baseline ({engineCtxHistory[0]?.label ?? "Baseline"})</span>
+          </button>
+        ) : (
+          <span class="snapshot-note tnum">Baseline snapshot recorded — run next sweep to track Δ</span>
+        )}
+        {hasAlgoHistory && (
+          <span class="snapshot-note tnum">Kernel baseline overlay active</span>
+        )}
       </div>
 
       <div class="svg-stage" style="margin-top: 0.75rem;">
@@ -234,11 +275,14 @@ const scalingPayload = JSON.stringify({
   const scalingEl = document.getElementById("arena-scaling-payload");
   const scalingParsed = scalingEl ? JSON.parse(scalingEl.textContent || "{}") : {};
   const algoSweeps: AlgoSweepSeries[] = scalingParsed.algoSweeps || [];
+  const algoSweepHistory: Record<string, Array<{ id: string; label: string; date: string; is_current?: boolean; points: SweepPt[] }>> = scalingParsed.algoSweepHistory || {};
   const engineCtx: EngineSweepPt[] = scalingParsed.engineCtx || [];
+  const engineCtxHistory: Array<{ id: string; label: string; date: string; model?: string; color?: string; is_current?: boolean; rows: EngineSweepPt[] }> = scalingParsed.engineCtxHistory || [];
   const draftingAb: DraftPt[] = scalingParsed.draftingAb || [];
 
   let scalingMetric: "per1k" | "latency" | "gbps" = "per1k";
   let engineMetric: "prefill" | "ttft" = "prefill";
+  let compareEngineBaseline = true;
   const enabledSeries = new Set<string>(algoSweeps.map((s) => s.algo));
   let globalCategoryFilter = "All";
 
@@ -546,6 +590,12 @@ const scalingPayload = JSON.stringify({
     });
 
     const linePts: string[] = [];
+    const baseSnap = compareEngineBaseline && engineCtxHistory.length >= 2 ? engineCtxHistory[0] : null;
+    const baseByTarget = new Map<string, EngineSweepPt>();
+    if (baseSnap) {
+      baseSnap.rows.forEach((br) => baseByTarget.set(br.target, br));
+    }
+
     rows.forEach((r, idx) => {
       const cx = xAt(idx);
       const val = isPrefill ? (r.prefill_tok_s ?? 0) : (r.cold_ttft_s ?? 0);
@@ -554,6 +604,39 @@ const scalingPayload = JSON.stringify({
         sSvgEl("text", { x: cx.toFixed(1), y: H - 22, "text-anchor": "middle", fill: "#18181B", "font-family": "monospace", "font-size": 10, "font-weight": 700 }, r.target)
       );
     });
+
+    if (baseSnap) {
+      const baseCoords: Array<{ x: number; y: number }> = [];
+      const curCoords: Array<{ x: number; y: number }> = [];
+      rows.forEach((r, idx) => {
+        const br = baseByTarget.get(r.target);
+        if (!br) return;
+        const bv = isPrefill ? br.prefill_tok_s : br.cold_ttft_s;
+        if (bv === undefined) return;
+        const cx = xAt(idx);
+        const cv = isPrefill ? (r.prefill_tok_s ?? 0) : (r.cold_ttft_s ?? 0);
+        baseCoords.push({ x: cx, y: yAt(bv) });
+        curCoords.push({ x: cx, y: yAt(cv) });
+      });
+      if (baseCoords.length > 1) {
+        const ribbon =
+          `M ${curCoords.map((p) => `${p.x.toFixed(1)},${p.y.toFixed(1)}`).join(" L ")} ` +
+          `L ${[...baseCoords].reverse().map((p) => `${p.x.toFixed(1)},${p.y.toFixed(1)}`).join(" L ")} Z`;
+        svg.appendChild(sSvgEl("path", { d: ribbon, fill: "#16A34A", "fill-opacity": 0.11, stroke: "none" }));
+        svg.appendChild(
+          sSvgEl("polyline", {
+            fill: "none",
+            stroke: "#71717A",
+            "stroke-width": 1.8,
+            "stroke-dasharray": "5 4",
+            points: baseCoords.map((p) => `${p.x.toFixed(1)},${p.y.toFixed(1)}`).join(" "),
+          })
+        );
+      }
+      baseCoords.forEach((p) => {
+        svg.appendChild(sSvgEl("circle", { cx: p.x.toFixed(1), cy: p.y.toFixed(1), r: 3.1, fill: "#71717A", stroke: "#FFFFFF", "stroke-width": 1 }));
+      });
+    }
 
     if (linePts.length > 1) {
       svg.appendChild(
@@ -565,6 +648,8 @@ const scalingPayload = JSON.stringify({
       const cx = xAt(idx);
       const val = isPrefill ? (r.prefill_tok_s ?? 0) : (r.cold_ttft_s ?? 0);
       const py = yAt(val);
+      const br = baseByTarget.get(r.target);
+      const bv = br ? (isPrefill ? br.prefill_tok_s : br.cold_ttft_s) : undefined;
       const g = sSvgEl("g", { class: "scatter-node", tabindex: 0 });
       g.appendChild(sSvgEl("circle", { cx: cx.toFixed(1), cy: py.toFixed(1), r: 5, fill: accent, stroke: "#FFFFFF", "stroke-width": 1.5 }));
       const valLbl = isPrefill ? `${Math.round(val)}` : `${val >= 10 ? val.toFixed(1) : val.toFixed(2)}s`;
@@ -583,6 +668,25 @@ const scalingPayload = JSON.stringify({
           valLbl
         )
       );
+      if (bv !== undefined && bv > 0) {
+        const gainPct = isPrefill ? ((val - bv) / bv) * 100 : ((bv - val) / bv) * 100;
+        const deltaTxt = `${gainPct >= 0 ? "+" : ""}${Math.round(gainPct)}%`;
+        g.appendChild(
+          sSvgEl(
+            "text",
+            {
+              x: cx.toFixed(1),
+              y: (py - 22).toFixed(1),
+              "text-anchor": "middle",
+              fill: gainPct >= 0 ? "#15803D" : "#B91C1C",
+              "font-family": "monospace",
+              "font-size": 8.6,
+              "font-weight": 800,
+            },
+            deltaTxt
+          )
+        );
+      }
       const hit = sSvgEl("rect", {
         x: (cx - slotW * 0.42).toFixed(1),
         y: PAD_T,
@@ -600,6 +704,9 @@ const scalingPayload = JSON.stringify({
             : r.decode_tok_s !== undefined
               ? `${r.decode_tok_s.toFixed(2)} tok/s decode`
               : "-";
+        const cmpHtml = bv !== undefined && bv > 0
+          ? `<div class="tip-kv"><span>Baseline (${esc(baseSnap?.label ?? "Prev")})</span><strong>${isPrefill ? `${Math.round(bv)} tok/s` : `${bv.toFixed(3)}s`}</strong></div>`
+          : `<div class="tip-kv"><span>Prefix Reuse</span><strong>0 (cold)</strong></div>`;
         tip.innerHTML = `
           <div class="tip-head">
             <span class="tip-title">Context ${esc(r.target)}</span>
@@ -609,7 +716,7 @@ const scalingPayload = JSON.stringify({
             <div class="tip-kv"><span>Prefill</span><strong>${Math.round(r.prefill_tok_s ?? 0)} tok/s</strong></div>
             <div class="tip-kv"><span>Cold TTFT</span><strong>${(r.cold_ttft_s ?? 0).toFixed(3)}s</strong></div>
             <div class="tip-kv"><span>Decode</span><strong>${esc(decNote)}</strong></div>
-            <div class="tip-kv"><span>Prefix Reuse</span><strong>0 (cold)</strong></div>
+            ${cmpHtml}
           </div>
           <div class="tip-footer"><span>Cold cache · C=1</span><span>NVIDIA GB10</span></div>`;
         positionScalingTip(tip, cx, py, W, H, accent);
@@ -769,6 +876,15 @@ const scalingPayload = JSON.stringify({
       renderKernelScaling();
     }
   });
+
+  const cmpToggle = document.getElementById("engine-compare-toggle") as HTMLButtonElement | null;
+  if (cmpToggle) {
+    cmpToggle.addEventListener("click", () => {
+      compareEngineBaseline = !compareEngineBaseline;
+      cmpToggle.setAttribute("aria-pressed", compareEngineBaseline ? "true" : "false");
+      renderEngineScaling();
+    });
+  }
 
   renderKernelScaling();
   renderEngineScaling();

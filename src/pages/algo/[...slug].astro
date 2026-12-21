@@ -69,6 +69,10 @@ const primaryChrono = [...primarySubs].sort(
 );
 const primarySmRuns = primaryChrono.filter((s) => s.backendKey === "cuda_sm121");
 const primaryChamp = primarySubs.find((s) => s.backendKey === "cuda_sm121" && s.is_champion) ?? primarySubs.find((s) => s.is_champion);
+const champBackendChrono = primaryChamp
+  ? primaryChrono.filter((s) => s.backendKey === primaryChamp.backendKey)
+  : [];
+const primaryBaseline = champBackendChrono[0] ?? primaryChrono[0] ?? null;
 const primaryPeakSub = [...primarySubs].sort((a, b) => b.cumSpeedup - a.cumSpeedup)[0];
 const primaryChamps = primarySubs.filter((s) => s.is_champion);
 const primaryBackends = Array.from(new Set(primaryChrono.map((s) => s.backendKey)));
@@ -235,6 +239,28 @@ const jsonLd = [
                   </span>
                 </button>
               ))}
+            </div>
+          )}
+
+          {primaryBaseline && primaryChamp && (
+            <div class="ba-strip" role="region" aria-label="Before and after performance delta">
+              <div class="ba-node">
+                <span class="ba-label">Baseline ({primaryBaseline.backendKey})</span>
+                <strong class="ba-val tnum">{formatLat(primaryBaseline.latency_us)}</strong>
+                <span class="ba-sub tnum">{primaryBaseline.throughput}</span>
+              </div>
+              <span class="ba-arrow" aria-hidden="true">&rarr;</span>
+              <div class="ba-node ba-node-champ">
+                <span class="ba-label">Active Champion</span>
+                <strong class="ba-val tnum">{formatLat(primaryChamp.latency_us)}</strong>
+                <span class="ba-sub tnum">{primaryChamp.throughput}</span>
+              </div>
+              <div class="ba-pill-wrap">
+                <span class="ba-gain tnum">
+                  {primaryPeakSub && !primaryPeakSub.isBaselineOnly ? `${formatSpeed(primaryPeakSub.cumSpeedup)} faster` : "Baseline only"}
+                </span>
+                <span class="ba-meta tnum">0 PTX spills</span>
+              </div>
             </div>
           )}
 

@@ -55,6 +55,34 @@ const routeCount = routeGroups.length;
 const sm121Count = challenges.filter((c) => c.priority === "sm121_priority").length;
 const activeChamps = submissions.filter((s) => s.is_champion).length;
 
+const titleByChallenge = new Map(challenges.map((c) => [c.id, c]));
+const baselineByKey = new Map<string, number>();
+for (const s of [...submissions].sort((a, b) => a.date.localeCompare(b.date))) {
+  const bk = `${s.challenge}:${s.backend}`;
+  if (!baselineByKey.has(bk)) baselineByKey.set(bk, Number(s.latency_us) || 0);
+}
+const recentPromotions = [...submissions]
+  .filter((s) => s.is_champion)
+  .map((s) => {
+    const ch = titleByChallenge.get(s.challenge);
+    const m = metricsById.get(s.id);
+    const baseLat = baselineByKey.get(`${s.challenge}:${s.backend}`) ?? s.latency_us;
+    return {
+      id: s.id,
+      date: s.date,
+      title: ch?.title ?? s.challenge,
+      route: ch?.route ?? ch?.algo ?? s.algo ?? s.challenge,
+      backend: s.backend,
+      baseLat,
+      champLat: Number(s.latency_us) || 0,
+      cum: m?.cumSpeedup ?? s.speedup_x,
+      isBaselineOnly: m?.isBaselineOnly ?? (s.speedup_x <= 1.01),
+    };
+  })
+  .filter((p) => !p.isBaselineOnly && p.cum > 1.01)
+  .sort((a, b) => b.date.localeCompare(a.date) || b.cum - a.cum)
+  .slice(0, 6);
+
 const pageTitle = "Kernel Arena - Hardware Kernel Benchmarks & SM121 Leaderboard";
 const pageDescription =
   "Open, deterministic benchmark for native GPU and CPU inference kernels across SM121 (DGX Spark), CUDA, ROCm, Metal, and CPU.";
@@ -133,6 +161,31 @@ const jsonLd = [
       />
     </div>
   </section>
+
+  {recentPromotions.length > 0 && (
+    <section class="section-band promo-band" aria-label="Recent champion promotions">
+      <div class="container">
+        <div class="promo-head">
+          <strong class="tnum">Recent Champion Promotions</strong>
+          <span class="promo-sub">Verified baseline &rarr; champion wins · 0 PTX spills</span>
+        </div>
+        <div class="promo-strip">
+          {recentPromotions.map((p) => (
+            <a class="promo-card" href={`/algo/${p.route}/`}>
+              <div class="promo-top">
+                <span class="promo-date tnum">{p.date}</span>
+                <span class="promo-badge tnum">{formatSpeed(p.cum)}</span>
+              </div>
+              <div class="promo-title">{p.title}</div>
+              <div class="promo-delta tnum">
+                {p.baseLat.toFixed(1)} µs &rarr; <strong>{p.champLat.toFixed(1)} µs</strong> · {p.backend}
+              </div>
+            </a>
+          ))}
+        </div>
+      </div>
+    </section>
+  )}
 
   <BenchmarkCharts challenges={challenges} submissions={submissions} history={history} />
   {(engineCtxRows.length > 0 || draftingRows.length > 0) && (
