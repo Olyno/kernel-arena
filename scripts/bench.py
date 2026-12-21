@@ -16,6 +16,8 @@ import ast
 from concurrent.futures import ThreadPoolExecutor
 import csv
 import ctypes
+import ctypes.util
+import glob
 import hashlib
 import inspect
 import io
@@ -3960,6 +3962,484 @@ def _apply_peak_report(
         result["peak_memory_bytes"] = candidate.get("peak_live_bytes")
 
 
+# ---------------------------------------------------------------------------
+# Energy-per-completed-operation pass (optional; fully separate from CUDA-event timing)
+#
+# `--energy` re-runs the compiled launch wrapper as its own replay pass in a fresh
+# child process, bracketing every batch with platform energy-counter reads. The
+# normal event-timed latency pass is never instrumented, re-measured or altered.
+# Energy counters are coarse-quantized and update slowly, so a single launch cannot
+# resolve them: each batch replays the SAME wrapper call at the SAME timed shape
+# many times, with the device synchronized at both bracket boundaries, and the
+# result is normalized by the number of completed operations. The measurement scope
+# is explicit and never conflated: `device` reads the GPU's own NVML energy counter,
+# while `system` reads a platform energy integrator (RAPL / hwmon `energy*_input`)
+# that accounts for far more than the GPU -- system-scope joules are never relabeled
+# as isolated-GPU joules. Energy is NEVER substituted by TDP, clocks, wall time or
+# any power model: unsupported telemetry, a counter that wraps or resets mid-batch,
+# a failed launch, an interval too short to resolve the counter granularity and an
+# unknown counter unit are all reported with `None` joules -- never 0 and never an
+# estimate. Repeated batches (which may have different lengths, as long as the
+# workload is identical) are compared per completed operation BEFORE any aggregate
+# is emitted; disagreement beyond the declared tolerance reports `inconsistent` and
+# is never averaged into a certified number.
+# ---------------------------------------------------------------------------
+
+ENERGY_DEFAULT_BATCHES = "4000,8000"
+# A batch shorter than this cannot resolve a coarse counter or normalize honestly.
+ENERGY_BATCH_MIN_OPS = 2
+# Joules per raw counter count, for every unit label platform energy telemetry exposes.
+ENERGY_JOULES_PER_COUNT = {
+    "j": 1.0,
+    "kj": 1e3,
+    "wh": 3600.0,
+    "kwh": 3.6e6,
+    "mj": 1e-3,
+    "uj": 1e-6,
+}
+# A raw delta below this many counter quanta does not resolve; it is refused, never scaled.
+ENERGY_MIN_COUNTS = 10
+# Max/min ratio each batch's energy-per-op may deviate by across repeated batches.
+ENERGY_BATCH_TOLERANCE = 0.25
+# The unit each supported counter backend natively reports.
+ENERGY_BACKEND_UNITS = {"nvml": "mj", "rapl": "uj", "hwmon": "uj"}
+NVML_LIBRARY_NAMES = ("libnvidia-ml.so.1", "libnvidia-ml.so")
+NVML_SUCCESS = 0
+# Sysfs spells the RAPL attribute `energy_uJ` in docs and `energy_uj` in practice; match both.
+RAPL_ENERGY_GLOB = "/sys/class/powercap/intel-rapl*/energy_u[jJ]"
+HWMON_ENERGY_GLOB = "/sys/class/hwmon/*/energy*_input"
+
+
+def _load_nvml_library() -> ctypes.CDLL | None:
+    for name in NVML_LIBRARY_NAMES + tuple(n for n in (ctypes.util.find_library("nvidia-ml"),) if n):
+        try:
+            return ctypes.CDLL(name)
+        except OSError:
+            continue
+    return None
+
+
+def detect_energy_backend(scope: str = "auto") -> tuple[str | None, str | None, str | None, str]:
+    """Resolve the energy counter as (backend, path, scope, reason); a None backend is unsupported.
+
+    `scope` is the declared measurement boundary: "device" is the GPU's own counter,
+    "system" is a platform-wide integrator. "auto" prefers the device counter and falls
+    back to a system integrator only when no device counter exists -- the fallback never
+    silently changes which scope the report claims. There is no fallback to estimates.
+    """
+    want = str(scope).strip().lower()
+    if want not in ("auto", "device", "system"):
+        raise ValueError(f"unknown energy scope {scope!r} (expected auto, device or system)")
+    tried: list[str] = []
+    if want in ("auto", "device"):
+        lib = _load_nvml_library()
+        if lib is None:
+            tried.append("no NVML library (libnvidia-ml) is loadable")
+        elif not hasattr(lib, "nvmlDeviceGetTotalEnergyConsumption"):
+            tried.append("NVML library exposes no total-energy counter (nvmlDeviceGetTotalEnergyConsumption)")
+        else:
+            return "nvml", None, "device", "ok"
+    if want in ("auto", "system"):
+        for label, pattern in (("rapl", RAPL_ENERGY_GLOB), ("hwmon", HWMON_ENERGY_GLOB)):
+            hits = sorted(glob.glob(pattern))
+            if hits:
+                return label, hits[0], "system", "ok"
+            tried.append(f"no {label} energy-integrator counter under {pattern}")
+    return None, None, None, (
+        "; ".join(tried) + "; energy is never substituted by TDP, clocks, wall time or a power model"
+    )
+
+
+def read_energy_counts(backend: str, path: str | None = None, device_index: int = 0) -> tuple[int | None, str]:
+    """Read one raw energy-counter sample as (counts, reason); counts is None whenever unobservable.
+
+    Nothing is ever estimated: an unknown backend, an NVML call that does not return
+    NVML_SUCCESS, or an unreadable / non-integer counter file is a reason, never a zero.
+    """
+    if backend in ("rapl", "hwmon"):
+        if not path:
+            return None, f"{backend} scope requires an energy counter file path"
+        try:
+            raw = Path(path).read_text(encoding="utf-8").strip()
+        except OSError as exc:
+            return None, f"cannot read {backend} energy counter {path}: {exc}"
+        try:
+            return int(raw), "ok"
+        except ValueError:
+            return None, f"{backend} energy counter {path} is not an integer ({raw!r})"
+    if backend == "nvml":
+        lib = _load_nvml_library()
+        if lib is None:
+            return None, "no NVML library (libnvidia-ml) is loadable"
+        try:
+            init = lib.nvmlInit_v2
+            handle_by_index = lib.nvmlDeviceGetHandleByIndex_v2
+            energy = lib.nvmlDeviceGetTotalEnergyConsumption
+            shutdown = lib.nvmlShutdown
+        except AttributeError:
+            return None, "NVML library exposes no total-energy counter (nvmlDeviceGetTotalEnergyConsumption)"
+        count = ctypes.c_ulonglong(0)
+        handle = ctypes.c_void_p()
+        rc = int(init())
+        if rc != NVML_SUCCESS:
+            return None, f"nvmlInit_v2 failed (rc={rc})"
+        try:
+            rc = int(handle_by_index(ctypes.c_uint(int(device_index)), ctypes.byref(handle)))
+            if rc != NVML_SUCCESS:
+                return None, f"nvmlDeviceGetHandleByIndex_v2({device_index}) failed (rc={rc})"
+            rc = int(energy(handle, ctypes.byref(count)))
+            if rc != NVML_SUCCESS:
+                return None, f"nvmlDeviceGetTotalEnergyConsumption failed (rc={rc})"
+        finally:
+            shutdown()
+        return int(count.value), "ok"
+    return None, f"unsupported energy backend {backend!r}"
+
+
+def _energy_report(
+    backend: str,
+    scope: str | None,
+    timed_shape: dict[str, Any] | None,
+    *,
+    status: str,
+    reason: str,
+    unit: str | None = None,
+    joules_per_count: float | None = None,
+    batches: list[dict[str, Any]] | None = None,
+    total_joules: float | None = None,
+    completed_operations: int | None = None,
+    energy_per_op_j: float | None = None,
+    batch_spread: float | None = None,
+) -> dict[str, Any]:
+    if scope == "device":
+        scope_note = "device scope: the GPU's own energy counter; joules are the GPU's"
+    elif scope == "system":
+        scope_note = (
+            "system scope: a platform-wide integrator (CPU/package/module rails); these joules "
+            "are system energy and are never relabeled as isolated GPU joules"
+        )
+    else:
+        scope_note = "no scope resolved: no telemetry was read, nothing is measured"
+    return {
+        "status": status,
+        "availability": status,
+        "backend": backend,
+        "scope": scope,
+        "device_scoped": scope == "device",
+        "scope_note": scope_note,
+        "timed_shape": dict(timed_shape or {}),
+        "unit": unit,
+        "joules_per_count": joules_per_count,
+        "batches": batches if batches is not None else [],
+        "total_joules": total_joules,
+        "completed_operations": completed_operations,
+        "energy_per_op_j": energy_per_op_j,
+        "batch_spread": batch_spread,
+        "reason": reason,
+    }
+
+
+def analyze_energy_batches(
+    samples: list[dict[str, Any]],
+    *,
+    unit: str,
+    min_counts: int = ENERGY_MIN_COUNTS,
+    tolerance: float = ENERGY_BATCH_TOLERANCE,
+) -> dict[str, Any]:
+    """Turn bracketed counter samples into an honest energy-per-op report fragment.
+
+    Each sample is one synchronized batch: {"ops", "before", "after", "rc"} of identical
+    wrapper launches. Only completed operations count: any batch whose wrapper returned
+    non-zero refuses the whole measurement, because energy spent on failed launches
+    cannot be attributed to completed work. A counter that went backwards (wrap or
+    driver reset) refuses it too -- the wrapped count of cycles is unknowable, never
+    reconstructed from the range size. A delta below `min_counts` quanta (or a batch
+    below `ENERGY_BATCH_MIN_OPS` launches) does not resolve the counter and is refused,
+    never scaled into an approximation. Only after every batch resolves are the
+    per-op values of the (possibly different-length) batches compared: a max/min spread
+    beyond `tolerance` reports `inconsistent` and no aggregate is emitted.
+    """
+    if not samples:
+        raise ValueError("at least one energy batch sample is required")
+    for sample in samples:
+        for key in ("ops", "before", "after", "rc"):
+            value = sample.get(key)
+            if isinstance(value, bool) or not isinstance(value, int):
+                raise ValueError(f"energy batch sample needs an integer {key!r}, got {value!r}")
+    batches: list[dict[str, Any]] = []
+    for idx, sample in enumerate(samples):
+        ops, before, after, rc = sample["ops"], sample["before"], sample["after"], sample["rc"]
+        delta = after - before
+        batches.append(
+            {
+                "batch": idx + 1,
+                "ops_completed": ops if rc == 0 else None,
+                "rc": rc,
+                "before_counts": before,
+                "after_counts": after,
+                "delta_counts": delta if delta >= 0 else None,
+                "joules": None,
+                "energy_per_op_j": None,
+            }
+        )
+    failed = next((b for b in batches if b["rc"] != 0), None)
+    if failed is not None:
+        return {
+            "status": "failed",
+            "reason": (
+                f"batch {failed['batch']} launch failed (rc={failed['rc']}); energy spent on failed "
+                "launches cannot be attributed to completed operations, so nothing is certified"
+            ),
+            "batches": batches, "batch_spread": None, "total_joules": None,
+            "completed_operations": None, "energy_per_op_j": None,
+        }
+    wrapped = next((b for b in batches if b["delta_counts"] is None), None)
+    if wrapped is not None:
+        return {
+            "status": "wrapped",
+            "reason": (
+                f"energy counter went backwards during batch {wrapped['batch']} "
+                f"(after={wrapped['after_counts']} < before={wrapped['before_counts']}): wrap or reset; "
+                "the number of wrapped cycles is unknowable, so no joules are reconstructed"
+            ),
+            "batches": batches, "batch_spread": None, "total_joules": None,
+            "completed_operations": sum(b["ops_completed"] for b in batches), "energy_per_op_j": None,
+        }
+    scale = ENERGY_JOULES_PER_COUNT.get(str(unit).strip().lower())
+    if scale is None:
+        return {
+            "status": "unsupported",
+            "reason": f"unsupported energy counter unit {unit!r}; counts are never converted by guesswork",
+            "batches": batches, "batch_spread": None, "total_joules": None,
+            "completed_operations": sum(b["ops_completed"] for b in batches), "energy_per_op_j": None,
+        }
+    unresolvable = next(
+        (b for b in batches if b["ops_completed"] < ENERGY_BATCH_MIN_OPS or b["delta_counts"] < min_counts),
+        None,
+    )
+    if unresolvable is not None:
+        return {
+            "status": "below_resolution",
+            "reason": (
+                f"batch {unresolvable['batch']} ({unresolvable['ops_completed']} ops) moved the counter by "
+                f"{unresolvable['delta_counts']} count(s), below the {min_counts}-count resolution floor; "
+                f"batch the identical launches longer (>= {ENERGY_BATCH_MIN_OPS} ops and a resolvable delta); "
+                "below-resolution intervals are refused, never scaled into an estimate"
+            ),
+            "batches": batches, "batch_spread": None, "total_joules": None,
+            "completed_operations": sum(b["ops_completed"] for b in batches), "energy_per_op_j": None,
+        }
+    for entry in batches:
+        entry["joules"] = entry["delta_counts"] * scale
+        entry["energy_per_op_j"] = entry["joules"] / entry["ops_completed"]
+    per_ops = [b["energy_per_op_j"] for b in batches]
+    spread = max(per_ops) / min(per_ops)
+    if spread > 1.0 + tolerance:
+        return {
+            "status": "inconsistent",
+            "reason": (
+                f"repeated batches of the identical workload disagree per completed operation "
+                f"(max/min spread {spread:.3f} > {1.0 + tolerance:.3f}); the batches stay reported, "
+                "but no aggregate is certified from inconsistent batches"
+            ),
+            "batches": batches, "batch_spread": spread, "total_joules": None,
+            "completed_operations": sum(b["ops_completed"] for b in batches), "energy_per_op_j": None,
+        }
+    total_joules = sum(b["joules"] for b in batches)
+    completed = sum(b["ops_completed"] for b in batches)
+    return {
+        "status": "ok",
+        "reason": "ok",
+        "batches": batches,
+        "batch_spread": spread,
+        "total_joules": total_joules,
+        "completed_operations": completed,
+        "energy_per_op_j": total_joules / completed,
+    }
+
+
+def _apply_energy_report(result: dict[str, Any], report: dict[str, Any]) -> None:
+    """Attach the separate energy report; only a fully certified pass lifts the top-level numbers."""
+    result["energy"] = report
+    if report.get("status") == "ok":
+        result["energy_joules_total"] = report.get("total_joules")
+        result["energy_joules_per_op"] = report.get("energy_per_op_j")
+
+
+def parse_energy_batches(batches_raw: str) -> list[int]:
+    """Parse the --energy-batches list; every batch must replay enough identical launches."""
+    try:
+        sizes = [int(token) for token in str(batches_raw).split(",") if token.strip()]
+    except ValueError:
+        raise ValueError(f"--energy-batches must be comma-separated integers, got {batches_raw!r}") from None
+    if not sizes or any(size < ENERGY_BATCH_MIN_OPS for size in sizes):
+        raise ValueError(f"--energy-batches needs integer batch lengths >= {ENERGY_BATCH_MIN_OPS}, got {batches_raw!r}")
+    return sizes
+
+
+def _energy_driver_main(args: list[str]) -> int:
+    """Hidden replay-child entry: run energy-branded batches of the compiled launch wrapper.
+
+    Launched as the energy pass's child only; it never participates in the normal timing
+    pass. One unbracketed warmup call absorbs CUDA context/module init outside every
+    window; then each batch is device-synchronized, counter-read, replayed, synchronized
+    and counter-read again. The outcome file is always written, honestly, because the
+    parent must never guess what the child actually ran.
+    """
+    so_raw, spec_raw, shape_raw, batches_raw, result_raw, backend_raw, path_raw, index_raw = args[:8]
+    payload: dict[str, Any] = {"rc": -7, "samples": [], "unit": None, "reason": "driver did not run"}
+    try:
+        spec = json.loads(spec_raw)
+        shape = json.loads(shape_raw)
+        batch_sizes = parse_energy_batches(batches_raw)
+        unit = ENERGY_BACKEND_UNITS[str(backend_raw)]
+        lib = ctypes.CDLL(str(so_raw))
+        bench_fn = lib.arena_run_bench
+        arg_specs = spec.get("c_abi", {}).get("args", [])
+        bench_fn.argtypes = [
+            *[CTYPE_MAP[a["type"]] for a in arg_specs if a["type"] in ("int", "float")],
+            ctypes.POINTER(ctypes.c_uint64),
+            ctypes.POINTER(ctypes.c_longlong),
+            ctypes.c_int,
+            ctypes.c_int,
+            ctypes.POINTER(ctypes.c_double),
+            ctypes.c_char_p,
+            ctypes.c_int,
+        ]
+        bench_fn.restype = ctypes.c_int
+        scalar_vals, elem_counts, init_mod_vals = _build_bench_shape_params(spec, dict(shape))
+
+        def call_batch(warmup_n: int, iters_n: int) -> tuple[int, str]:
+            counts_arr = (ctypes.c_uint64 * len(elem_counts))(*elem_counts)
+            mods_arr = (ctypes.c_longlong * len(init_mod_vals))(*init_mod_vals)
+            median_us = ctypes.c_double(0.0)
+            err_buf = ctypes.create_string_buffer(512)
+            rc = int(bench_fn(
+                *scalar_vals, counts_arr, mods_arr,
+                ctypes.c_int(warmup_n), ctypes.c_int(iters_n),
+                ctypes.byref(median_us), err_buf, ctypes.c_int(512),
+            ))
+            return rc, err_buf.value.decode("utf-8", errors="replace") if rc != 0 else ""
+
+        device_sync = getattr(lib, "cudaDeviceSynchronize", None)
+
+        def sync_device() -> None:
+            if device_sync is not None:
+                device_sync()
+
+        warm_rc, warm_why = call_batch(1, 1)
+        if warm_rc != 0:
+            raise RuntimeError(f"warmup wrapper call failed outside every window (rc={warm_rc}): {warm_why}")
+        samples: list[dict[str, Any]] = []
+        for ops in batch_sizes:
+            sync_device()
+            before, before_why = read_energy_counts(str(backend_raw), path_raw or None, int(index_raw))
+            if before is None:
+                raise RuntimeError(f"energy counter read before the batch failed: {before_why}")
+            rc, why = call_batch(1, max(1, ops - 1))
+            sync_device()
+            after, after_why = read_energy_counts(str(backend_raw), path_raw or None, int(index_raw))
+            if after is None:
+                raise RuntimeError(f"energy counter read after the batch failed: {after_why}")
+            samples.append({"ops": 1 + max(1, ops - 1), "before": before, "after": after, "rc": rc, "reason": why})
+        payload = {"rc": 0, "samples": samples, "unit": unit, "reason": "ok"}
+    except Exception as exc:  # the child must always leave an honest result file behind
+        payload = {"rc": -7, "samples": payload.get("samples", []), "unit": payload.get("unit"),
+                   "reason": f"energy driver failed: {exc}"}
+    try:
+        Path(result_raw).write_text(json.dumps(payload), encoding="utf-8")
+    except OSError:
+        pass
+    return int(payload["rc"])
+
+
+def measure_energy(
+    so_path: Path | None,
+    spec: dict[str, Any],
+    timed_shape: dict[str, Any],
+    *,
+    scope: str = "auto",
+    batches_raw: str = ENERGY_DEFAULT_BATCHES,
+    device_index: int = 0,
+    timeout_s: float = 600.0,
+) -> dict[str, Any]:
+    """Measure joules per completed operation via real hardware energy counters.
+
+    Re-runs the compiled launch wrapper as a separate replay pass in a fresh child whose
+    every batch is bracketed by synchronized counter reads (the normal CUDA-event timing
+    pass is never touched). The scope (device GPU counter vs system integrator) is
+    resolved once and declared in the report; system-scope joules are never relabeled as
+    GPU joules, and missing telemetry is never substituted by TDP or any power model.
+    """
+    try:
+        batch_sizes = parse_energy_batches(batches_raw)
+        requested_scope = str(scope)
+    except ValueError as exc:
+        return _energy_report("none", None, timed_shape, status="unavailable", reason=str(exc))
+    if so_path is None or not Path(so_path).is_file():
+        return _energy_report(
+            "none", None, timed_shape,
+            status="unavailable",
+            reason=(
+                "no compiled launch wrapper to replay (the energy pass requires a real CUDA timing pass; "
+                "there is no identical GPU batch to bracket for a CPU submission)"
+            ),
+        )
+    backend, counter_path, resolved_scope, why = detect_energy_backend(requested_scope)
+    unit = ENERGY_BACKEND_UNITS.get(backend or "", None)
+
+    def _unavailable(reason: str) -> dict[str, Any]:
+        return _energy_report(
+            backend or "none", resolved_scope, timed_shape,
+            status="unavailable", reason=reason, unit=unit,
+        )
+
+    if backend is None:
+        return _unavailable(why)
+    with tempfile.TemporaryDirectory(prefix="arena_energy_") as tmp:
+        result_file = Path(tmp) / "driver_result.json"
+        cmd = [
+            sys.executable, str(Path(__file__).resolve()), "--energy-driver",
+            str(so_path), json.dumps(spec, sort_keys=True), json.dumps(dict(timed_shape), sort_keys=True),
+            ",".join(str(size) for size in batch_sizes), str(result_file),
+            backend, str(counter_path or ""), str(int(device_index)),
+        ]
+        try:
+            proc = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout_s)
+        except subprocess.TimeoutExpired:
+            return _unavailable(f"energy replay pass exceeded {timeout_s:.0f} s")
+        except OSError as exc:
+            return _unavailable(f"energy replay pass could not start: {exc}")
+        if not result_file.is_file():
+            tail = " | ".join((proc.stderr or proc.stdout or "").strip().splitlines()[-3:])
+            return _unavailable(
+                f"energy child left no result file (exit {proc.returncode}): {tail[:300] or 'no output'}"
+            )
+        try:
+            child = json.loads(result_file.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return _unavailable("energy child left an unreadable result file")
+        if int(child.get("rc", -7)) != 0:
+            return _unavailable(f"energy replay pass failed: {str(child.get('reason', ''))[:300]}")
+        samples = child.get("samples")
+        if not isinstance(samples, list) or not samples:
+            return _unavailable("energy child reported no measured batches")
+        child_unit = str(child.get("unit") or unit or "")
+        analyzed = analyze_energy_batches(samples, unit=child_unit)
+        scale = ENERGY_JOULES_PER_COUNT.get(child_unit.strip().lower())
+        return _energy_report(
+            backend, resolved_scope, timed_shape,
+            status=analyzed["status"], reason=analyzed["reason"],
+            unit=child_unit if scale is not None else (child_unit or None),
+            joules_per_count=scale,
+            batches=analyzed["batches"],
+            total_joules=analyzed["total_joules"],
+            completed_operations=analyzed["completed_operations"],
+            energy_per_op_j=analyzed["energy_per_op_j"],
+            batch_spread=analyzed["batch_spread"],
+        )
+
+
 def run_benchmark(
     algo_id: str | None = None,
     submission_path: Path | None = None,
@@ -3976,6 +4456,10 @@ def run_benchmark(
     l2_counters: bool = False,
     l2_cache_control: str = "all",
     peak_memory: bool = False,
+    energy: bool = False,
+    energy_scope: str = "auto",
+    energy_batches: str = ENERGY_DEFAULT_BATCHES,
+    energy_device: int = 0,
 ) -> dict[str, Any]:
     target_algo = algo_id or challenge_id
     if not target_algo:
@@ -4394,6 +4878,8 @@ def run_benchmark(
         "physical_dram_gbps": None,
         "l2_hit_rate_pct": None,
         "peak_memory_bytes": None,
+        "energy_joules_total": None,
+        "energy_joules_per_op": None,
         "speedup_x": round(speedup_vs_champ, 2),
         "gain_label": format_positive_gain(speedup_vs_champ),
         "speedup_vs_champion_x": round(speedup_vs_champ, 2),
@@ -4455,6 +4941,21 @@ def run_benchmark(
         if not contenders:
             contenders["candidate"] = measure_peak_memory(None, spec, dict(bench_shape_used or {}))
         _apply_peak_report(result, contenders, dict(bench_shape_used or {}))
+    if energy:
+        # Joules per completed operation come from their own synchronized counter replay
+        # pass; the normal event-timed pass above is already finished and is never
+        # instrumented. Without a compiled wrapper there is no identical GPU batch to
+        # bracket, and the energy pass refuses to measure anything else.
+        wrapper_so = compile_info.get("so_path") if isinstance(compile_info, dict) and cuda_real_mode else None
+        energy_report = measure_energy(
+            Path(wrapper_so) if wrapper_so else None,
+            spec,
+            dict(bench_shape_used or {}),
+            scope=energy_scope,
+            batches_raw=energy_batches,
+            device_index=energy_device,
+        )
+        _apply_energy_report(result, energy_report)
     return result
 
 
@@ -4552,6 +5053,10 @@ def run_batch_benchmark(
     l2_counters: bool = False,
     l2_cache_control: str = "all",
     peak_memory: bool = False,
+    energy: bool = False,
+    energy_scope: str = "auto",
+    energy_batches: str = ENERGY_DEFAULT_BATCHES,
+    energy_device: int = 0,
 ) -> dict[str, Any]:
     """Benchmark multiple algorithms sequentially on GPU using shared compilation cache & parallel builds."""
     t0 = time.perf_counter()
@@ -4576,6 +5081,10 @@ def run_batch_benchmark(
             l2_counters=l2_counters,
             l2_cache_control=l2_cache_control,
             peak_memory=peak_memory,
+            energy=energy,
+            energy_scope=energy_scope,
+            energy_batches=energy_batches,
+            energy_device=energy_device,
         )
         results.append(res)
     elapsed_s = round(time.perf_counter() - t0, 3)
@@ -4764,6 +5273,10 @@ def main(argv: list[str] | None = None) -> int:
         # Hidden traced-child entry for the peak-allocation replay pass; never a normal
         # user flag.
         return _peak_memory_driver_main(raw_argv[1:])
+    if raw_argv[:1] == ["--energy-driver"]:
+        # Hidden energy-bracketed replay-child entry for the energy pass; never a normal
+        # user flag.
+        return _energy_driver_main(raw_argv[1:])
     parser = argparse.ArgumentParser(description="Kernel Arena head-to-head benchmark & verifier")
     parser.add_argument("--list", action="store_true", help="List all registered arena algorithms and backends")
     parser.add_argument("--sync-check", action="store_true", help="Verify champion files exist (engine_sources checked only next to an engine tree)")
@@ -4820,6 +5333,23 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help="Re-run the compiled launch wrapper as a separate replay pass in a fresh child under an allocation-tracking shim (LD_PRELOAD) and report peak live GPU bytes (persistent vs incremental, cold vs warm, host/device views unified once) beside the event-timed latency, which is never instrumented",
     )
+    parser.add_argument(
+        "--energy",
+        action="store_true",
+        help="Re-run the compiled launch wrapper as repeated synchronized batches in a fresh child, bracket each batch with platform energy-counter reads (NVML device scope, or a RAPL/hwmon system integrator) and report joules per completed operation beside the event-timed latency, which is never instrumented; energy is never substituted by TDP or a power model",
+    )
+    parser.add_argument(
+        "--energy-scope",
+        choices=("auto", "device", "system"),
+        default="auto",
+        help="Energy counter scope: 'device' is the GPU's own NVML counter, 'system' is a platform-wide integrator whose joules are never relabeled as GPU-only, 'auto' prefers device and falls back to system with the resolved scope declared",
+    )
+    parser.add_argument(
+        "--energy-batches",
+        default=ENERGY_DEFAULT_BATCHES,
+        help=f"Comma-separated identical-launch counts per bracketed batch; energy counters are coarse, so batches must be long enough to resolve the counter quantum (each length >= {ENERGY_BATCH_MIN_OPS})",
+    )
+    parser.add_argument("--energy-device", type=int, default=0, help="Device index for device-scope (NVML) energy counters")
     parser.add_argument("--remote", default=None, help="Optional SSH host to sync & execute remotely")
     parser.add_argument("--remote-dir", default=os.environ.get("ARENA_REMOTE_DIR", "~/kernel-arena"), help="Remote workspace directory for --remote")
     parser.add_argument("--remote-lock", default=os.environ.get("ARENA_REMOTE_LOCK", ""), help="Optional remote flock path for serialized GPU runs")
@@ -4839,6 +5369,12 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.runs < 1:
         parser.error("--runs must be >= 1")
+
+    if args.energy:
+        try:
+            parse_energy_batches(args.energy_batches)
+        except ValueError as exc:
+            parser.error(str(exc))
 
     if args.remote:
         fwd: list[str] = []
@@ -4905,6 +5441,10 @@ def main(argv: list[str] | None = None) -> int:
             l2_counters=args.l2_counters,
             l2_cache_control=args.l2_cache_control,
             peak_memory=args.peak_memory,
+            energy=args.energy,
+            energy_scope=args.energy_scope,
+            energy_batches=args.energy_batches,
+            energy_device=args.energy_device,
         )
         payload = json.dumps(batch_report, indent=2)
         if args.record:
@@ -4945,6 +5485,10 @@ def main(argv: list[str] | None = None) -> int:
             l2_counters=args.l2_counters,
             l2_cache_control=args.l2_cache_control,
             peak_memory=args.peak_memory,
+            energy=args.energy,
+            energy_scope=args.energy_scope,
+            energy_batches=args.energy_batches,
+            energy_device=args.energy_device,
         )
     else:
         runs: list[dict[str, Any]] = []
@@ -4963,6 +5507,10 @@ def main(argv: list[str] | None = None) -> int:
                 l2_counters=args.l2_counters,
                 l2_cache_control=args.l2_cache_control,
                 peak_memory=args.peak_memory,
+                energy=args.energy,
+                energy_scope=args.energy_scope,
+                energy_batches=args.energy_batches,
+                energy_device=args.energy_device,
             )
             runs.append(r)
         result = dict(runs[-1])
