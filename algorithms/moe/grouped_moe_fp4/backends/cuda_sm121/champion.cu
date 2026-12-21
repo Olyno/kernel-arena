@@ -1,70 +1,22 @@
 // SM121 Challenger (`grouped_moe_full4_ldg`) for moe/grouped_moe_fp4:
 // Unbranched Full4 (nr==4 / nc==4) specialization over (hidden%32==0, inter%32==0) fast path +
 // +4-float bank-free SMEM padding + coalesced float4 weight/scale __ldg and float4 stores, 0 spills.
+// Activation scratch is a caller-owned, geometry-sized workspace (gmoe_scratch.cuh):
+// grouped_moe_fp4_cuda_launch_ws takes the caller's scratch, the legacy entry point acquires a
+// stream-isolated block from the per-stream pool, and no shared mutable device global exists.
+// When neither scratch source works, the shared-memory fallback kernels
+// (gmoe_generic_fallback.cuh) cover any geometry with zero scratch.
 #include <cuda_fp16.h>
 #include <cuda_runtime.h>
 #include <math.h>
 #include <stdint.h>
 
 #include "fused_swiglu_finalize.cuh"
+#include "gmoe_e2m1.cuh"
+#include "gmoe_generic_fallback.cuh"
+#include "gmoe_scratch.cuh"
 
 namespace {
-
-static constexpr int kMaxGmoeActFloats = 256 * 1024;
-__device__ float g_gmoe_act[kMaxGmoeActFloats];
-
-__device__ __forceinline__ float gmoe_e2m1(uint32_t nib) {
-    static constexpr float kLut[16] = {
-        0.0f,  0.5f,  1.0f,  1.5f,  2.0f,  3.0f,  4.0f,  6.0f,
-        -0.0f, -0.5f, -1.0f, -1.5f, -2.0f, -3.0f, -4.0f, -6.0f
-    };
-    return kLut[nib & 0x0Fu];
-}
-
-__device__ __forceinline__ float2 gmoe_e2m1x2_f2(unsigned low8) {
-#if defined(__CUDA_ARCH__) && (__CUDA_ARCH__ >= 1200) && defined(__CUDA_ARCH_FEAT_SM121_ALL)
-    unsigned raw = 0u;
-    asm("{ .reg .b8 s; cvt.u8.u32 s, %1; cvt.rn.f16x2.e2m1x2 %0, s; }"
-        : "=r"(raw)
-        : "r"(low8));
-    return __half22float2(*reinterpret_cast<const __half2*>(&raw));
-#else
-    return make_float2(gmoe_e2m1(low8 & 0xFu), gmoe_e2m1((low8 >> 4) & 0xFu));
-#endif
-}
-
-__device__ __forceinline__ float gmoe_dot_u2_f4_hw(
-    uint2 w2,
-    float4 a0, float4 a1, float4 a2, float4 a3
-) {
-    const uint32_t lo = w2.x;
-    const uint32_t hi = w2.y;
-    const float2 w0 = gmoe_e2m1x2_f2(lo & 0xFFu);
-    const float2 w1 = gmoe_e2m1x2_f2((lo >> 8) & 0xFFu);
-    const float2 w2f = gmoe_e2m1x2_f2((lo >> 16) & 0xFFu);
-    const float2 w3 = gmoe_e2m1x2_f2((lo >> 24) & 0xFFu);
-    const float2 w4 = gmoe_e2m1x2_f2(hi & 0xFFu);
-    const float2 w5 = gmoe_e2m1x2_f2((hi >> 8) & 0xFFu);
-    const float2 w6 = gmoe_e2m1x2_f2((hi >> 16) & 0xFFu);
-    const float2 w7 = gmoe_e2m1x2_f2((hi >> 24) & 0xFFu);
-    float s = w0.x * a0.x;
-    s = fmaf(w0.y, a0.y, s);
-    s = fmaf(w1.x, a0.z, s);
-    s = fmaf(w1.y, a0.w, s);
-    s = fmaf(w2f.x, a1.x, s);
-    s = fmaf(w2f.y, a1.y, s);
-    s = fmaf(w3.x, a1.z, s);
-    s = fmaf(w3.y, a1.w, s);
-    s = fmaf(w4.x, a2.x, s);
-    s = fmaf(w4.y, a2.y, s);
-    s = fmaf(w5.x, a2.z, s);
-    s = fmaf(w5.y, a2.w, s);
-    s = fmaf(w6.x, a3.x, s);
-    s = fmaf(w6.y, a3.y, s);
-    s = fmaf(w7.x, a3.z, s);
-    s = fmaf(w7.y, a3.w, s);
-    return s;
-}
 
 __global__ void __launch_bounds__(256) gmoe_gate_up_u4_bf_kernel(
     int tokens, int hidden, int inter, int top_k,
@@ -287,91 +239,60 @@ __global__ void __launch_bounds__(256) gmoe_down_u4_bf_kernel(
     }
 }
 
-__global__ void __launch_bounds__(256) gmoe_zero_out_kernel(int n, float* __restrict__ out) {
-    const int i = static_cast<int>(blockIdx.x) * 256 + static_cast<int>(threadIdx.x);
-    if (i < n) out[i] = 0.0f;
+inline bool gmoe_fast_ready(int group_size, int hidden, int inter, int top_k) {
+    const size_t smem_gu = static_cast<size_t>(hidden >> 5) * 9u * sizeof(float4);
+    const size_t smem_dn = static_cast<size_t>((top_k * inter) >> 5) * 9u * sizeof(float4);
+    return group_size == 16 && (hidden & 31) == 0 && (inter & 31) == 0 &&
+           smem_gu <= 49152u && smem_dn <= 49152u;
 }
 
-__global__ void __launch_bounds__(256) gmoe_generic_tk_kernel(
+// `ws`/`ws_bytes` carry the caller's geometry-sized scratch into the fast path; a null,
+// undersized or misaligned workspace degrades to the per-stream pool, and a failed pool
+// acquire (null) degrades to the shared-memory fallback, which needs no scratch at all.
+void gmoe_run(
     int tokens, int hidden, int inter, int top_k, int group_size,
-    const float* __restrict__ x,
-    const int32_t* __restrict__ expert_ids,
-    const float* __restrict__ expert_weights,
-    const uint8_t* __restrict__ gate_w_fp4,
-    const float* __restrict__ gate_scales,
-    const uint8_t* __restrict__ up_w_fp4,
-    const float* __restrict__ up_scales,
-    const uint8_t* __restrict__ down_w_fp4,
-    const float* __restrict__ down_scales,
-    float* __restrict__ out
+    const float* x, const int32_t* expert_ids, const float* expert_weights,
+    const uint8_t* gate_w_fp4, const float* gate_scales,
+    const uint8_t* up_w_fp4, const float* up_scales,
+    const uint8_t* down_w_fp4, const float* down_scales,
+    float* out, float* ws, size_t ws_bytes, cudaStream_t stream
 ) {
-    extern __shared__ float smem[];
-    float* smem_x = smem;
-    float* smem_act = smem + hidden;
-
-    const int t = static_cast<int>(blockIdx.x);
-    const int k = static_cast<int>(blockIdx.y);
-    const int tid = static_cast<int>(threadIdx.x);
-    if (t >= tokens || k >= top_k) return;
-
-    const float* xt = x + static_cast<size_t>(t) * hidden;
-    for (int i = tid; i < hidden; i += 256) smem_x[i] = __ldg(xt + i);
-    __syncthreads();
-
-    const int ex = __ldg(expert_ids + t * top_k + k);
-    const float wt = __ldg(expert_weights + t * top_k + k);
-
-    const size_t gu_bytes_e = static_cast<size_t>(inter) * (hidden >> 1);
-    const size_t gu_sc_e = static_cast<size_t>(inter) * (hidden / group_size);
-    const size_t dn_bytes_e = static_cast<size_t>(hidden) * (inter >> 1);
-    const size_t dn_sc_e = static_cast<size_t>(hidden) * (inter / group_size);
-
-    const int groups_h = hidden / group_size;
-    for (int j = tid; j < inter; j += 256) {
-        const uint8_t* gp = gate_w_fp4 + static_cast<size_t>(ex) * gu_bytes_e + static_cast<size_t>(j) * (hidden >> 1);
-        const float* gs = gate_scales + static_cast<size_t>(ex) * gu_sc_e + static_cast<size_t>(j) * groups_h;
-        const uint8_t* up = up_w_fp4 + static_cast<size_t>(ex) * gu_bytes_e + static_cast<size_t>(j) * (hidden >> 1);
-        const float* us = up_scales + static_cast<size_t>(ex) * gu_sc_e + static_cast<size_t>(j) * groups_h;
-        float ga = 0.0f, ua = 0.0f;
-        for (int g = 0; g < groups_h; ++g) {
-            float sg = 0.0f, su = 0.0f;
-            const int b0 = g * (group_size >> 1);
-            const int x0 = g * group_size;
-            for (int p = 0; p < (group_size >> 1); ++p) {
-                const uint8_t gb = gp[b0 + p];
-                const uint8_t ub = up[b0 + p];
-                sg = fmaf(gmoe_e2m1(gb), smem_x[x0 + p * 2], fmaf(gmoe_e2m1(gb >> 4), smem_x[x0 + p * 2 + 1], sg));
-                su = fmaf(gmoe_e2m1(ub), smem_x[x0 + p * 2], fmaf(gmoe_e2m1(ub >> 4), smem_x[x0 + p * 2 + 1], su));
-            }
-            ga = fmaf(sg, gs[g], ga);
-            ua = fmaf(su, us[g], ua);
+    if (gmoe_fast_ready(group_size, hidden, inter, top_k)) {
+        const size_t used = gmoe_ws_used_bytes(tokens, top_k, inter);
+        float* act = nullptr;
+        if (ws != nullptr && ws_bytes >= used &&
+            (reinterpret_cast<uintptr_t>(ws) & (GMOE_WS_ALIGN - 1u)) == 0u) {
+            act = ws;
+        } else {
+            act = static_cast<float*>(gmoe_scratch_acquire(stream, used));
         }
-        smem_act[j] = (ga / (1.0f + __expf(-ga))) * ua;
-    }
-    __syncthreads();
-
-    float* yt = out + static_cast<size_t>(t) * hidden;
-    const int groups_i = inter / group_size;
-    for (int c = tid; c < hidden; c += 256) {
-        const uint8_t* dp = down_w_fp4 + static_cast<size_t>(ex) * dn_bytes_e + static_cast<size_t>(c) * (inter >> 1);
-        const float* ds = down_scales + static_cast<size_t>(ex) * dn_sc_e + static_cast<size_t>(c) * groups_i;
-        float da = 0.0f;
-        for (int g = 0; g < groups_i; ++g) {
-            float sd = 0.0f;
-            const int b0 = g * (group_size >> 1);
-            const int a0 = g * group_size;
-            for (int p = 0; p < (group_size >> 1); ++p) {
-                const uint8_t db = dp[b0 + p];
-                sd = fmaf(gmoe_e2m1(db), smem_act[a0 + p * 2], fmaf(gmoe_e2m1(db >> 4), smem_act[a0 + p * 2 + 1], sd));
-            }
-            da = fmaf(sd, ds[g], da);
+        if (act != nullptr) {
+            const size_t smem_gu = static_cast<size_t>(hidden >> 5) * 9u * sizeof(float4);
+            const size_t smem_dn = static_cast<size_t>((top_k * inter) >> 5) * 9u * sizeof(float4);
+            gmoe_gate_up_u4_bf_kernel<<<dim3((inter + 31) / 32, top_k, tokens), 256, smem_gu, stream>>>(
+                tokens, hidden, inter, top_k, x, expert_ids,
+                gate_w_fp4, gate_scales, up_w_fp4, up_scales, act
+            );
+            gmoe_down_u4_bf_kernel<<<dim3((hidden + 31) / 32, tokens), 256, smem_dn, stream>>>(
+                tokens, hidden, inter, top_k, expert_ids, expert_weights, act,
+                down_w_fp4, down_scales, out
+            );
+            return;
         }
-        atomicAdd(&yt[c], wt * da);
     }
+    const int n_out = tokens * hidden;
+    gmoe_zero_out_kernel<<<(n_out + 255) / 256, 256, 0, stream>>>(n_out, out);
+    const size_t smem = static_cast<size_t>(hidden + inter) * sizeof(float);
+    gmoe_generic_tk_kernel<<<dim3(tokens, top_k), 256, smem, stream>>>(
+        tokens, hidden, inter, top_k, group_size, x, expert_ids, expert_weights,
+        gate_w_fp4, gate_scales, up_w_fp4, up_scales, down_w_fp4, down_scales, out
+    );
 }
 
 }  // namespace
 
+// Backward-compatible legacy entry point: stream-isolated scratch comes from the
+// stream-ordered per-stream pool; it never serialises behind another stream's scratch.
 extern "C" void grouped_moe_fp4_cuda_launch(
     int tokens, int hidden, int inter, int n_experts, int top_k, int group_size,
     const float* x, const int32_t* expert_ids, const float* expert_weights,
@@ -381,29 +302,27 @@ extern "C" void grouped_moe_fp4_cuda_launch(
     float* out, cudaStream_t stream
 ) {
     (void)n_experts;
-    const size_t act_elems = static_cast<size_t>(tokens) * top_k * inter;
-    const size_t smem_gu = static_cast<size_t>(hidden >> 5) * 9u * sizeof(float4);
-    const size_t smem_dn = static_cast<size_t>((top_k * inter) >> 5) * 9u * sizeof(float4);
-    if (group_size == 16 && (hidden & 31) == 0 && (inter & 31) == 0 &&
-        act_elems <= static_cast<size_t>(kMaxGmoeActFloats) &&
-        smem_gu <= 49152u && smem_dn <= 49152u) {
-        float* act_ptr = nullptr;
-        cudaGetSymbolAddress(reinterpret_cast<void**>(&act_ptr), g_gmoe_act);
-        gmoe_gate_up_u4_bf_kernel<<<dim3((inter + 31) / 32, top_k, tokens), 256, smem_gu, stream>>>(
-            tokens, hidden, inter, top_k, x, expert_ids,
-            gate_w_fp4, gate_scales, up_w_fp4, up_scales, act_ptr
-        );
-        gmoe_down_u4_bf_kernel<<<dim3((hidden + 31) / 32, tokens), 256, smem_dn, stream>>>(
-            tokens, hidden, inter, top_k, expert_ids, expert_weights, act_ptr,
-            down_w_fp4, down_scales, out
-        );
-    } else {
-        const int n_out = tokens * hidden;
-        gmoe_zero_out_kernel<<<(n_out + 255) / 256, 256, 0, stream>>>(n_out, out);
-        const size_t smem = static_cast<size_t>(hidden + inter) * sizeof(float);
-        gmoe_generic_tk_kernel<<<dim3(tokens, top_k), 256, smem, stream>>>(
-            tokens, hidden, inter, top_k, group_size, x, expert_ids, expert_weights,
-            gate_w_fp4, gate_scales, up_w_fp4, up_scales, down_w_fp4, down_scales, out
-        );
-    }
+    gmoe_run(tokens, hidden, inter, top_k, group_size,
+             x, expert_ids, expert_weights,
+             gate_w_fp4, gate_scales, up_w_fp4, up_scales,
+             down_w_fp4, down_scales, out, nullptr, 0u, stream);
+}
+
+// Caller-owned workspace entry point: `ws` must hold grouped_moe_fp4_workspace_bytes(
+// tokens, top_k, inter) bytes at GMOE_WS_ALIGN-byte alignment. No allocation, copy,
+// event or synchronisation happens here, so the launch is legal to capture into a graph.
+extern "C" void grouped_moe_fp4_cuda_launch_ws(
+    int tokens, int hidden, int inter, int n_experts, int top_k, int group_size,
+    const float* x, const int32_t* expert_ids, const float* expert_weights,
+    const uint8_t* gate_w_fp4, const float* gate_scales,
+    const uint8_t* up_w_fp4, const float* up_scales,
+    const uint8_t* down_w_fp4, const float* down_scales,
+    float* out, void* ws, unsigned long long ws_bytes, cudaStream_t stream
+) {
+    (void)n_experts;
+    gmoe_run(tokens, hidden, inter, top_k, group_size,
+             x, expert_ids, expert_weights,
+             gate_w_fp4, gate_scales, up_w_fp4, up_scales,
+             down_w_fp4, down_scales, out,
+             static_cast<float*>(ws), static_cast<size_t>(ws_bytes), stream);
 }
