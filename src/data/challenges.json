@@ -1635,10 +1635,10 @@
     },
     "baselines": {
       "cuda_sm121": {
-        "hardware": "NVIDIA GB10 (SM121)",
-        "latency_us": 106083.01,
-        "throughput": "6.2 GB/s",
-        "champion_file": "algorithms/sampling/cert_int8_lmhead/backends/cuda_sm121/champion.cu"
+        "hardware": "SM121",
+        "latency_us": 6064.26,
+        "throughput": "109.2 GB/s",
+        "champion_file": "submissions/sampling/cert_int8_lmhead/cuda_sm121/fast_dp4a/challenger.cu"
       }
     },
     "route": "sampling/vhead_bitplane"
@@ -1987,10 +1987,10 @@
     },
     "baselines": {
       "cuda_sm121": {
-        "hardware": "NVIDIA GB10 (SM121)",
-        "latency_us": 6241.38,
-        "throughput": "12.1 GB/s",
-        "champion_file": "algorithms/gemm/nvfp4_fused_qkvg_mlp/backends/cuda_sm121/champion.cu"
+        "hardware": "SM121",
+        "latency_us": 1498.3,
+        "throughput": "50.6 GB/s",
+        "champion_file": "submissions/gemm/nvfp4_fused_qkvg_mlp/cuda_sm121/fast_vec/challenger.cu"
       }
     },
     "route": "gemm/nvfp4_gemm"
@@ -2129,10 +2129,10 @@
     },
     "baselines": {
       "cuda_sm121": {
-        "hardware": "NVIDIA GB10 (SM121)",
-        "latency_us": 2644574.46,
-        "throughput": "0.3 GB/s",
-        "champion_file": "algorithms/gemm/cert_nvfp4_lmhead/backends/cuda_sm121/champion.cu"
+        "hardware": "SM121",
+        "latency_us": 13973.06,
+        "throughput": "54.2 GB/s",
+        "champion_file": "submissions/gemm/cert_nvfp4_lmhead/cuda_sm121/fast_grid/challenger.cu"
       }
     },
     "route": "sampling/vhead_bitplane"
