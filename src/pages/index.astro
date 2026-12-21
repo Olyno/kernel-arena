@@ -8,7 +8,7 @@ import challenges from "../data/challenges.json";
 import submissions from "../data/submissions.json";
 import history from "../data/history.json";
 import contextSweeps from "../data/context_sweeps.json";
-import { buildRouteGroups } from "../lib/arena";
+import { buildRouteGroups, enrichSubmissions, formatSpeed } from "../lib/arena";
 
 interface EngineCtxRow {
   target: string;
@@ -44,7 +44,12 @@ const engineCtxRows: EngineCtxRow[] = sweeps.engine_ctx_sweep ?? [];
 const draftingRows: DraftingRow[] = sweeps.drafting_ab ?? [];
 const sweepMeta: SweepMetadata = sweeps.metadata ?? {};
 
-const topSubmission = [...submissions].sort((a, b) => b.speedup_x - a.speedup_x)[0];
+const metricsById = enrichSubmissions(submissions);
+const topMetrics = [...submissions]
+  .map((s) => ({ s, cum: metricsById.get(s.id)?.cumSpeedup ?? s.speedup_x }))
+  .sort((a, b) => b.cum - a.cum)[0];
+const topPeakVal = topMetrics ? topMetrics.cum : 1.0;
+const topPeakLabel = topMetrics ? formatSpeed(topMetrics.cum) : "1.0×";
 const { groups: routeGroups } = buildRouteGroups(challenges);
 const routeCount = routeGroups.length;
 const sm121Count = challenges.filter((c) => c.priority === "sm121_priority").length;
@@ -104,7 +109,7 @@ const jsonLd = [
         <div class="kpi-strip">
           <div class="kpi-card">
             <span class="kpi-label">Peak Speedup</span>
-            <span class="kpi-val tnum">{topSubmission ? `${topSubmission.speedup_x.toFixed(1)}×` : "1.0×"}</span>
+            <span class="kpi-val tnum">{topPeakLabel}</span>
           </div>
           <div class="kpi-card">
             <span class="kpi-label">Routes / Kernels</span>
@@ -122,7 +127,7 @@ const jsonLd = [
       </div>
 
       <HeroVisual
-        topGainLabel={topSubmission ? `${topSubmission.speedup_x.toFixed(1)}× PEAK` : "1.0× PEAK"}
+        topGainLabel={topMetrics ? `${topPeakLabel} PEAK` : "1.0× PEAK"}
         sm121Count={sm121Count}
         algoCount={challenges.length}
       />

@@ -2,7 +2,6 @@
 import { CATEGORY_OPTIONS } from "../lib/arena";
 
 interface Props {
-  authorOptions: string[];
   modelOptions: string[];
   hasUnmodeled: boolean;
   extraClass?: string;
@@ -11,12 +10,11 @@ interface Props {
 }
 
 const {
-  authorOptions,
   modelOptions,
   hasUnmodeled,
   extraClass = "",
   regionLabel = "Global graph filters",
-  searchPlaceholder = "Search kernel...",
+  searchPlaceholder = "Search kernel, domain, or @owner...",
 } = Astro.props;
 ---
 
@@ -39,16 +37,6 @@ const {
       <select class="filter-select" data-category-select aria-label="Filter by category">
         {CATEGORY_OPTIONS.map((opt) => (
           <option value={opt.id}>{opt.label}</option>
-        ))}
-      </select>
-    </label>
-
-    <label class="filter-select-wrap">
-      <span>Owner</span>
-      <select class="filter-select" data-author-select aria-label="Filter by owner">
-        <option value="All">All Owners</option>
-        {authorOptions.map((u) => (
-          <option value={u}>@{u}</option>
         ))}
       </select>
     </label>
@@ -87,7 +75,6 @@ const {
   const backendCardButtons = Array.from(document.querySelectorAll<HTMLButtonElement>("[data-backend-card]"));
   const backendSelects = Array.from(document.querySelectorAll<HTMLSelectElement>("[data-backend-select]"));
   const categorySelects = Array.from(document.querySelectorAll<HTMLSelectElement>("[data-category-select]"));
-  const authorSelects = Array.from(document.querySelectorAll<HTMLSelectElement>("[data-author-select]"));
   const modelSelects = Array.from(document.querySelectorAll<HTMLSelectElement>("[data-model-select]"));
   const sm121Toggles = Array.from(document.querySelectorAll<HTMLButtonElement>("[data-sm121-toggle]"));
   const searchInputs = Array.from(document.querySelectorAll<HTMLInputElement>("[data-search-input]"));
@@ -95,7 +82,6 @@ const {
 
   let selectedBackend = "All";
   let selectedCategory = "All";
-  let selectedAuthor = "All";
   let selectedModel = "All";
   let onlySm121Priority = false;
   let searchTerm = "";
@@ -108,9 +94,6 @@ const {
     }
     if (selectedCategory !== "All") {
       parts.push(`<button type="button" class="active-filter-chip" data-clear-field="category">${selectedCategory.replace("_", " ").toUpperCase()} <span>&times;</span></button>`);
-    }
-    if (selectedAuthor !== "All") {
-      parts.push(`<button type="button" class="active-filter-chip" data-clear-field="author">@${selectedAuthor.replaceAll("<", "&lt;")} <span>&times;</span></button>`);
     }
     if (selectedModel !== "All") {
       const modelLabel = selectedModel === "__none__" ? "No model (Human)" : selectedModel;
@@ -136,7 +119,6 @@ const {
           const field = chip.dataset.clearField;
           if (field === "backend") applyFilterUpdate({ backend: "All" });
           else if (field === "category") applyFilterUpdate({ category: "All" });
-          else if (field === "author") applyFilterUpdate({ author: "All" });
           else if (field === "model") applyFilterUpdate({ model: "All" });
           else if (field === "sm121") applyFilterUpdate({ sm121Only: false });
           else if (field === "search") applyFilterUpdate({ search: "" });
@@ -157,9 +139,6 @@ const {
     categorySelects.forEach((sel) => {
       if (sel.value !== selectedCategory) sel.value = selectedCategory;
     });
-    authorSelects.forEach((sel) => {
-      if (sel.value !== selectedAuthor) sel.value = selectedAuthor;
-    });
     modelSelects.forEach((sel) => {
       if (sel.value !== selectedModel) sel.value = selectedModel;
     });
@@ -179,7 +158,6 @@ const {
         detail: {
           backend: selectedBackend,
           category: selectedCategory,
-          author: selectedAuthor,
           model: selectedModel,
           sm121Only: onlySm121Priority,
           search: searchTerm.trim(),
@@ -193,7 +171,6 @@ const {
     toggleBackend?: string;
     category?: string;
     toggleCategory?: string;
-    author?: string;
     model?: string;
     sm121Only?: boolean;
     search?: string;
@@ -204,7 +181,6 @@ const {
     if (patch.reset) {
       selectedBackend = "All";
       selectedCategory = "All";
-      selectedAuthor = "All";
       selectedModel = "All";
       onlySm121Priority = false;
       searchTerm = "";
@@ -220,9 +196,6 @@ const {
       selectedCategory = cat === "All" || selectedCategory === cat ? "All" : cat;
     } else if (patch.category !== undefined) {
       selectedCategory = patch.category || "All";
-    }
-    if (patch.author !== undefined) {
-      selectedAuthor = patch.author || "All";
     }
     if (patch.model !== undefined) {
       selectedModel = patch.model || "All";
@@ -251,12 +224,6 @@ const {
   categorySelects.forEach((sel) => {
     sel.addEventListener("change", () => {
       applyFilterUpdate({ category: sel.value || "All" });
-    });
-  });
-
-  authorSelects.forEach((sel) => {
-    sel.addEventListener("change", () => {
-      applyFilterUpdate({ author: sel.value || "All" });
     });
   });
 

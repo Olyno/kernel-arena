@@ -4126,7 +4126,8 @@
       "SM121-PRIORITY"
     ],
     "date": "2026-12-20",
-    "notes": "Live SM121 verification baseline (0 PTX spills)"
+    "notes": "Live SM121 verification baseline (0 PTX spills)",
+    "model": "Neon"
   },
   {
     "id": "sub-145",
@@ -4155,7 +4156,8 @@
       "SM121-PRIORITY"
     ],
     "date": "2026-12-20",
-    "notes": "Live SM121 verification baseline (0 PTX spills)"
+    "notes": "Live SM121 verification baseline (0 PTX spills)",
+    "model": "Neon"
   },
   {
     "id": "sub-146",
@@ -4184,7 +4186,8 @@
       "SM121-PRIORITY"
     ],
     "date": "2026-12-20",
-    "notes": "Live SM121 verification baseline (0 PTX spills)"
+    "notes": "Live SM121 verification baseline (0 PTX spills)",
+    "model": "Neon"
   },
   {
     "id": "sub-147",
@@ -4213,7 +4216,8 @@
       "SM121-PRIORITY"
     ],
     "date": "2026-12-20",
-    "notes": "Live SM121 verification baseline (0 PTX spills)"
+    "notes": "Live SM121 verification baseline (0 PTX spills)",
+    "model": "Neon"
   },
   {
     "id": "sub-148",
@@ -4242,7 +4246,8 @@
       "SM121-PRIORITY"
     ],
     "date": "2026-12-20",
-    "notes": "Live SM121 verification baseline (0 PTX spills)"
+    "notes": "Live SM121 verification baseline (0 PTX spills)",
+    "model": "Neon"
   },
   {
     "id": "sub-149",
@@ -4271,7 +4276,8 @@
       "SM121-PRIORITY"
     ],
     "date": "2026-12-20",
-    "notes": "Live SM121 verification baseline (0 PTX spills)"
+    "notes": "Live SM121 verification baseline (0 PTX spills)",
+    "model": "Neon"
   },
   {
     "id": "sub-150",
@@ -4300,7 +4306,8 @@
       "SM121-PRIORITY"
     ],
     "date": "2026-12-20",
-    "notes": "Live SM121 verification baseline (0 PTX spills)"
+    "notes": "Live SM121 verification baseline (0 PTX spills)",
+    "model": "Neon"
   },
   {
     "id": "sub-151",
@@ -4329,7 +4336,8 @@
       "SM121-PRIORITY"
     ],
     "date": "2026-12-20",
-    "notes": "Live SM121 verification baseline (0 PTX spills)"
+    "notes": "Live SM121 verification baseline (0 PTX spills)",
+    "model": "Neon"
   },
   {
     "id": "sub-152",
@@ -4358,7 +4366,8 @@
       "SM121-PRIORITY"
     ],
     "date": "2026-12-20",
-    "notes": "Live SM121 verification baseline (0 PTX spills)"
+    "notes": "Live SM121 verification baseline (0 PTX spills)",
+    "model": "Neon"
   },
   {
     "id": "sub-153",
@@ -4387,7 +4396,8 @@
       "SM121-PRIORITY"
     ],
     "date": "2026-12-20",
-    "notes": "Live SM121 verification baseline (0 PTX spills)"
+    "notes": "Live SM121 verification baseline (0 PTX spills)",
+    "model": "Neon"
   },
   {
     "id": "sub-154",
@@ -4416,7 +4426,8 @@
       "SM121-PRIORITY"
     ],
     "date": "2026-12-20",
-    "notes": "Live SM121 verification baseline (0 PTX spills)"
+    "notes": "Live SM121 verification baseline (0 PTX spills)",
+    "model": "Neon"
   },
   {
     "id": "sub-155",
@@ -4445,7 +4456,8 @@
       "SM121-PRIORITY"
     ],
     "date": "2026-12-20",
-    "notes": "Live SM121 verification baseline (0 PTX spills)"
+    "notes": "Live SM121 verification baseline (0 PTX spills)",
+    "model": "Neon"
   },
   {
     "id": "sub-156",
@@ -4474,7 +4486,8 @@
       "SM121-PRIORITY"
     ],
     "date": "2026-12-20",
-    "notes": "Live SM121 verification baseline (0 PTX spills)"
+    "notes": "Live SM121 verification baseline (0 PTX spills)",
+    "model": "Neon"
   },
   {
     "id": "sub-157",
@@ -4503,7 +4516,8 @@
       "SM121-PRIORITY"
     ],
     "date": "2026-12-20",
-    "notes": "Live SM121 verification baseline (0 PTX spills)"
+    "notes": "Live SM121 verification baseline (0 PTX spills)",
+    "model": "Neon"
   },
   {
     "id": "sub-158",
@@ -4532,7 +4546,8 @@
       "SM121-PRIORITY"
     ],
     "date": "2026-12-20",
-    "notes": "Live SM121 verification baseline (0 PTX spills)"
+    "notes": "Live SM121 verification baseline (0 PTX spills)",
+    "model": "Neon"
   },
   {
     "id": "sub-159",
@@ -4561,7 +4576,8 @@
       "SM121-PRIORITY"
     ],
     "date": "2026-12-20",
-    "notes": "Live SM121 verification baseline (0 PTX spills)"
+    "notes": "Live SM121 verification baseline (0 PTX spills)",
+    "model": "Neon"
   },
   {
     "id": "sub-160",
@@ -4590,7 +4606,8 @@
       "SM121-PRIORITY"
     ],
     "date": "2026-12-20",
-    "notes": "Live SM121 verification baseline (0 PTX spills)"
+    "notes": "Live SM121 verification baseline (0 PTX spills)",
+    "model": "Neon"
   },
   {
     "id": "sub-161",
@@ -4619,7 +4636,8 @@
       "SM121-PRIORITY"
     ],
     "date": "2026-12-20",
-    "notes": "Live SM121 verification baseline (0 PTX spills)"
+    "notes": "Live SM121 verification baseline (0 PTX spills)",
+    "model": "Neon"
   },
   {
     "id": "sub-162",
@@ -4648,7 +4666,8 @@
       "SM121-PRIORITY"
     ],
     "date": "2026-12-20",
-    "notes": "Live SM121 verification baseline (0 PTX spills)"
+    "notes": "Live SM121 verification baseline (0 PTX spills)",
+    "model": "Neon"
   },
   {
     "id": "sub-163",
@@ -4677,7 +4696,8 @@
       "SM121-PRIORITY"
     ],
     "date": "2026-12-20",
-    "notes": "Live SM121 verification baseline (0 PTX spills across all 3 kernels)"
+    "notes": "Live SM121 verification baseline (0 PTX spills across all 3 kernels)",
+    "model": "Neon"
   },
   {
     "id": "sub-164",
@@ -4706,7 +4726,8 @@
       "SM121-PRIORITY"
     ],
     "date": "2026-12-20",
-    "notes": "Live cuda_sm121 verification baseline (0 PTX spills)"
+    "notes": "Live cuda_sm121 verification baseline (0 PTX spills)",
+    "model": "Neon"
   },
   {
     "id": "sub-165",
@@ -4735,6 +4756,7 @@
       "SM121-PRIORITY"
     ],
     "date": "2026-12-20",
-    "notes": "Live cuda_sm121 verification baseline (0 PTX spills)"
+    "notes": "Live cuda_sm121 verification baseline (0 PTX spills)",
+    "model": "Neon"
   }
 ]

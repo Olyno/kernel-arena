@@ -1,6 +1,6 @@
 ---
 import BaseLayout from "../../layouts/BaseLayout.astro";
-import { BACKEND_INFO, buildRouteGroups, formatLat, formatSpeed, normalizeUser, subOrderNum } from "../../lib/arena";
+import { BACKEND_INFO, buildRouteGroups, enrichSubmissions, formatLat, formatSpeed, normalizeUser, subOrderNum } from "../../lib/arena";
 import challenges from "../../data/challenges.json";
 import submissions from "../../data/submissions.json";
 import history from "../../data/history.json";
@@ -46,17 +46,24 @@ const { user } = Astro.props as { user: string };
 
 const { routeByChallengeId } = buildRouteGroups(challenges);
 const titleById = Object.fromEntries(challenges.map((c) => [c.id, c.title]));
+const metricsById = enrichSubmissions(submissions);
 
 const userSubs = (submissions as SubItem[])
   .filter((s) => normalizeUser(s.owner || s.contributor) === user)
-  .map((s) => ({
-    ...s,
-    modelName: (s.model || "").trim(),
-    subOrder: subOrderNum(s.id),
-    backendKey: s.backend.toLowerCase(),
-    algoSlug: routeByChallengeId[s.challenge] ?? s.algo ?? s.challenge,
-    title: titleById[s.challenge] ?? s.challenge,
-  }))
+  .map((s) => {
+    const m = metricsById.get(s.id);
+    const cumSpeedup = m ? m.cumSpeedup : Math.max(1.0, Number(s.speedup_x) || 1);
+    return {
+      ...s,
+      modelName: (s.model || "").trim(),
+      subOrder: subOrderNum(s.id),
+      backendKey: s.backend.toLowerCase(),
+      algoSlug: routeByChallengeId[s.challenge] ?? s.algo ?? s.challenge,
+      title: titleById[s.challenge] ?? s.challenge,
+      cumSpeedup,
+      isBaselineOnly: m ? m.isBaselineOnly : cumSpeedup <= 1.01,
+    };
+  })
   .sort((a, b) => b.date.localeCompare(a.date) || b.subOrder - a.subOrder);
 
 const userHistory = history
@@ -66,7 +73,7 @@ const userHistory = history
 const activeChamps = userSubs.filter((s) => s.is_champion);
 const kernelsTouched = new Set(userSubs.map((s) => s.challenge));
 const backendsTouched = Array.from(new Set(userSubs.map((s) => s.backendKey)));
-const peakSub = [...userSubs].sort((a, b) => b.speedup_x - a.speedup_x)[0];
+const peakSub = [...userSubs].sort((a, b) => b.cumSpeedup - a.cumSpeedup)[0];
 const latestDate = userSubs[0]?.date ?? "-";
 const initials = user.slice(0, 2).toUpperCase();
 
@@ -161,8 +168,8 @@ const jsonLd = [
               <span class="kpi-val tnum">{kernelsTouched.size}</span>
             </div>
             <div class="kpi-card">
-              <span class="kpi-label">Peak Step Speedup</span>
-              <span class="kpi-val tnum">{peakSub ? formatSpeed(peakSub.speedup_x) : "1.00×"}</span>
+              <span class="kpi-label">Peak Total Speedup</span>
+              <span class="kpi-val tnum">{peakSub ? formatSpeed(peakSub.cumSpeedup) : "1.00×"}</span>
             </div>
             <div class="kpi-card">
               <span class="kpi-label">Latest Work</span>
@@ -191,7 +198,7 @@ const jsonLd = [
                   Cumulative Runs
                 </button>
                 <button type="button" class="metric-btn" data-contrib-metric="speedup" aria-pressed="false">
-                  Step Speedup (log)
+                  Peak Speedup (log)
                 </button>
               </div>
               <div class="legend-inline" role="group" aria-label="Filter contributor chart by backend">
@@ -251,8 +258,8 @@ const jsonLd = [
                     <th class="sortable" data-sort-col="title">Algorithm</th>
                     <th class="sortable" data-sort-col="backend">Backend</th>
                     <th class="sortable num-col" data-sort-col="latency">Latency</th>
-                    <th class="sortable num-col" data-sort-col="throughput">Throughput</th>
-                    <th class="sortable num-col" data-sort-col="speedup">Speedup</th>
+                    <th class="sortable num-col" data-sort-col="throughput" title="Effective memory bandwidth (logical bytes moved ÷ kernel latency)">Eff. Bandwidth</th>
+                    <th class="sortable num-col" data-sort-col="speedup">Total Speedup</th>
                     <th>Kernel File</th>
                   </tr>
                 </thead>
@@ -268,7 +275,7 @@ const jsonLd = [
                         data-backend={s.backendKey}
                         data-latency={String(s.latency_us)}
                         data-throughput={String(bw)}
-                        data-speedup={String(s.speedup_x)}
+                        data-speedup={String(s.cumSpeedup)}
                       >
                         <td class="tnum">{s.date}</td>
                         <td>
@@ -286,7 +293,11 @@ const jsonLd = [
                         <td class="num-col tnum">{formatLat(s.latency_us)}</td>
                         <td class="num-col tnum">{s.throughput}</td>
                         <td class="num-col tnum">
-                          <strong>{formatSpeed(s.speedup_x)}</strong>
+                          {s.isBaselineOnly ? (
+                            <span class="tag-baseline">Baseline</span>
+                          ) : (
+                            <strong>{formatSpeed(s.cumSpeedup)}</strong>
+                          )}
                           <div style="font-size: 0.7rem; color: var(--ink-subtle);">{s.gain_label}</div>
                         </td>
                         <td class="tnum" style="font-size: 0.75rem;">
@@ -312,7 +323,7 @@ const jsonLd = [
 
     <script>
       import { BACKEND_INFO, formatLat as fmtLat, formatSpeed as fmtSpeed } from "../../lib/arena";
-      import { escapeHtml as esc, renderBarTimeline, sampleDateLabels } from "../../lib/charts";
+      import { escapeHtml as esc, lineXAt, renderLineTimeline, sampleDateLabels } from "../../lib/charts";
 
       interface ContribSub {
         id: string;
@@ -325,6 +336,8 @@ const jsonLd = [
         latency_us: number;
         throughput: string;
         speedup_x: number;
+        cumSpeedup: number;
+        isBaselineOnly: boolean;
         gain_label: string;
         is_champion: boolean;
         date: string;
@@ -344,78 +357,100 @@ const jsonLd = [
         if (!svg) return;
 
         const pts = backendFilter === "All" ? allSubs : allSubs.filter((s) => s.backendKey === backendFilter);
+        const dates = Array.from(new Set(pts.map((p) => p.date))).sort();
         const W = 860;
         const H = 320;
-        const PAD_L = 62;
+        const PAD_L = 64;
         const PAD_R = 26;
-        const PAD_T = 22;
+        const PAD_T = 26;
         const PAD_B = 44;
         const PW = W - PAD_L - PAD_R;
         const PH = H - PAD_T - PAD_B;
 
-        const slotW = PW / Math.max(pts.length, 1);
-        const xCenter = (i: number) => PAD_L + slotW * (i + 0.5);
-
-        let yAt: (v: number) => number;
-        let ticks: Array<{ v: number; label: string; strong?: boolean }> = [];
-        if (chartMetric === "cumulative") {
-          const maxN = Math.max(pts.length, 2);
-          yAt = (v: number) => PAD_T + PH - (v / maxN) * PH;
-          const step = Math.max(1, Math.ceil(maxN / 5));
-          for (let t = 0; t <= maxN; t += step) {
-            ticks.push({ v: t, label: String(t), strong: t === 0 });
-          }
-        } else {
-          const maxSpd = Math.max(...pts.map((p) => p.speedup_x), 2.0);
-          const maxLog = Math.max(Math.log10(maxSpd) * 1.08, 0.35);
-          yAt = (v: number) => PAD_T + PH - (Math.log10(Math.max(v, 1.0)) / maxLog) * PH;
-          ticks = [1, 1.5, 2, 5, 10, 25, 100, 250, 1000, 2500]
-            .filter((t) => t <= maxSpd * 1.15)
-            .map((t) => ({ v: t, label: `${t}×`, strong: t === 1 }));
+        if (dates.length === 0) {
+          renderLineTimeline(svg, {
+            W, H, padL: PAD_L, padR: PAD_R, padT: PAD_T, padB: PAD_B,
+            slotCount: 0, floorY: PAD_T + PH, yAt: () => PAD_T + PH,
+            ticks: [], series: [], xLabels: [], tip,
+            emptyText: "No contributions match the selected backend.",
+          });
+          return;
         }
 
-        renderBarTimeline(svg, {
+        const accent = backendFilter === "All" ? "#FF4D00" : (BACKEND_INFO[backendFilter]?.color ?? "#111111");
+        let yAt: (v: number) => number;
+        let ticks: Array<{ v: number; label: string; strong?: boolean }> = [];
+        let linePoints: Array<{ xIdx: number; value: number; tipHtml: () => string; onClick?: () => void }> = [];
+
+        if (chartMetric === "cumulative") {
+          const maxN = Math.max(pts.length, 2);
+          const yMax = Math.ceil(maxN * 1.1);
+          yAt = (v: number) => PAD_T + PH - (v / Math.max(yMax, 1)) * PH;
+          const step = Math.max(1, Math.ceil(yMax / 5));
+          for (let t = 0; t <= yMax; t += step) ticks.push({ v: t, label: String(t), strong: t === 0 });
+          let running = 0;
+          linePoints = dates.map((d, i) => {
+            const dayRows = pts.filter((p) => p.date === d);
+            running += dayRows.length;
+            const best = [...dayRows].sort((a, b) => b.cumSpeedup - a.cumSpeedup)[0];
+            return {
+              xIdx: i,
+              value: running,
+              onClick: best ? () => { window.location.href = `/algo/${best.algoSlug}/`; } : undefined,
+              tipHtml: () => `
+                <div class="tip-head"><span class="tip-title">${esc(d)}</span><span class="tip-badge" style="background:${accent}">+${dayRows.length} runs</span></div>
+                <div class="tip-grid">
+                  <div class="tip-kv"><span>Cumulative</span><strong>${running} / ${pts.length}</strong></div>
+                  <div class="tip-kv"><span>Top Kernel</span><strong>${best ? esc(best.title.slice(0, 22)) : "—"}</strong></div>
+                  <div class="tip-kv"><span>Best Speedup</span><strong>${best ? (best.isBaselineOnly ? "Baseline" : fmtSpeed(best.cumSpeedup)) : "—"}</strong></div>
+                  <div class="tip-kv"><span>Added</span><strong>${dayRows.length} verified</strong></div>
+                </div>`,
+            };
+          });
+        } else {
+          const perDay = dates.map((d) => {
+            const dayRows = pts.filter((p) => p.date === d);
+            return { d, best: [...dayRows].sort((a, b) => b.cumSpeedup - a.cumSpeedup)[0], count: dayRows.length };
+          });
+          const maxSpd = Math.max(...perDay.map((x) => x.best?.cumSpeedup ?? 1), 2.0);
+          const maxLog = Math.max(Math.log10(maxSpd) * 1.1, 0.35);
+          yAt = (v: number) => PAD_T + PH - (Math.log10(Math.max(v, 1.0)) / maxLog) * PH;
+          ticks = [1, 2, 5, 10, 25, 100, 250, 1000, 5000, 30000]
+            .filter((t) => Math.log10(t) <= maxLog + 0.02)
+            .map((t) => ({ v: t, label: `${t.toLocaleString("en-US")}×`, strong: t === 1 }));
+          linePoints = perDay.map(({ d, best, count }, i) => ({
+            xIdx: i,
+            value: Math.max(best?.cumSpeedup ?? 1.0, 1.0),
+            onClick: best ? () => { window.location.href = `/algo/${best.algoSlug}/`; } : undefined,
+            tipHtml: () => `
+              <div class="tip-head"><span class="tip-title">${esc(best?.title ?? d)}</span><span class="tip-badge" style="background:${accent}">${esc(d)}</span></div>
+              <div class="tip-grid">
+                <div class="tip-kv"><span>Peak Speedup</span><strong>${best ? (best.isBaselineOnly ? "Baseline" : fmtSpeed(best.cumSpeedup)) : "—"}</strong></div>
+                <div class="tip-kv"><span>Latency</span><strong>${best ? fmtLat(best.latency_us) : "—"}</strong></div>
+                <div class="tip-kv"><span>Eff. Bandwidth</span><strong>${best ? esc(best.throughput) : "—"}</strong></div>
+                <div class="tip-kv"><span>Day Runs</span><strong>${count} verified</strong></div>
+              </div>`,
+          }));
+        }
+
+        renderLineTimeline(svg, {
           W,
           H,
           padL: PAD_L,
           padR: PAD_R,
           padT: PAD_T,
           padB: PAD_B,
+          slotCount: dates.length,
           floorY: PAD_T + PH,
           yAt,
           ticks,
+          series: [{ id: "main", label: "Contributions", color: accent, points: linePoints }],
+          xLabels: sampleDateLabels(dates.length, 6, (i) => lineXAt(i, dates.length, PAD_L, PW), (i) => dates[i]),
           tip,
           emptyText: "No contributions match the selected backend.",
-          dateLabels: pts.length > 0 ? sampleDateLabels(pts.length, 5, xCenter, (i) => pts[i].date) : [],
-          bars: pts.map((p, i) => {
-            const meta = BACKEND_INFO[p.backendKey] ?? { label: p.backendKey, color: "#111111" };
-            return {
-              value: chartMetric === "cumulative" ? i + 1 : Math.max(p.speedup_x, 1.0),
-              color: meta.color,
-              accent: meta.color,
-              onClick: () => {
-                window.location.href = `/algo/${p.algoSlug}/`;
-              },
-              tipHtml: () => `
-                <div class="tip-head">
-                  <span class="tip-title">${esc(p.title)}</span>
-                  <span class="tip-badges">
-                    <span class="tip-badge" style="background:${meta.color}">${esc(meta.label)}</span>
-                    ${p.is_champion ? '<span class="tip-champ">CHAMP</span>' : ""}
-                  </span>
-                </div>
-                <div class="tip-grid">
-                  ${chartMetric === "cumulative"
-                    ? `<div class="tip-kv"><span>Run #</span><strong>${i + 1} / ${pts.length}</strong></div>`
-                    : `<div class="tip-kv"><span>Submission</span><strong>${esc(p.id)}${p.modelName ? ` · ${esc(p.modelName)}` : ""}</strong></div>`}
-                  <div class="tip-kv"><span>Step Gain</span><strong>${fmtSpeed(p.speedup_x)} (${esc(p.gain_label)})</strong></div>
-                  <div class="tip-kv"><span>Latency</span><strong>${fmtLat(p.latency_us)}</strong></div>
-                  <div class="tip-kv"><span>Throughput</span><strong>${esc(p.throughput)}</strong></div>
-                </div>
-                <div class="tip-footer"><span>${esc(p.date)}</span><span>Click for algo &rarr;</span></div>
-                <div class="tip-note">${esc(p.notes)}</div>`,
-            };
-          }),
+          directionHint: chartMetric === "cumulative" ? "Cumulative runs ↑" : "Higher is better ↑",
+          singlePointNote: "All matching runs recorded on a single date",
+          yTitle: chartMetric === "cumulative" ? "Verified Runs" : "Peak Speedup (log)",
         });
       }
 

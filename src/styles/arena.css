@@ -1832,3 +1832,123 @@ tr.detail-row td {
   padding-top: 0.35rem;
   border-top: 1px solid var(--border-color);
 }
+
+/* Variant Switcher, Baseline Badge, Hardware Champion List & Collapsible Specs */
+.variant-switcher {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.45rem;
+  margin-top: 0.9rem;
+}
+
+.variant-switcher-label {
+  font-family: var(--font-mono);
+  font-size: 0.72rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--ink-subtle);
+  margin-right: 0.2rem;
+}
+
+.variant-pill {
+  display: inline-flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 0.1rem;
+  padding: 0.4rem 0.72rem;
+  border: 1.5px solid var(--border-color);
+  border-radius: 7px;
+  background: var(--paper);
+  color: var(--ink);
+  font-family: var(--font-sans);
+  font-size: 0.78rem;
+  font-weight: 700;
+  cursor: pointer;
+  transition: border-color 140ms ease, background-color 140ms ease, color 140ms ease;
+}
+
+.variant-pill[aria-pressed="true"] {
+  border-color: var(--ink);
+  background: var(--ink);
+  color: var(--paper);
+  box-shadow: 2px 2px 0 var(--vermilion);
+}
+
+.variant-pill-meta {
+  font-size: 0.66rem;
+  font-weight: 600;
+  color: var(--ink-subtle);
+}
+
+.variant-pill[aria-pressed="true"] .variant-pill-meta {
+  color: #d4d4d8;
+}
+
+.variant-row-active {
+  background: rgba(255, 77, 0, 0.05);
+}
+
+.tag-baseline {
+  display: inline-block;
+  font-family: var(--font-mono);
+  font-size: 0.65rem;
+  font-weight: 700;
+  padding: 0.08rem 0.4rem;
+  border-radius: 4px;
+  background: #f4f4f5;
+  border: 1px solid #d4d4d8;
+  color: #52525b;
+  white-space: nowrap;
+}
+
+.champ-hardware-list {
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+}
+
+.champ-hardware-row {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: center;
+  gap: 0.5rem 0.85rem;
+  padding: 0.6rem 0.75rem;
+  border: 1.5px solid var(--border-color);
+  border-radius: 7px;
+  background: var(--surface);
+}
+
+.champ-hardware-main {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.45rem;
+}
+
+.champ-hardware-stats {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
+  font-size: 0.78rem;
+}
+
+.tech-spec-details {
+  margin-top: 0.9rem;
+  padding-top: 0.75rem;
+  border-top: 1px solid var(--border-color);
+}
+
+.tech-spec-details summary {
+  cursor: pointer;
+  font-size: 0.78rem;
+  font-weight: 700;
+  color: var(--ink-muted);
+  user-select: none;
+}
+
+.tech-spec-details summary:hover {
+  color: var(--ink);
+}

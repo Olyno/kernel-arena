@@ -1,6 +1,6 @@
 ---
 import BaseLayout from "../../layouts/BaseLayout.astro";
-import { BACKEND_INFO, buildRouteGroups, formatLat, formatSpeed, normalizeUser, parseGbps, subOrderNum } from "../../lib/arena";
+import { BACKEND_INFO, buildRouteGroups, enrichSubmissions, formatLat, formatSpeed, normalizeUser, parseGbps, subOrderNum } from "../../lib/arena";
 import challenges from "../../data/challenges.json";
 import submissions from "../../data/submissions.json";
 import contextSweeps from "../../data/context_sweeps.json";
@@ -42,59 +42,77 @@ interface CtxPoint {
 const { ch, variants } = Astro.props as { ch: ChallengeProp; variants: ChallengeProp[] };
 const variantIds = new Set(variants.map((v) => v.id));
 const variantAlgoById = new Map(variants.map((v) => [v.id, v.algo]));
+const metricsById = enrichSubmissions(submissions);
 
-const algoSubs = submissions
+const allRouteSubs = submissions
   .filter((s) => variantIds.has(s.challenge))
-  .map((s) => ({
-    ...s,
-    variantAlgo: variantAlgoById.get(s.challenge) ?? s.algo ?? s.challenge,
-    subOrder: subOrderNum(s.id),
-    backendKey: s.backend.toLowerCase(),
-    authorSlug: normalizeUser((s as { owner?: string }).owner || s.contributor),
-    modelName: ((s as { model?: string }).model || "").trim(),
-  }))
+  .map((s) => {
+    const m = metricsById.get(s.id);
+    const cumSpeedup = m ? m.cumSpeedup : Math.max(1.0, Number(s.speedup_x) || 1);
+    return {
+      ...s,
+      variantAlgo: variantAlgoById.get(s.challenge) ?? s.algo ?? s.challenge,
+      subOrder: subOrderNum(s.id),
+      backendKey: s.backend.toLowerCase(),
+      authorSlug: normalizeUser((s as { owner?: string }).owner || s.contributor),
+      modelName: ((s as { model?: string }).model || "").trim(),
+      cumSpeedup,
+      stepSpeedup: m ? m.stepSpeedup : Number(s.speedup_x) || 1,
+      isBaselineOnly: m ? m.isBaselineOnly : cumSpeedup <= 1.01,
+    };
+  })
   .sort((a, b) => b.date.localeCompare(a.date) || b.subOrder - a.subOrder);
 
+const primarySubs = allRouteSubs.filter((s) => s.challenge === ch.id);
+const primaryChrono = [...primarySubs].sort(
+  (a, b) => a.date.localeCompare(b.date) || a.subOrder - b.subOrder
+);
+const primarySmRuns = primaryChrono.filter((s) => s.backendKey === "cuda_sm121");
+const primaryChamp = primarySubs.find((s) => s.backendKey === "cuda_sm121" && s.is_champion) ?? primarySubs.find((s) => s.is_champion);
+const primaryPeakSub = [...primarySubs].sort((a, b) => b.cumSpeedup - a.cumSpeedup)[0];
+const primaryChamps = primarySubs.filter((s) => s.is_champion);
+const primaryBackends = Array.from(new Set(primaryChrono.map((s) => s.backendKey)));
+const defaultBackend = primarySmRuns.length >= 2 ? "cuda_sm121" : "All";
+
 const variantRows = variants.map((v) => {
-  const vSubs = algoSubs.filter((s) => s.challenge === v.id);
+  const vSubs = allRouteSubs.filter((s) => s.challenge === v.id);
   const vSm = vSubs.find((s) => s.backendKey === "cuda_sm121" && s.is_champion) ?? vSubs[0];
+  const vPeak = [...vSubs].sort((a, b) => b.cumSpeedup - a.cumSpeedup)[0];
+  const geomSummary = Object.entries(v.geometry ?? {})
+    .slice(0, 4)
+    .map(([k, val]) => `${k}=${val}`)
+    .join(", ");
   return {
     ...v,
     runCount: vSubs.length,
+    geomSummary,
     bestLat: vSm ? vSm.latency_us : null,
     bestTp: vSm ? vSm.throughput : "—",
-    bestSpeedup: vSm ? vSm.speedup_x : null,
-    cmd: `python3 scripts/bench.py --algo ${v.algo} --backend cuda_sm121 --submission algorithms/${v.algo}/backends/cuda_sm121/champion.cu`,
+    cumSpeedup: vPeak ? vPeak.cumSpeedup : null,
+    isBaselineOnly: vPeak ? vPeak.isBaselineOnly : true,
+    cmd: `python3 scripts/bench.py --algo ${v.algo} --backend ${vSm?.backendKey === "cuda_sm121" ? "cuda_sm121" : "cpu"} --submission algorithms/${v.algo}/backends/${vSm?.backendKey === "cuda_sm121" ? "cuda_sm121/champion.cu" : "cpu/champion.c"}`,
   };
 });
 
-const chronoSubs = [...algoSubs].sort(
-  (a, b) => a.date.localeCompare(b.date) || a.subOrder - b.subOrder
-);
-
-const timelineBackends = Array.from(new Set(chronoSubs.map((s) => s.backendKey)));
-
-const peakSub = [...algoSubs].sort((a, b) => b.speedup_x - a.speedup_x)[0];
-const sm121Champ = algoSubs.find((s) => s.backendKey === "cuda_sm121" && s.is_champion);
-const activeChamps = algoSubs.filter((s) => s.is_champion);
-
-const peakBwSub = [...algoSubs].sort((a, b) => parseGbps(b.throughput) - parseGbps(a.throughput))[0];
-
-const contribMap = new Map<string, { contributor: string; count: number; champCount: number; bestSpeedup: number; latestDate: string; backends: Set<string>; models: Set<string> }>();
-for (const s of algoSubs) {
+const contribMap = new Map<string, { contributor: string; count: number; champCount: number; bestSpeedup: number; isBaselineOnly: boolean; latestDate: string; backends: Set<string>; models: Set<string> }>();
+for (const s of primarySubs) {
   const name = s.authorSlug;
   const c = contribMap.get(name) ?? {
     contributor: name,
     count: 0,
     champCount: 0,
     bestSpeedup: 1.0,
+    isBaselineOnly: true,
     latestDate: s.date,
     backends: new Set<string>(),
     models: new Set<string>(),
   };
   c.count += 1;
   if (s.is_champion) c.champCount += 1;
-  c.bestSpeedup = Math.max(c.bestSpeedup, s.speedup_x);
+  if (s.cumSpeedup >= c.bestSpeedup) {
+    c.bestSpeedup = s.cumSpeedup;
+    c.isBaselineOnly = s.isBaselineOnly;
+  }
   if (s.date > c.latestDate) c.latestDate = s.date;
   c.backends.add(s.backendKey);
   if (s.modelName) c.models.add(s.modelName);
@@ -113,28 +131,43 @@ const ctxMap = (contextSweeps as { algo_sweeps?: Record<string, CtxPoint[]> }).a
 const ctxPoints: CtxPoint[] = ctxMap[ch.algo] ?? [];
 
 const algoPayload = JSON.stringify({
-  title: ch.title,
-  algo: ch.algo,
-  subs: chronoSubs.map((s) => ({
-    id: s.id,
-    subOrder: s.subOrder,
-    date: s.date,
-    backendKey: s.backendKey,
-    hardware: s.hardware,
-    latency_us: Number(s.latency_us) || 0,
-    throughput: s.throughput,
-    speedup_x: Number(s.speedup_x) || 1,
-    gain_label: s.gain_label,
-    max_abs_err: s.max_abs_err,
-    is_champion: Boolean(s.is_champion),
-    authorSlug: s.authorSlug,
-    modelName: s.modelName,
-    notes: s.notes,
+  primaryId: ch.id,
+  defaultBackend,
+  variants: variants.map((v) => ({
+    id: v.id,
+    algo: v.algo,
+    title: v.title,
+    subtitle: v.subtitle,
+    geometry: v.geometry,
+    tolerances: v.tolerances,
+    roofline_target: v.roofline_target,
   })),
+  subs: [...allRouteSubs]
+    .sort((a, b) => a.date.localeCompare(b.date) || a.subOrder - b.subOrder)
+    .map((s) => ({
+      id: s.id,
+      challenge: s.challenge,
+      variantAlgo: s.variantAlgo,
+      subOrder: s.subOrder,
+      date: s.date,
+      backendKey: s.backendKey,
+      hardware: s.hardware,
+      latency_us: Number(s.latency_us) || 0,
+      throughput: s.throughput,
+      speedup_x: s.cumSpeedup,
+      step_speedup_x: s.stepSpeedup,
+      is_baseline_only: s.isBaselineOnly,
+      gain_label: s.gain_label,
+      max_abs_err: s.max_abs_err,
+      is_champion: Boolean(s.is_champion),
+      authorSlug: s.authorSlug,
+      modelName: s.modelName,
+      notes: s.notes,
+    })),
   ctxPoints,
 });
 
-const defaultBenchCmd = `python3 scripts/bench.py --algo ${ch.algo} --backend ${sm121Champ ? "cuda_sm121" : "cpu"} --submission algorithms/${ch.algo}/backends/${sm121Champ ? "cuda_sm121/champion.cu" : "cpu/champion.c"}`;
+const defaultBenchCmd = `python3 scripts/bench.py --algo ${ch.algo} --backend ${primaryChamp?.backendKey === "cuda_sm121" ? "cuda_sm121" : "cpu"} --submission algorithms/${ch.algo}/backends/${primaryChamp?.backendKey === "cuda_sm121" ? "cuda_sm121/champion.cu" : "cpu/champion.c"}`;
 
 const canonicalPath = `/algo/${ch.algo}/`;
 const pageTitle = `${ch.title} - Kernel Arena`;
@@ -147,7 +180,7 @@ const jsonLd = [
     "description": ch.subtitle,
     "url": new URL(canonicalPath, siteBase).href,
     "about": { "@type": "SoftwareSourceCode", "name": ch.algo, "codeRepository": "https://github.com/Olyno/kernel-arena" },
-    "dateModified": algoSubs[0]?.date,
+    "dateModified": primarySubs[0]?.date ?? allRouteSubs[0]?.date,
     "isPartOf": { "@type": "WebSite", "name": "Kernel Arena", "url": siteBase.href },
   },
   {
@@ -178,38 +211,63 @@ const jsonLd = [
           <div class="algo-sub-head">
             <span class="cat-badge">{ch.issue} · {ch.category_label}</span>
             {ch.priority === "sm121_priority" && <span class="tag-sm121">SM121 PRIORITY</span>}
-            <code class="algo-code">{ch.algo}</code>
+            <code class="algo-code" id="algo-active-code">{ch.algo}</code>
           </div>
 
-          <h1 class="hero-title" style="font-size: clamp(1.8rem, 3.2vw, 2.6rem); margin-top: 0.55rem;">
+          <h1 class="hero-title" id="algo-active-title" style="font-size: clamp(1.8rem, 3.2vw, 2.6rem); margin-top: 0.55rem;">
             {ch.title}
           </h1>
-          <p class="hero-lead">{ch.subtitle}</p>
+          <p class="hero-lead" id="algo-active-subtitle">{ch.subtitle}</p>
+
+          {variants.length > 1 && (
+            <div class="variant-switcher" role="group" aria-label="Select benchmark variant">
+              <span class="variant-switcher-label">Variant:</span>
+              {variantRows.map((v) => (
+                <button
+                  type="button"
+                  class="variant-pill"
+                  data-variant-select={v.id}
+                  aria-pressed={v.id === ch.id ? "true" : "false"}
+                >
+                  <span>{v.title}</span>
+                  <span class="variant-pill-meta tnum">
+                    {v.runCount} {v.runCount === 1 ? "run" : "runs"} · {v.isBaselineOnly || v.cumSpeedup === null ? "Baseline" : formatSpeed(v.cumSpeedup)}
+                  </span>
+                </button>
+              ))}
+            </div>
+          )}
 
           <div class="subpage-kpi-grid">
             <div class="kpi-card">
-              <span class="kpi-label">Peak Step Gain</span>
-              <span class="kpi-val tnum">{peakSub ? formatSpeed(peakSub.speedup_x) : "1.00×"}</span>
+              <span class="kpi-label">Total Speedup</span>
+              <span class="kpi-val tnum" id="kpi-speedup">
+                {primaryPeakSub ? (primaryPeakSub.isBaselineOnly ? "Baseline" : formatSpeed(primaryPeakSub.cumSpeedup)) : "—"}
+              </span>
             </div>
             <div class="kpi-card">
               <span class="kpi-label">Best SM121 Latency</span>
-              <span class="kpi-val tnum">{sm121Champ ? formatLat(sm121Champ.latency_us) : "Open"}</span>
+              <span class="kpi-val tnum" id="kpi-latency">
+                {primaryChamp && primaryChamp.backendKey === "cuda_sm121" ? formatLat(primaryChamp.latency_us) : "Open"}
+              </span>
             </div>
             <div class="kpi-card">
-              <span class="kpi-label">Peak Bandwidth</span>
-              <span class="kpi-val tnum">{peakBwSub ? peakBwSub.throughput : "-"}</span>
+              <span class="kpi-label" title="Effective memory bandwidth (logical bytes moved ÷ kernel latency)">Eff. Bandwidth</span>
+              <span class="kpi-val tnum" id="kpi-bandwidth">
+                {primaryChamp ? primaryChamp.throughput : "—"}
+              </span>
             </div>
             <div class="kpi-card">
-              <span class="kpi-label">Contributions</span>
-              <span class="kpi-val tnum">{algoSubs.length}</span>
+              <span class="kpi-label">Verified Runs</span>
+              <span class="kpi-val tnum" id="kpi-runs">{primarySubs.length}</span>
             </div>
             <div class="kpi-card">
               <span class="kpi-label">Contributors</span>
-              <span class="kpi-val tnum">{contributors.length}</span>
+              <span class="kpi-val tnum" id="kpi-contribs">{contributors.length}</span>
             </div>
             <div class="kpi-card">
               <span class="kpi-label">Active Backends</span>
-              <span class="kpi-val tnum">{activeChamps.length}</span>
+              <span class="kpi-val tnum" id="kpi-backends">{primaryChamps.length}</span>
             </div>
           </div>
         </div>
@@ -220,28 +278,25 @@ const jsonLd = [
           <div class="section-head">
             <div>
               <h2 class="section-title">Improvement Over Time</h2>
-              <p class="section-subtitle">
-                Chronological evolution across recorded runs for <code>{ch.algo}</code> - click a backend pill to filter or hover any bar for full run telemetry.
+              <p class="section-subtitle" id="algo-timeline-subtitle">
+                Chronological progression for <strong id="algo-timeline-name">{ch.title}</strong> — hover any point for exact latency, bandwidth, and step gain.
               </p>
             </div>
             <div style="display: flex; flex-wrap: wrap; align-items: center; gap: 0.65rem;">
               <div class="metric-switch" role="group" aria-label="Improvement chart metric">
-                <button type="button" class="metric-btn" data-algo-metric="cumulative" aria-pressed="true">
-                  Cumulative Speedup
+                <button type="button" class="metric-btn" data-algo-metric="speedup" aria-pressed="true">
+                  Speedup Over Time (×)
                 </button>
                 <button type="button" class="metric-btn" data-algo-metric="latency" aria-pressed="false">
-                  Latency (µs, log)
-                </button>
-                <button type="button" class="metric-btn" data-algo-metric="step" aria-pressed="false">
-                  Step Gain (×)
+                  Latency Over Time
                 </button>
               </div>
-              <div class="legend-inline" role="group" aria-label="Filter Improvement Over Time by backend">
-                <button type="button" class="legend-chip" data-algo-backend="All" aria-pressed="true">
-                  All ({timelineBackends.length})
+              <div class="legend-inline" id="algo-backend-pills" role="group" aria-label="Filter Improvement Over Time by backend">
+                <button type="button" class="legend-chip" data-algo-backend="All" aria-pressed={defaultBackend === "All" ? "true" : "false"}>
+                  All ({primaryBackends.length})
                 </button>
-                {timelineBackends.map((bk) => (
-                  <button type="button" class="legend-chip" data-algo-backend={bk} aria-pressed="false">
+                {primaryBackends.map((bk) => (
+                  <button type="button" class="legend-chip" data-algo-backend={bk} aria-pressed={defaultBackend === bk ? "true" : "false"}>
                     <i class="dot" style={`background: ${BACKEND_INFO[bk]?.color ?? "#111111"};`}></i>
                     {BACKEND_INFO[bk]?.label ?? bk.toUpperCase()}
                   </button>
@@ -271,9 +326,9 @@ const jsonLd = [
           <div class="container">
             <div class="section-head">
               <div>
-                <h2 class="section-title">Merged Variants on This Route ({variants.length})</h2>
+                <h2 class="section-title">Related Variants on This Route ({variants.length})</h2>
                 <p class="section-subtitle">
-                  Related kernel implementations grouped under <code>{ch.algo}</code>. Each retains its own independent benchmark target and verification spec.
+                  Each variant benchmarks a different model shape or quantization scheme with its own baseline — click any variant to view its dedicated timeline and runs.
                 </p>
               </div>
             </div>
@@ -283,16 +338,17 @@ const jsonLd = [
                   <thead>
                     <tr>
                       <th>Variant</th>
-                      <th>Summary</th>
+                      <th>Shape / Setup</th>
                       <th class="num-col">Runs</th>
                       <th class="num-col">SM121 Latency</th>
-                      <th class="num-col">Throughput</th>
-                      <th class="num-col">Speedup</th>
+                      <th class="num-col" title="Effective memory bandwidth (logical bytes moved ÷ kernel latency)">Eff. Bandwidth</th>
+                      <th class="num-col">Total Speedup</th>
+                      <th></th>
                     </tr>
                   </thead>
                   <tbody>
                     {variantRows.map((v) => (
-                      <tr>
+                      <tr class={v.id === ch.id ? "variant-row-active" : ""} data-variant-row={v.id}>
                         <td>
                           <strong>{v.title}</strong>
                           <div class="algo-subline">
@@ -300,11 +356,24 @@ const jsonLd = [
                             {v.algo === ch.algo && <span class="tag-sm121">PRIMARY</span>}
                           </div>
                         </td>
-                        <td style="font-size: 0.78rem; color: var(--ink-muted); max-width: 44ch;">{v.subtitle}</td>
+                        <td class="tnum" style="font-size: 0.74rem; color: var(--ink-muted); max-width: 36ch;">{v.geomSummary || v.subtitle}</td>
                         <td class="num-col tnum">{v.runCount}</td>
                         <td class="num-col tnum">{v.bestLat !== null ? formatLat(v.bestLat) : "Pending"}</td>
                         <td class="num-col tnum">{v.bestTp}</td>
-                        <td class="num-col tnum"><strong>{v.bestSpeedup !== null ? formatSpeed(v.bestSpeedup) : "—"}</strong></td>
+                        <td class="num-col tnum">
+                          {v.cumSpeedup === null ? (
+                            "—"
+                          ) : v.isBaselineOnly ? (
+                            <span class="tag-baseline">Baseline</span>
+                          ) : (
+                            <strong>{formatSpeed(v.cumSpeedup)}</strong>
+                          )}
+                        </td>
+                        <td class="num-col">
+                          <button type="button" class="sort-pill" data-variant-select={v.id} aria-pressed={v.id === ch.id ? "true" : "false"}>
+                            {v.id === ch.id ? "Viewing" : "Inspect →"}
+                          </button>
+                        </td>
                       </tr>
                     ))}
                   </tbody>
@@ -322,7 +391,7 @@ const jsonLd = [
               <div>
                 <h2 class="section-title">SM121 Context-Length Scaling (64 &rarr; 256K)</h2>
                 <p class="section-subtitle">
-                  Measured on NVIDIA GB10 under the arena's zero PTX register-spill gate. Latency (µs, log) - lower &amp; flatter = better scaling as context grows from 64 to 256K tokens.
+                  Measured on NVIDIA GB10 under the arena's zero PTX register-spill gate. Latency (µs, log) — lower &amp; flatter = better scaling as context grows.
                 </p>
               </div>
             </div>
@@ -349,7 +418,7 @@ const jsonLd = [
                       <tr>
                         <th>Context</th>
                         <th class="num-col">Latency</th>
-                        <th class="num-col">Throughput</th>
+                        <th class="num-col">Eff. Bandwidth</th>
                         <th>Status</th>
                       </tr>
                     </thead>
@@ -377,8 +446,8 @@ const jsonLd = [
         <div class="container subpage-two-col">
           <div class="aa-panel subpage-card">
             <h2 class="section-title" style="font-size: 1.15rem;">Contributors</h2>
-            <p class="section-subtitle" style="margin-bottom: 0.9rem;">Click any contributor to view their GitHub profile &amp; contribution timeline.</p>
-            <div class="contrib-list">
+            <p class="section-subtitle" style="margin-bottom: 0.9rem;">Click any contributor to view their profile &amp; optimization timeline.</p>
+            <div class="contrib-list" id="algo-contrib-list">
               {contributors.map((c) => (
                 <div class="contrib-row">
                   <div>
@@ -392,43 +461,58 @@ const jsonLd = [
                       {Array.from(c.models).sort().map((m) => (
                         <span class="tag-model tnum">{m}</span>
                       ))}
-                      {Array.from(c.backends).map((bk) => (
-                        <span class="tag-history tnum">{BACKEND_INFO[bk]?.label ?? bk}</span>
-                      ))}
                     </div>
                   </div>
-                  <strong class="tnum speed-val">{formatSpeed(c.bestSpeedup)}</strong>
+                  {c.isBaselineOnly ? (
+                    <span class="tag-baseline">Baseline</span>
+                  ) : (
+                    <strong class="tnum speed-val">{formatSpeed(c.bestSpeedup)}</strong>
+                  )}
                 </div>
               ))}
             </div>
           </div>
 
           <div class="aa-panel subpage-card">
-            <h2 class="section-title" style="font-size: 1.15rem;">Active Backend Champions &amp; Specs</h2>
-            <div class="backend-roster" style="margin-top: 0.75rem;">
-              {activeChamps.map((s) => (
-                <div class="roster-chip">
-                  <span class={`backend-dot b-${s.backendKey}`}></span>
-                  <strong>{BACKEND_INFO[s.backendKey]?.label ?? s.backend}</strong>
-                  <span class="tnum">{formatLat(s.latency_us)}</span>
-                  <span class="tnum">{s.throughput}</span>
-                  <span class="tnum"><strong>{formatSpeed(s.speedup_x)}</strong></span>
+            <h2 class="section-title" style="font-size: 1.15rem;">Current Best by Hardware</h2>
+            <p class="section-subtitle" style="margin-bottom: 0.75rem;">One active champion per backend for the selected variant.</p>
+            <div class="champ-hardware-list" id="algo-champ-list">
+              {primaryChamps.map((s) => (
+                <div class="champ-hardware-row">
+                  <div class="champ-hardware-main">
+                    <span class={`backend-dot b-${s.backendKey}`}></span>
+                    <strong>{BACKEND_INFO[s.backendKey]?.label ?? s.backend}</strong>
+                    <span class="tnum" style="font-size: 0.74rem; color: var(--ink-subtle);">{s.hardware}</span>
+                  </div>
+                  <div class="champ-hardware-stats tnum">
+                    <span><strong>{formatLat(s.latency_us)}</strong></span>
+                    <span>{s.throughput}</span>
+                    {s.isBaselineOnly ? (
+                      <span class="tag-baseline">Baseline</span>
+                    ) : (
+                      <span class="tag-sm121">{formatSpeed(s.cumSpeedup)}</span>
+                    )}
+                    <a class="author-link" href={`/contributor/${s.authorSlug}/`} style="font-size: 0.74rem;">@{s.authorSlug}</a>
+                    {s.modelName && <span class="tag-model">{s.modelName}</span>}
+                  </div>
                 </div>
               ))}
             </div>
 
-            <div class="kv-chips" style="margin-top: 0.95rem;">
-              {Object.entries(ch.geometry).map(([k, v]) => (
-                <span class="kv-chip tnum">{k}: <strong>{String(v)}</strong></span>
-              ))}
-              <span class="kv-chip tnum">max_abs_err: <strong>{ch.tolerances.max_abs_err}</strong></span>
-              <span class="kv-chip tnum">rel_l2: <strong>{ch.tolerances.rel_l2}</strong></span>
-              <span class="kv-chip tnum">target: <strong>{ch.roofline_target}</strong></span>
-            </div>
-
-            <div class="detail-cmd-row" style="margin-top: 0.95rem;">
-              <code class="cmd-code">{defaultBenchCmd}</code>
-            </div>
+            <details class="tech-spec-details">
+              <summary>Technical Spec, Numerical Tolerances &amp; Repro Command</summary>
+              <div class="kv-chips" id="algo-spec-chips" style="margin-top: 0.75rem;">
+                {Object.entries(ch.geometry).map(([k, v]) => (
+                  <span class="kv-chip tnum">{k}: <strong>{String(v)}</strong></span>
+                ))}
+                <span class="kv-chip tnum">max_abs_err: <strong>{ch.tolerances.max_abs_err}</strong></span>
+                <span class="kv-chip tnum">rel_l2: <strong>{ch.tolerances.rel_l2}</strong></span>
+                <span class="kv-chip tnum">target: <strong>{ch.roofline_target}</strong></span>
+              </div>
+              <div class="detail-cmd-row" style="margin-top: 0.75rem;">
+                <code class="cmd-code" id="algo-bench-cmd">{defaultBenchCmd}</code>
+              </div>
+            </details>
           </div>
         </div>
       </section>
@@ -437,8 +521,8 @@ const jsonLd = [
         <div class="container">
           <div class="section-head">
             <div>
-              <h2 class="section-title">Submission Log ({algoSubs.length})</h2>
-              <p class="section-subtitle">Complete benchmarked runs, numerical error residuals, and direct kernel source links.</p>
+              <h2 class="section-title" id="algo-log-heading">Submission Log ({primarySubs.length})</h2>
+              <p class="section-subtitle">Runs for the selected variant — sorted newest first with cumulative speedup and per-step delta.</p>
             </div>
             <div class="quick-sort-bar" role="group" aria-label="Quick sort submission log">
               <button type="button" class="sort-pill" data-asort="date" aria-pressed="true">Latest Work</button>
@@ -449,8 +533,8 @@ const jsonLd = [
 
           <div class="aa-panel table-shell">
             <div class="table-meta-bar">
-              <span id="algo-sub-counter" class="tnum">Showing {algoSubs.length} verified runs</span>
-              <span class="table-hint">Click any column header to sort · synced with backend filter above</span>
+              <span id="algo-sub-counter" class="tnum">Showing {primarySubs.length} verified runs for {ch.title}</span>
+              <span class="table-hint">At most 1 CHAMP per backend · click any column header to sort</span>
             </div>
             <div class="table-scroll">
               <table class="aa-table" id="algo-sub-table">
@@ -460,23 +544,25 @@ const jsonLd = [
                     <th class="sortable" data-algo-sort="author">Owner / Model</th>
                     <th class="sortable" data-algo-sort="backend">Backend</th>
                     <th class="sortable num-col" data-algo-sort="latency">Latency</th>
-                    <th class="sortable num-col" data-algo-sort="throughput">Throughput</th>
-                    <th class="sortable num-col" data-algo-sort="speedup">Speedup</th>
+                    <th class="sortable num-col" data-algo-sort="throughput" title="Effective memory bandwidth (logical bytes moved ÷ kernel latency)">Eff. Bandwidth</th>
+                    <th class="sortable num-col" data-algo-sort="speedup" title="Cumulative speedup vs baseline for this variant">Total Speedup</th>
                     <th class="num-col">Max Abs Err</th>
                     <th>Kernel File</th>
                   </tr>
                 </thead>
                 <tbody>
-                  {algoSubs.map((s) => (
+                  {allRouteSubs.map((s) => (
                     <tr
                       class="algo-sub-row"
+                      data-variant={s.challenge}
                       data-date={s.date}
                       data-sub-order={String(s.subOrder)}
                       data-author={s.authorSlug.toLowerCase()}
                       data-backend={s.backendKey}
                       data-latency={String(s.latency_us)}
                       data-throughput={String(parseGbps(s.throughput))}
-                      data-speedup={String(s.speedup_x)}
+                      data-speedup={String(s.cumSpeedup)}
+                      hidden={s.challenge !== ch.id}
                     >
                       <td class="tnum">{s.date}</td>
                       <td>
@@ -485,7 +571,6 @@ const jsonLd = [
                           {s.modelName && <span class="tag-model">{s.modelName}</span>}
                         </div>
                         <div style="font-size: 0.74rem; color: var(--ink-subtle); max-width: 34ch;">
-                          {variants.length > 1 && <code class="algo-code" style="margin-right: 0.3rem;">{s.variantAlgo.split("/")[1]}</code>}
                           {s.notes}
                         </div>
                       </td>
@@ -499,7 +584,11 @@ const jsonLd = [
                       <td class="num-col tnum">{formatLat(s.latency_us)}</td>
                       <td class="num-col tnum">{s.throughput}</td>
                       <td class="num-col tnum">
-                        <strong>{formatSpeed(s.speedup_x)}</strong>
+                        {s.isBaselineOnly ? (
+                          <span class="tag-baseline">Baseline</span>
+                        ) : (
+                          <strong>{formatSpeed(s.cumSpeedup)}</strong>
+                        )}
                         <div style="font-size: 0.7rem; color: var(--ink-subtle);">{s.gain_label}</div>
                       </td>
                       <td class="num-col tnum">{s.max_abs_err}</td>
@@ -527,10 +616,22 @@ const jsonLd = [
 
     <script>
       import { BACKEND_INFO, formatLat as fmtLat, formatSpeed as fmtSpeed } from "../../lib/arena";
-      import { escapeHtml as esc, positionTip, renderBarTimeline, sampleDateLabels, svgEl } from "../../lib/charts";
+      import { escapeHtml as esc, lineXAt, positionTip, renderLineTimeline, sampleDateLabels, svgEl } from "../../lib/charts";
+
+      interface VariantMeta {
+        id: string;
+        algo: string;
+        title: string;
+        subtitle: string;
+        geometry: Record<string, string | number>;
+        tolerances: { max_abs_err: number; rel_l2: number };
+        roofline_target: string;
+      }
 
       interface AlgoSub {
         id: string;
+        challenge: string;
+        variantAlgo: string;
         subOrder: number;
         date: string;
         backendKey: string;
@@ -538,6 +639,8 @@ const jsonLd = [
         latency_us: number;
         throughput: string;
         speedup_x: number;
+        step_speedup_x: number;
+        is_baseline_only: boolean;
         gain_label: string;
         max_abs_err: number;
         is_champion: boolean;
@@ -554,27 +657,158 @@ const jsonLd = [
       }
 
       const rawEl = document.getElementById("algo-chart-payload");
-      const parsed = rawEl ? JSON.parse(rawEl.textContent || "{}") : { title: "", subs: [], ctxPoints: [] };
+      const parsed = rawEl ? JSON.parse(rawEl.textContent || "{}") : { primaryId: "", defaultBackend: "All", variants: [], subs: [], ctxPoints: [] };
+      const allVariants: VariantMeta[] = parsed.variants || [];
       const allSubs: AlgoSub[] = parsed.subs || [];
       const ctxPoints: CtxPt[] = parsed.ctxPoints || [];
 
-      let chartMetric: "cumulative" | "latency" | "step" = "cumulative";
-      let activeBackend = "All";
+      const params = new URLSearchParams(window.location.search);
+      const urlVar = params.get("variant");
+      let activeVariantId: string = urlVar && allVariants.some((v) => v.id === urlVar) ? urlVar : parsed.primaryId;
+      let chartMetric: "speedup" | "latency" = "speedup";
+      let activeBackend: string = parsed.defaultBackend || "All";
 
-      // Per-backend baseline latency (slowest initial baseline recorded on hardware) for Cumulative Speedup
-      const baselineLatByBackend = new Map<string, number>();
-      for (const bk of Array.from(new Set(allSubs.map((s) => s.backendKey)))) {
-        const bSubs = allSubs.filter((s) => s.backendKey === bk && s.latency_us > 0);
-        const baseline = bSubs.find((s) => Math.abs(s.speedup_x - 1.0) < 0.02);
-        const refLat = baseline ? baseline.latency_us : Math.max(...bSubs.map((s) => s.latency_us), 1);
-        baselineLatByBackend.set(bk, refLat);
+      function getVariantSubs(varId: string): AlgoSub[] {
+        return allSubs.filter((s) => s.challenge === varId);
       }
 
-      function valForMetric(s: AlgoSub): number {
-        if (chartMetric === "latency") return Math.max(s.latency_us, 0.1);
-        if (chartMetric === "step") return Math.max(s.speedup_x, 1.0);
-        const refLat = baselineLatByBackend.get(s.backendKey) || s.latency_us || 1;
-        return Math.max(s.latency_us > 0 ? refLat / s.latency_us : s.speedup_x, 0.1);
+      function pickDefaultBackend(varId: string): string {
+        const smRuns = getVariantSubs(varId).filter((s) => s.backendKey === "cuda_sm121");
+        return smRuns.length >= 2 ? "cuda_sm121" : "All";
+      }
+
+      function renderBackendPills() {
+        const host = document.getElementById("algo-backend-pills");
+        if (!host) return;
+        const vSubs = getVariantSubs(activeVariantId);
+        const backends = Array.from(new Set(vSubs.map((s) => s.backendKey)));
+        if (activeBackend !== "All" && !backends.includes(activeBackend)) activeBackend = pickDefaultBackend(activeVariantId);
+        const btns = [
+          `<button type="button" class="legend-chip" data-algo-backend="All" aria-pressed="${activeBackend === "All"}">All (${backends.length})</button>`,
+          ...backends.map((bk) => {
+            const meta = BACKEND_INFO[bk] ?? { label: bk.toUpperCase(), color: "#111111" };
+            return `<button type="button" class="legend-chip" data-algo-backend="${esc(bk)}" aria-pressed="${activeBackend === bk}"><i class="dot" style="background: ${meta.color};"></i>${esc(meta.label)}</button>`;
+          }),
+        ];
+        host.innerHTML = btns.join("");
+        host.querySelectorAll<HTMLButtonElement>("[data-algo-backend]").forEach((btn) => {
+          btn.addEventListener("click", () => {
+            const val = btn.dataset.algoBackend || "All";
+            activeBackend = val !== "All" && activeBackend === val ? "All" : val;
+            host.querySelectorAll<HTMLButtonElement>("[data-algo-backend]").forEach((b) => {
+              b.setAttribute("aria-pressed", (b.dataset.algoBackend || "All") === activeBackend ? "true" : "false");
+            });
+            renderAlgoTimeline();
+            sortSubTable();
+          });
+        });
+      }
+
+      function renderVariantChrome() {
+        const v = allVariants.find((item) => item.id === activeVariantId);
+        if (!v) return;
+        const vSubs = getVariantSubs(activeVariantId);
+        const vChamps = vSubs.filter((s) => s.is_champion);
+        const vSmChamp = vChamps.find((s) => s.backendKey === "cuda_sm121");
+        const vPrimaryChamp = vSmChamp ?? vChamps[0];
+        const vPeak = [...vSubs].sort((a, b) => b.speedup_x - a.speedup_x)[0];
+        const uniqueContribs = new Set(vSubs.map((s) => s.authorSlug));
+
+        const setText = (id: string, text: string) => {
+          const el = document.getElementById(id);
+          if (el) el.textContent = text;
+        };
+        setText("algo-active-code", v.algo);
+        setText("algo-active-title", v.title);
+        setText("algo-active-subtitle", v.subtitle);
+        setText("algo-timeline-name", v.title);
+        setText("kpi-speedup", vPeak ? (vPeak.is_baseline_only ? "Baseline" : fmtSpeed(vPeak.speedup_x)) : "—");
+        setText("kpi-latency", vSmChamp ? fmtLat(vSmChamp.latency_us) : "Open");
+        setText("kpi-bandwidth", vPrimaryChamp ? vPrimaryChamp.throughput : "—");
+        setText("kpi-runs", String(vSubs.length));
+        setText("kpi-contribs", String(uniqueContribs.size));
+        setText("kpi-backends", String(vChamps.length));
+        setText("algo-log-heading", `Submission Log (${vSubs.length})`);
+
+        // Variant pills & table rows active state
+        document.querySelectorAll<HTMLButtonElement>("[data-variant-select]").forEach((btn) => {
+          const active = btn.dataset.variantSelect === activeVariantId;
+          btn.setAttribute("aria-pressed", active ? "true" : "false");
+          if (btn.closest("tr[data-variant-row]")) btn.textContent = active ? "Viewing" : "Inspect →";
+        });
+        document.querySelectorAll<HTMLTableRowElement>("tr[data-variant-row]").forEach((tr) => {
+          tr.classList.toggle("variant-row-active", tr.dataset.variantRow === activeVariantId);
+        });
+
+        // Contributors list
+        const cHost = document.getElementById("algo-contrib-list");
+        if (cHost) {
+          const cmap = new Map<string, { name: string; count: number; champs: number; best: number; baseOnly: boolean; latest: string; models: Set<string> }>();
+          vSubs.forEach((s) => {
+            const c = cmap.get(s.authorSlug) ?? { name: s.authorSlug, count: 0, champs: 0, best: 1, baseOnly: true, latest: s.date, models: new Set<string>() };
+            c.count += 1;
+            if (s.is_champion) c.champs += 1;
+            if (s.speedup_x >= c.best) { c.best = s.speedup_x; c.baseOnly = s.is_baseline_only; }
+            if (s.date > c.latest) c.latest = s.date;
+            if (s.modelName) c.models.add(s.modelName);
+            cmap.set(s.authorSlug, c);
+          });
+          cHost.innerHTML = Array.from(cmap.values())
+            .sort((a, b) => b.best - a.best || b.count - a.count)
+            .map((c) => `
+              <div class="contrib-row">
+                <div>
+                  <a href="/contributor/${encodeURIComponent(c.name)}/" class="algo-title-link">@${esc(c.name)}</a>
+                  <div class="algo-subline">
+                    <span class="tag-history tnum">${c.count} runs</span>
+                    <span class="tag-history tnum">${c.champs} active champ</span>
+                    <span class="tag-history tnum">latest ${esc(c.latest)}</span>
+                    ${Array.from(c.models).sort().map((m) => `<span class="tag-model tnum">${esc(m)}</span>`).join("")}
+                  </div>
+                </div>
+                ${c.baseOnly ? '<span class="tag-baseline">Baseline</span>' : `<strong class="tnum speed-val">${fmtSpeed(c.best)}</strong>`}
+              </div>`).join("");
+        }
+
+        // Current Best by Hardware card
+        const chHost = document.getElementById("algo-champ-list");
+        if (chHost) {
+          chHost.innerHTML = vChamps.map((s) => {
+            const meta = BACKEND_INFO[s.backendKey] ?? { label: s.backendKey, color: "#111111" };
+            return `
+              <div class="champ-hardware-row">
+                <div class="champ-hardware-main">
+                  <span class="backend-dot b-${esc(s.backendKey)}"></span>
+                  <strong>${esc(meta.label)}</strong>
+                  <span class="tnum" style="font-size: 0.74rem; color: var(--ink-subtle);">${esc(s.hardware)}</span>
+                </div>
+                <div class="champ-hardware-stats tnum">
+                  <span><strong>${fmtLat(s.latency_us)}</strong></span>
+                  <span>${esc(s.throughput)}</span>
+                  ${s.is_baseline_only ? '<span class="tag-baseline">Baseline</span>' : `<span class="tag-sm121">${fmtSpeed(s.speedup_x)}</span>`}
+                  <a class="author-link" href="/contributor/${encodeURIComponent(s.authorSlug)}/" style="font-size: 0.74rem;">@${esc(s.authorSlug)}</a>
+                  ${s.modelName ? `<span class="tag-model">${esc(s.modelName)}</span>` : ""}
+                </div>
+              </div>`;
+          }).join("");
+        }
+
+        // Collapsible spec chips & command
+        const specHost = document.getElementById("algo-spec-chips");
+        if (specHost) {
+          specHost.innerHTML = [
+            ...Object.entries(v.geometry ?? {}).map(([k, val]) => `<span class="kv-chip tnum">${esc(k)}: <strong>${esc(String(val))}</strong></span>`),
+            `<span class="kv-chip tnum">max_abs_err: <strong>${esc(String(v.tolerances.max_abs_err))}</strong></span>`,
+            `<span class="kv-chip tnum">rel_l2: <strong>${esc(String(v.tolerances.rel_l2))}</strong></span>`,
+            `<span class="kv-chip tnum">target: <strong>${esc(v.roofline_target)}</strong></span>`,
+          ].join("");
+        }
+        const cmdEl = document.getElementById("algo-bench-cmd");
+        if (cmdEl) {
+          const bk = vSmChamp ? "cuda_sm121" : "cpu";
+          const fn = vSmChamp ? "cuda_sm121/champion.cu" : "cpu/champion.c";
+          cmdEl.textContent = `python3 scripts/bench.py --algo ${v.algo} --backend ${bk} --submission algorithms/${v.algo}/backends/${fn}`;
+        }
       }
 
       function renderAlgoTimeline() {
@@ -582,94 +816,96 @@ const jsonLd = [
         const tip = document.getElementById("algo-timeline-tip");
         if (!svg) return;
 
-        const pts = activeBackend === "All" ? allSubs : allSubs.filter((s) => s.backendKey === activeBackend);
+        const vSubs = getVariantSubs(activeVariantId);
+        const pts = activeBackend === "All" ? vSubs : vSubs.filter((s) => s.backendKey === activeBackend);
         const W = 820;
         const H = 300;
-        const PAD_L = 66;
+        const PAD_L = 68;
         const PAD_R = 28;
-        const PAD_T = 22;
-        const PAD_B = 42;
+        const PAD_T = 26;
+        const PAD_B = 44;
         const PW = W - PAD_L - PAD_R;
         const PH = H - PAD_T - PAD_B;
-        const values = pts.map(valForMetric);
+
+        const values = pts.map((p) => (chartMetric === "latency" ? Math.max(p.latency_us, 0.1) : Math.max(p.speedup_x, 1.0)));
 
         let yAt: (v: number) => number;
         let ticks: Array<{ v: number; label: string; strong?: boolean }> = [];
         if (chartMetric === "latency") {
           const logs = values.map((v) => Math.log10(Math.max(v, 0.1)));
-          const yMin = logs.length > 0 ? Math.floor(Math.min(...logs) * 2) / 2 : 0;
-          const yMax = logs.length > 0 ? Math.ceil(Math.max(...logs) * 2) / 2 : 1;
-          const span = Math.max(yMax - yMin, 0.5);
+          const rawMin = logs.length > 0 ? Math.min(...logs) : 0;
+          const rawMax = logs.length > 0 ? Math.max(...logs) : 1;
+          const pad = Math.max((rawMax - rawMin) * 0.15, 0.15);
+          const yMin = rawMin - pad;
+          const yMax = rawMax + pad;
+          const span = Math.max(yMax - yMin, 0.3);
           yAt = (v: number) => PAD_T + PH - ((Math.log10(Math.max(v, 0.1)) - yMin) / span) * PH;
-
-          const startE = Math.floor(yMin);
-          const endE = Math.ceil(yMax);
-          for (let e = startE; e <= endE; e++) {
-            [1, 3].forEach((mult) => {
-              const tick = Math.pow(10, e) * mult;
-              const l = Math.log10(tick);
-              if (l < yMin - 0.05 || l > yMax + 0.05) return;
-              ticks.push({ v: tick, label: tick >= 1000 ? `${tick / 1000}ms` : `${tick}µs` });
+          for (let e = Math.floor(yMin) - 1; e <= Math.ceil(yMax) + 1; e++) {
+            [1, 2, 5].forEach((m) => {
+              const t = Math.pow(10, e) * m;
+              const lt = Math.log10(t);
+              if (lt >= yMin - 0.01 && lt <= yMax + 0.01) {
+                ticks.push({ v: t, label: t >= 1000 ? `${t / 1000}ms` : `${t}µs` });
+              }
             });
           }
         } else {
-          const maxV = Math.max(...values, 2.0);
-          const minV = Math.min(...values, 1.0);
-          const minLog = Math.log10(Math.max(minV * 0.9, 0.1));
-          const maxLog = Math.max(Math.log10(maxV) * 1.08, minLog + 0.35);
-          yAt = (v: number) => PAD_T + PH - ((Math.log10(Math.max(v, 0.1)) - minLog) / (maxLog - minLog)) * PH;
-
-          ticks = [0.5, 1, 1.5, 2, 3, 5, 10, 25, 50, 100, 250, 1000, 2500]
-            .filter((t) => Math.log10(t) >= minLog - 0.02 && Math.log10(t) <= maxLog + 0.02)
-            .map((t) => ({ v: t, label: `${t}×`, strong: t === 1 }));
+          const maxV = Math.max(...values, 1.5);
+          const minLog = Math.log10(1.0);
+          const maxLog = Math.max(Math.log10(maxV) * 1.12, 0.35);
+          yAt = (v: number) => PAD_T + PH - ((Math.log10(Math.max(v, 1.0)) - minLog) / (maxLog - minLog)) * PH;
+          ticks = [1, 1.5, 2, 3, 5, 10, 25, 50, 100, 250, 1000, 5000, 30000]
+            .filter((t) => Math.log10(t) <= maxLog + 0.02)
+            .map((t) => ({ v: t, label: `${t.toLocaleString("en-US")}×`, strong: t === 1 }));
         }
 
-        const slotW = PW / Math.max(pts.length, 1);
-        const xCenter = (i: number) => PAD_L + slotW * (i + 0.5);
+        const backendKeys = Array.from(new Set(pts.map((p) => p.backendKey)));
+        const series = backendKeys.map((bk) => {
+          const meta = BACKEND_INFO[bk] ?? { label: bk.toUpperCase(), color: "#111111" };
+          const bPoints = pts
+            .map((p, idx) => ({ p, idx }))
+            .filter(({ p }) => p.backendKey === bk)
+            .map(({ p, idx }) => ({
+              xIdx: idx,
+              value: chartMetric === "latency" ? Math.max(p.latency_us, 0.1) : Math.max(p.speedup_x, 1.0),
+              onClick: () => { window.location.href = `/contributor/${p.authorSlug}/`; },
+              tipHtml: () => `
+                <div class="tip-head">
+                  <span class="tip-title">${esc(meta.label)} · Run ${idx + 1}</span>
+                  <span class="tip-badges">
+                    ${p.is_champion ? '<span class="tip-champ">CHAMP</span>' : ""}
+                  </span>
+                </div>
+                <div class="tip-grid">
+                  <div class="tip-kv"><span>Total Speedup</span><strong>${p.is_baseline_only ? "Baseline" : fmtSpeed(p.speedup_x)}</strong></div>
+                  <div class="tip-kv"><span>Step Gain</span><strong>${esc(p.gain_label)}</strong></div>
+                  <div class="tip-kv"><span>Latency</span><strong>${fmtLat(p.latency_us)}</strong></div>
+                  <div class="tip-kv"><span>Eff. Bandwidth</span><strong>${esc(p.throughput)}</strong></div>
+                </div>
+                <div class="tip-footer"><span>@${esc(p.authorSlug)}${p.modelName ? ` (${esc(p.modelName)})` : ""}</span><span>${esc(p.date)}</span></div>
+                <div class="tip-note">${esc(p.notes)}</div>`,
+            }));
+          return { id: bk, label: meta.label, color: meta.color, points: bPoints };
+        });
 
-        renderBarTimeline(svg, {
+        renderLineTimeline(svg, {
           W,
           H,
           padL: PAD_L,
           padR: PAD_R,
           padT: PAD_T,
           padB: PAD_B,
+          slotCount: pts.length,
           floorY: PAD_T + PH,
           yAt,
           ticks,
+          series,
+          xLabels: pts.length > 0 ? sampleDateLabels(pts.length, 5, (i) => lineXAt(i, pts.length, PAD_L, PW), (i) => pts[i].date) : [],
           tip,
           emptyText: "No runs match the selected backend filter.",
-          dateLabels: pts.length > 0 ? sampleDateLabels(pts.length, 4, xCenter, (i) => pts[i].date) : [],
-          bars: pts.map((p, idx) => {
-            const meta = BACKEND_INFO[p.backendKey] ?? { label: p.backendKey, color: "#111111" };
-            const cumGain = baselineLatByBackend.get(p.backendKey) && p.latency_us > 0
-              ? (baselineLatByBackend.get(p.backendKey)! / p.latency_us)
-              : p.speedup_x;
-            return {
-              value: values[idx],
-              color: meta.color,
-              accent: meta.color,
-              onClick: () => {
-                window.location.href = `/contributor/${p.authorSlug}/`;
-              },
-              tipHtml: () => `
-              <div class="tip-head">
-                <span class="tip-title">${esc(parsed.title)}</span>
-                <span class="tip-badges">
-                  <span class="tip-badge" style="background:${meta.color}">${esc(meta.label)}</span>
-                  ${p.is_champion ? '<span class="tip-champ">CHAMP</span>' : ""}
-                </span>
-              </div>
-              <div class="tip-grid">
-                <div class="tip-kv"><span>Latency</span><strong>${fmtLat(p.latency_us)}</strong></div>
-                <div class="tip-kv"><span>Throughput</span><strong>${esc(p.throughput)}</strong></div>
-                <div class="tip-kv"><span>Step Gain</span><strong>${fmtSpeed(p.speedup_x)} (${esc(p.gain_label)})</strong></div>
-                <div class="tip-kv"><span>Cum. vs Base</span><strong>${fmtSpeed(cumGain)}</strong></div>
-              </div>
-              <div class="tip-footer"><span>@${esc(p.authorSlug)}${p.modelName ? ` (${esc(p.modelName)})` : ""} · ${esc(p.id)}</span><span>${esc(p.date)}</span></div>
-              <div class="tip-note">${esc(p.notes)}</div>`,
-            };
-          }),
+          directionHint: chartMetric === "latency" ? "Lower is better ↓" : "Higher is better ↑",
+          singlePointNote: "1 verified baseline run — awaiting next optimization",
+          yTitle: chartMetric === "latency" ? "Latency (log)" : "Speedup vs Baseline",
         });
       }
 
@@ -716,23 +952,8 @@ const jsonLd = [
           svg.appendChild(svgEl("polyline", { fill: "none", stroke: "#FF4D00", "stroke-width": 2.6, "stroke-linejoin": "round", points: poly }));
         }
 
-        // Explicit axis titles
         svg.appendChild(svgEl("text", { x: PAD_L + PW / 2, y: H - 1, "text-anchor": "middle", fill: "#18181B", "font-size": 10.5, "font-weight": 700 }, "Context Length (tokens, log)"));
-        svg.appendChild(
-          svgEl(
-            "text",
-            {
-              x: 14,
-              y: PAD_T + PH / 2,
-              "text-anchor": "middle",
-              fill: "#18181B",
-              "font-size": 10.5,
-              "font-weight": 700,
-              transform: `rotate(-90 14 ${PAD_T + PH / 2})`,
-            },
-            "Latency (µs, log)"
-          )
-        );
+        svg.appendChild(svgEl("text", { x: 14, y: PAD_T + PH / 2, "text-anchor": "middle", fill: "#18181B", "font-size": 10.5, "font-weight": 700, transform: `rotate(-90 14 ${PAD_T + PH / 2})` }, "Latency (µs, log)"));
 
         valid.forEach((pt) => {
           const cx = xAt(pt.ctx);
@@ -742,17 +963,13 @@ const jsonLd = [
           const showTip = () => {
             if (!tip) return;
             tip.innerHTML = `
-              <div class="tip-head">
-                <span class="tip-title">${esc(parsed.title)}</span>
-                <span class="tip-badge" style="background:#FF4D00">${esc(ctxNames[pt.ctx] ?? String(pt.ctx))} ctx</span>
-              </div>
+              <div class="tip-head"><span class="tip-title">${esc(ctxNames[pt.ctx] ?? String(pt.ctx))} ctx</span><span class="tip-badge" style="background:#FF4D00">SM121</span></div>
               <div class="tip-grid">
                 <div class="tip-kv"><span>Context</span><strong>${pt.ctx.toLocaleString()} tok</strong></div>
                 <div class="tip-kv"><span>Latency</span><strong>${fmtLat(pt.latency_us ?? 0)}</strong></div>
-                <div class="tip-kv"><span>Bandwidth</span><strong>${pt.gbps !== null ? `${pt.gbps} GB/s` : "-"}</strong></div>
+                <div class="tip-kv"><span>Eff. Bandwidth</span><strong>${pt.gbps !== null ? `${pt.gbps} GB/s` : "-"}</strong></div>
                 <div class="tip-kv"><span>PTX Spills</span><strong>0 bytes</strong></div>
-              </div>
-              <div class="tip-footer"><span>SM121 (GB10)</span><span>0 PTX spills gate</span></div>`;
+              </div>`;
             positionTip(tip, (cx / W) * 100, (cy / H) * 100, "#FF4D00");
           };
           g.addEventListener("mouseenter", showTip);
@@ -761,14 +978,6 @@ const jsonLd = [
           svg.appendChild(g);
         });
       }
-
-      document.querySelectorAll<HTMLButtonElement>("[data-algo-metric]").forEach((btn) => {
-        btn.addEventListener("click", () => {
-          chartMetric = (btn.dataset.algoMetric || "cumulative") as "cumulative" | "latency" | "step";
-          document.querySelectorAll<HTMLButtonElement>("[data-algo-metric]").forEach((b) => b.setAttribute("aria-pressed", b === btn ? "true" : "false"));
-          renderAlgoTimeline();
-        });
-      });
 
       const subTbody = document.querySelector<HTMLTableSectionElement>("#algo-sub-table tbody");
       const subRows = Array.from(document.querySelectorAll<HTMLTableRowElement>("#algo-sub-table tr.algo-sub-row"));
@@ -780,6 +989,7 @@ const jsonLd = [
 
       function sortSubTable() {
         if (!subTbody) return;
+        const vMeta = allVariants.find((v) => v.id === activeVariantId);
         const sorted = [...subRows].sort((a, b) => {
           let cmp = 0;
           if (sortCol === "date") {
@@ -795,7 +1005,7 @@ const jsonLd = [
         let shown = 0;
         sorted.forEach((r) => {
           subTbody.appendChild(r);
-          const vis = activeBackend === "All" || r.dataset.backend === activeBackend;
+          const vis = r.dataset.variant === activeVariantId && (activeBackend === "All" || r.dataset.backend === activeBackend);
           r.hidden = !vis;
           if (vis) shown += 1;
         });
@@ -812,18 +1022,35 @@ const jsonLd = [
             || (c === "latency" && sortCol === "latency" && sortDir === "asc");
           b.setAttribute("aria-pressed", active ? "true" : "false");
         });
-        if (subCounter) subCounter.textContent = activeBackend === "All" ? `Showing ${shown} verified runs` : `Showing ${shown} ${BACKEND_INFO[activeBackend]?.label ?? activeBackend} runs`;
+        if (subCounter) {
+          const bkLbl = activeBackend === "All" ? "verified" : (BACKEND_INFO[activeBackend]?.label ?? activeBackend);
+          subCounter.textContent = `Showing ${shown} ${bkLbl} runs for ${vMeta?.title ?? activeVariantId}`;
+        }
       }
 
-      document.querySelectorAll<HTMLButtonElement>("[data-algo-backend]").forEach((btn) => {
+      function switchVariant(varId: string) {
+        if (!allVariants.some((v) => v.id === varId)) return;
+        activeVariantId = varId;
+        activeBackend = pickDefaultBackend(varId);
+        const url = new URL(window.location.href);
+        if (varId === parsed.primaryId) url.searchParams.delete("variant");
+        else url.searchParams.set("variant", varId);
+        window.history.replaceState({}, "", url.toString());
+        renderVariantChrome();
+        renderBackendPills();
+        renderAlgoTimeline();
+        sortSubTable();
+      }
+
+      document.querySelectorAll<HTMLButtonElement>("[data-variant-select]").forEach((btn) => {
+        btn.addEventListener("click", () => switchVariant(btn.dataset.variantSelect || parsed.primaryId));
+      });
+
+      document.querySelectorAll<HTMLButtonElement>("[data-algo-metric]").forEach((btn) => {
         btn.addEventListener("click", () => {
-          const val = btn.dataset.algoBackend || "All";
-          activeBackend = val !== "All" && activeBackend === val ? "All" : val;
-          document.querySelectorAll<HTMLButtonElement>("[data-algo-backend]").forEach((b) => {
-            b.setAttribute("aria-pressed", (b.dataset.algoBackend || "All") === activeBackend ? "true" : "false");
-          });
+          chartMetric = (btn.dataset.algoMetric || "speedup") as "speedup" | "latency";
+          document.querySelectorAll<HTMLButtonElement>("[data-algo-metric]").forEach((b) => b.setAttribute("aria-pressed", b === btn ? "true" : "false"));
           renderAlgoTimeline();
-          sortSubTable();
         });
       });
 
@@ -848,6 +1075,8 @@ const jsonLd = [
         });
       });
 
+      renderVariantChrome();
+      renderBackendPills();
       renderAlgoTimeline();
       renderCtxChart();
       sortSubTable();

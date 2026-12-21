@@ -39,9 +39,67 @@ export const subOrderNum = (id: string): number => {
 };
 
 export function formatSpeed(val: number): string {
+  if (val >= 1000) return `${Math.round(val).toLocaleString("en-US")}×`;
   if (val >= 100) return `${val.toFixed(0)}×`;
   if (val >= 10) return `${val.toFixed(1)}×`;
   return `${val.toFixed(2)}×`;
+}
+
+export interface SubmissionMetrics {
+  cumSpeedup: number;
+  stepSpeedup: number;
+  isBaselineOnly: boolean;
+  chainLen: number;
+  baseLatencyUs: number;
+}
+
+export function enrichSubmissions<
+  T extends { id: string; challenge: string; backend: string; date: string; latency_us: number; speedup_x: number }
+>(submissions: T[]): Map<string, SubmissionMetrics> {
+  const byChain = new Map<string, T[]>();
+  for (const s of submissions) {
+    const key = `${s.challenge}::${s.backend.toLowerCase()}`;
+    const list = byChain.get(key) ?? [];
+    list.push(s);
+    byChain.set(key, list);
+  }
+
+  const out = new Map<string, SubmissionMetrics>();
+  for (const list of byChain.values()) {
+    const ordered = [...list].sort(
+      (a, b) => a.date.localeCompare(b.date) || subOrderNum(a.id) - subOrderNum(b.id)
+    );
+    const first = ordered[0];
+    const firstSp = Math.max(1.0, Number(first.speedup_x) || 1.0);
+    const firstLat = Number(first.latency_us) || 0;
+
+    if (ordered.length === 1) {
+      out.set(first.id, {
+        cumSpeedup: firstSp,
+        stepSpeedup: firstSp,
+        isBaselineOnly: firstSp <= 1.01,
+        chainLen: 1,
+        baseLatencyUs: firstLat,
+      });
+      continue;
+    }
+
+    const anchorFactor = firstSp > 1.05 ? firstSp : 1.0;
+    const virtualBaseLat = firstLat * anchorFactor;
+    for (const r of ordered) {
+      const lat = Number(r.latency_us) || 0;
+      const step = Math.max(1.0, Number(r.speedup_x) || 1.0);
+      const rawCum = lat > 0 && virtualBaseLat > 0 ? virtualBaseLat / lat : step;
+      out.set(r.id, {
+        cumSpeedup: Math.max(1.0, rawCum),
+        stepSpeedup: step,
+        isBaselineOnly: false,
+        chainLen: ordered.length,
+        baseLatencyUs: virtualBaseLat,
+      });
+    }
+  }
+  return out;
 }
 
 export function formatLat(us: number): string {

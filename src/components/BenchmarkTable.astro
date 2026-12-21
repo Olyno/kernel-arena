@@ -1,6 +1,6 @@
 ---
 import GlobalFilterBar from "./GlobalFilterBar.astro";
-import { BACKEND_INFO, buildRouteGroups, formatLat, formatSpeed, normalizeUser, subOrderNum } from "../lib/arena";
+import { BACKEND_INFO, buildRouteGroups, enrichSubmissions, formatLat, formatSpeed, normalizeUser, subOrderNum } from "../lib/arena";
 
 interface ChallengeItem {
   id: string;
@@ -53,9 +53,9 @@ interface Props {
 
 const { challenges, submissions } = Astro.props;
 
-const AUTHOR_OPTIONS = Array.from(new Set(submissions.map((s) => normalizeUser(s.owner || s.contributor)))).sort();
 const MODEL_OPTIONS = Array.from(new Set(submissions.map((s) => (s.model || "").trim()).filter(Boolean))).sort();
 const HAS_UNMODELED = submissions.some((s) => !(s.model || "").trim());
+const metricsById = enrichSubmissions(submissions);
 
 const challengeMap = new Map(challenges.map((c) => [c.id, c]));
 const { groups: routeGroups, routeByChallengeId } = buildRouteGroups(challenges);
@@ -84,7 +84,11 @@ for (const s of submissions) {
   backendRosterByChallenge.set(s.challenge, list);
 }
 
-const sortedAll = [...submissions].sort((a, b) => b.speedup_x - a.speedup_x);
+const sortedAll = [...submissions].sort((a, b) => {
+  const ca = metricsById.get(a.id)?.cumSpeedup ?? a.speedup_x;
+  const cb = metricsById.get(b.id)?.cumSpeedup ?? b.speedup_x;
+  return cb - ca;
+});
 
 const bestSm121IdByRoute = new Map<string, string>();
 const bestSm121ByChallenge = new Map<string, (typeof submissions)[number]>();
@@ -112,7 +116,7 @@ const unbenchmarkedChallenges = routeGroups
   .filter((g) => !bestSm121IdByRoute.has(g.route))
   .map((g) => g.primary);
 
-const peakLog = Math.log10(Math.max(...sortedAll.map((s) => Math.max(s.speedup_x, 1)), 2));
+const peakLog = Math.log10(Math.max(...sortedAll.map((s) => Math.max(metricsById.get(s.id)?.cumSpeedup ?? s.speedup_x, 1)), 2));
 ---
 
 <section id="benchmarks" class="section-band">
@@ -137,12 +141,11 @@ const peakLog = Math.log10(Math.max(...sortedAll.map((s) => Math.max(s.speedup_x
 
     <div class="aa-panel table-shell">
       <GlobalFilterBar
-        authorOptions={AUTHOR_OPTIONS}
         modelOptions={MODEL_OPTIONS}
         hasUnmodeled={HAS_UNMODELED}
         extraClass="table-filter-bar"
         regionLabel="Leaderboard global filters"
-        searchPlaceholder="Search kernel or domain..."
+        searchPlaceholder="Search kernel, domain, or @owner..."
       />
 
       <div class="table-meta-bar">
@@ -165,8 +168,8 @@ const peakLog = Math.log10(Math.max(...sortedAll.map((s) => Math.max(s.speedup_x
               <th class="sortable" data-sort-key="author">Owner / Model</th>
               <th class="sortable" data-sort-key="date">Date</th>
               <th class="sortable num-col" data-sort-key="latency">Latency</th>
-              <th class="sortable num-col" data-sort-key="throughput">Throughput</th>
-              <th class="sortable num-col is-sorted" data-sort-key="speedup">Speedup ↓</th>
+              <th class="sortable num-col" data-sort-key="throughput" title="Effective memory bandwidth (logical bytes moved ÷ kernel latency)">Eff. Bandwidth</th>
+              <th class="sortable num-col is-sorted" data-sort-key="speedup" title="Cumulative speedup vs baseline for this kernel variant">Speedup ↓</th>
               <th class="col-expand" aria-label="Details"></th>
             </tr>
           </thead>
@@ -179,12 +182,17 @@ const peakLog = Math.log10(Math.max(...sortedAll.map((s) => Math.max(s.speedup_x
               const authorSlug = normalizeUser(row.owner || row.contributor);
               const modelName = (row.model || "").trim();
               const subOrder = subOrderNum(row.id);
+              const met = metricsById.get(row.id);
+              const cumSpeedup = met ? met.cumSpeedup : Math.max(1.0, row.speedup_x);
+              const isBaselineOnly = met ? met.isBaselineOnly : cumSpeedup <= 1.01;
               const isPrimaryChampion = Object.values(Object.fromEntries(bestSm121IdByRoute)).includes(row.id);
               const routeSlug = routeByChallengeId[row.challenge] ?? row.algo ?? ch?.algo ?? row.challenge;
               const routeVariants = variantsByRoute.get(routeSlug) ?? [];
               const variantCount = routeVariants.length;
               const totalRouteRuns = contribCountByRoute.get(routeSlug) ?? 1;
-              const logRatio = Math.max(0.06, Math.min(1, Math.log10(Math.max(row.speedup_x, 1.05)) / Math.max(peakLog, 0.1)));
+              const logRatio = isBaselineOnly
+                ? 0.06
+                : Math.max(0.06, Math.min(1, Math.log10(Math.max(cumSpeedup, 1.05)) / Math.max(peakLog, 0.1)));
               const bwNum = Number.parseFloat((row.throughput || "0").match(/([0-9]+(?:\.[0-9]+)?)/)?.[1] ?? "0");
               const roster = backendRosterByChallenge.get(row.challenge) ?? [];
               const geomEntries = Object.entries(ch?.geometry ?? {});
@@ -212,7 +220,7 @@ const peakLog = Math.log10(Math.max(...sortedAll.map((s) => Math.max(s.speedup_x
                     data-algo={`${algoSlug} ${routeSlug}`.toLowerCase()}
                     data-latency={String(row.latency_us)}
                     data-throughput={String(bwNum)}
-                    data-speedup={String(row.speedup_x)}
+                    data-speedup={String(cumSpeedup)}
                     aria-expanded="false"
                     tabindex="0"
                   >
@@ -255,9 +263,13 @@ const peakLog = Math.log10(Math.max(...sortedAll.map((s) => Math.max(s.speedup_x
                     <td class="num-col tnum">{row.throughput}</td>
                     <td class="num-col">
                       <div class="speed-cell">
-                        <span class="speed-val tnum">{formatSpeed(row.speedup_x)}</span>
+                        {isBaselineOnly ? (
+                          <span class="tag-baseline">Baseline</span>
+                        ) : (
+                          <span class="speed-val tnum">{formatSpeed(cumSpeedup)}</span>
+                        )}
                         <div class="mini-track">
-                          <div class="mini-fill" style={`transform: scaleX(${logRatio.toFixed(3)});`}></div>
+                          <div class="mini-fill" style={`transform: scaleX(${logRatio.toFixed(3)});${isBaselineOnly ? " background: #A1A1AA;" : ""}`}></div>
                         </div>
                       </div>
                     </td>
@@ -481,7 +493,7 @@ const peakLog = Math.log10(Math.max(...sortedAll.map((s) => Math.max(s.speedup_x
   let scopeMode: "champions" | "all" = "champions";
   let sortKey: "speedup" | "latency" | "throughput" | "title" | "category" | "date" | "author" = "speedup";
   let sortDir: "asc" | "desc" = "desc";
-  let tableFilter = { backend: "All", category: "All", author: "All", model: "All", sm121Only: false, search: "" };
+  let tableFilter = { backend: "All", category: "All", model: "All", sm121Only: false, search: "" };
 
   function closeDetail(row: HTMLTableRowElement) {
     const id = row.dataset.rowId;
@@ -541,15 +553,16 @@ const peakLog = Math.log10(Math.max(...sortedAll.map((s) => Math.max(s.speedup_x
     for (const { row, detail } of pairs) {
       const backendMatch = tableFilter.backend === "All" || row.dataset.backend === tableFilter.backend;
       const catMatch = tableFilter.category === "All" || row.dataset.category === tableFilter.category;
-      const authorMatch = tableFilter.author === "All" || row.dataset.author === tableFilter.author;
       const modelMatch = tableFilter.model === "All" || row.dataset.model === tableFilter.model;
       const prioMatch = !tableFilter.sm121Only || row.dataset.priority === "sm121_priority";
 
       let searchMatch = true;
       if (tableFilter.search) {
-        const q = tableFilter.search.toLowerCase();
-        const hay = `${row.dataset.title || ""} ${row.dataset.algo || ""} ${row.dataset.category || ""} ${row.dataset.backend || ""} ${row.dataset.author || ""} ${row.dataset.model || ""}`.toLowerCase();
-        searchMatch = hay.includes(q);
+        const q = tableFilter.search.toLowerCase().replace(/^@+/, "");
+        if (q) {
+          const hay = `${row.dataset.title || ""} ${row.dataset.algo || ""} ${row.dataset.category || ""} ${row.dataset.backend || ""} ${row.dataset.author || ""} ${row.dataset.model || ""}`.toLowerCase();
+          searchMatch = hay.includes(q);
+        }
       }
 
       let scopeMatch = true;
@@ -562,7 +575,7 @@ const peakLog = Math.log10(Math.max(...sortedAll.map((s) => Math.max(s.speedup_x
         }
       }
 
-      const show = backendMatch && catMatch && authorMatch && modelMatch && prioMatch && searchMatch && scopeMatch;
+      const show = backendMatch && catMatch && modelMatch && prioMatch && searchMatch && scopeMatch;
       row.hidden = !show;
       if (show) {
         visibleCount += 1;
