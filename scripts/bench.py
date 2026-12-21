@@ -2814,6 +2814,248 @@ def measure_dram_counters(
         )
 
 
+# ---------------------------------------------------------------------------
+# L2 hit-rate counter pass (optional; fully separate from CUDA-event timing)
+#
+# `--l2-counters` re-runs the compiled launch wrapper as its own replay pass under
+# the platform hardware profiler (Nsight Compute / CUPTI) and reports the physically
+# measured L2 (LTS) hit sectors and request sectors of the wrapper's kernels. The hit
+# rate is always computed by aggregating the counters across every kernel instance
+# and launch BEFORE the division; per-launch rates are never averaged. The normal
+# event-timed pass is never profiled and never altered. The replay scope is declared
+# in the report: `cache_control="all"` flushes every cache before each replay (cold
+# input runs) while `cache_control="none"` keeps caches warm across replays
+# (steady-state reuse); the two regimes are never conflated. Hit rate is NEVER
+# inferred from logical tensor sizes: zero request sectors, unsupported counters or a
+# missing backend report `status="unavailable"` with `None` values -- never 0 and
+# never a synthetic ratio.
+# ---------------------------------------------------------------------------
+
+L2_NCU_METRICS = (
+    "lts__t_sectors_lookup_hit.sum",
+    "lts__t_sectors.sum",
+)
+L2_SECTOR_UNITS = {"sector": 1.0, "sectors": 1.0}
+# Replay scopes the profiler itself offers for this pass: cold-input flush vs steady reuse.
+L2_STEADY_CACHE_CONTROL = "none"
+# Same runner-internal exclusion as the physical DRAM pass: fill kernels and host copies
+# are not wrapper traffic and stay out of the aggregated sector totals.
+L2_EXCLUDED_KERNEL_MARKERS = DRAM_EXCLUDED_KERNEL_MARKERS
+
+
+def _l2_report(
+    backend: str,
+    timed_shape: dict[str, Any] | None,
+    cache_control: str,
+    *,
+    status: str,
+    reason: str,
+    l2_hit_sectors: int | None = None,
+    l2_request_sectors: int | None = None,
+    l2_hit_rate_pct: float | None = None,
+    wrapper_launches: int | None = None,
+    kernel_instances: int | None = None,
+) -> dict[str, Any]:
+    return {
+        "status": status,
+        "availability": status,
+        "backend": backend,
+        "timed_shape": dict(timed_shape or {}),
+        "cache_control": cache_control,
+        "scope": "steady-reuse" if cache_control == L2_STEADY_CACHE_CONTROL else "cold-input",
+        "l2_hit_sectors": l2_hit_sectors,
+        "l2_request_sectors": l2_request_sectors,
+        "l2_hit_rate_pct": l2_hit_rate_pct,
+        "wrapper_launches": wrapper_launches,
+        "kernel_instances": kernel_instances,
+        "reason": reason,
+    }
+
+
+def parse_l2_counter_output(text: str, invocations: int) -> dict[str, Any]:
+    """Aggregate measured L2 hit/request sectors from a profiler CSV table.
+
+    Sums every wrapper kernel instance the profiler reported (a launch wrapper may
+    contain several kernels per invocation), excludes runner-internal fill/copy
+    traffic, and divides the aggregated totals by `invocations` (the wrapper launches
+    the pass replayed) only after summing; the hit rate divides the aggregated totals,
+    never an average of per-launch rates. Nothing is ever estimated: a missing table,
+    missing LTS rows, an unreadable value, an unknown unit, hit sectors above request
+    sectors or zero request sectors is a parse failure -- never a zero and never a
+    synthetic ratio.
+    """
+    if invocations < 1:
+        raise ValueError("invocations must be >= 1")
+
+    def _fail(reason: str, instances: int = 0) -> dict[str, Any]:
+        return {
+            "ok": False,
+            "reason": reason,
+            "l2_hit_sectors": None,
+            "l2_request_sectors": None,
+            "l2_hit_rate_pct": None,
+            "kernel_instances": instances,
+        }
+
+    totals = {name: 0.0 for name in L2_NCU_METRICS}
+    row_counts = {name: 0 for name in L2_NCU_METRICS}
+    instances: set[str] = set()
+    instance_rows = 0
+    header: dict[str, int] | None = None
+    for row in csv.reader(io.StringIO(text)):
+        cells = [cell.strip() for cell in row]
+        if header is None:
+            if {"Metric Name", "Metric Value", "Metric Unit"} <= set(cells):
+                header = {name: idx for idx, name in enumerate(cells)}
+            continue
+        if len(cells) < len(header):
+            continue
+        def cell(col: str) -> str:
+            idx = header.get(col, -1) if header else -1
+            return cells[idx] if 0 <= idx < len(cells) else ""
+        metric = cell("Metric Name")
+        if metric not in totals:
+            continue
+        kernel_name = cell("Kernel Name") or cell("Name")
+        if any(marker in kernel_name for marker in L2_EXCLUDED_KERNEL_MARKERS):
+            continue
+        raw_value = cell("Metric Value").replace(",", "").strip()
+        try:
+            value = float(raw_value)
+        except ValueError:
+            return _fail(f"unparseable counter value {cell('Metric Value')!r} for {metric}")
+        if not math.isfinite(value) or value < 0:
+            return _fail(f"non-finite or negative counter value for {metric}")
+        unit = cell("Metric Unit").lower()
+        scale = L2_SECTOR_UNITS.get(unit)
+        if scale is None:
+            return _fail(f"unsupported unit {cell('Metric Unit')!r} for {metric} (raw sector counters only)")
+        totals[metric] += value * scale
+        row_counts[metric] += 1
+        instance_id = cell("ID")
+        if instance_id:
+            instances.add(instance_id)
+        else:
+            instance_rows += 1
+    if header is None:
+        return _fail("no profiler metric table found in output")
+    if any(row_counts[name] == 0 for name in L2_NCU_METRICS):
+        return _fail("profiler reported no lts__t_sectors counter rows (counters unsupported)")
+    if totals[L2_NCU_METRICS[0]] > totals[L2_NCU_METRICS[1]]:
+        return _fail("aggregated L2 hit sectors exceed request sectors")
+    kernel_instances = len(instances) if instances else instance_rows
+    requests = totals[L2_NCU_METRICS[1]]
+    if requests <= 0:
+        return _fail("profiler reported zero L2 request sectors (hit rate undefined)", kernel_instances)
+    return {
+        "ok": True,
+        "reason": "ok",
+        "l2_hit_sectors": int(round(totals[L2_NCU_METRICS[0]] / invocations)),
+        "l2_request_sectors": int(round(requests / invocations)),
+        "l2_hit_rate_pct": 100.0 * totals[L2_NCU_METRICS[0]] / requests,
+        "kernel_instances": kernel_instances,
+    }
+
+
+def _apply_l2_report(result: dict[str, Any], report: dict[str, Any]) -> None:
+    """Attach the separate L2 cache report; unavailable counters keep the hit rate None."""
+    result["l2_cache"] = report
+    if report.get("status") == "ok":
+        result["l2_hit_rate_pct"] = report.get("l2_hit_rate_pct")
+
+
+def measure_l2_counters(
+    so_path: Path | None,
+    spec: dict[str, Any],
+    timed_shape: dict[str, Any],
+    *,
+    warmup: int = 1,
+    iters: int = 3,
+    cache_control: str = "all",
+    timeout_s: float = 600.0,
+    profiler_binary: str | None = None,
+) -> dict[str, Any]:
+    """Measure L2 hit/request sectors per invocation via hardware counters.
+
+    Re-runs the compiled launch wrapper as a separate replay pass under the platform
+    profiler (the normal CUDA-event timing pass is never touched). Sector totals are
+    aggregated across every kernel instance and launch before any division; the hit
+    rate is never inferred from logical tensor sizes and an unavailable backend, a
+    failed replay or zero request sectors are reported explicitly with `None` values
+    -- never 0 and never an estimate. `cache_control` declares the replay scope:
+    "all" (default) flushes caches before every replay (cold input runs), "none"
+    keeps caches warm across replays (steady-state reuse).
+    """
+    warmup_n = max(1, int(warmup))
+    iters_n = max(1, int(iters))
+    launches = warmup_n + iters_n
+    backend, binary = detect_dram_profiler_backend(profiler_binary)  # same ncu/CUPTI discovery
+    be = backend or "none"
+
+    def _unavailable(reason: str, instances: int | None = None) -> dict[str, Any]:
+        return _l2_report(
+            be, timed_shape, cache_control, status="unavailable", reason=reason,
+            wrapper_launches=launches, kernel_instances=instances,
+        )
+
+    if backend is None:
+        return _unavailable(
+            "no hardware L2-counter profiler backend found (ncu/CUPTI); hit rate is never estimated"
+        )
+    if so_path is None or not Path(so_path).is_file():
+        return _unavailable(
+            "no compiled launch wrapper to profile (the L2 counter pass requires a real CUDA timing pass)"
+        )
+    with tempfile.TemporaryDirectory(prefix="arena_l2_") as tmp:
+        result_file = Path(tmp) / "driver_result.json"
+        cmd = [
+            str(binary),
+            "--metrics", ",".join(L2_NCU_METRICS),
+            "--csv",
+            "--cache-control", cache_control,
+            "--target-processes", "all",
+            sys.executable, str(Path(__file__).resolve()), "--l2-driver",
+            str(so_path), json.dumps(spec, sort_keys=True), json.dumps(dict(timed_shape), sort_keys=True),
+            str(warmup_n), str(iters_n), str(result_file),
+        ]
+        try:
+            proc = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout_s)
+        except subprocess.TimeoutExpired:
+            return _unavailable(f"profiler replay pass exceeded {timeout_s:.0f} s")
+        except OSError as exc:
+            return _unavailable(f"profiler replay pass could not start: {exc}")
+        driver_note = ""
+        if result_file.is_file():
+            try:
+                note = json.loads(result_file.read_text(encoding="utf-8"))
+                if int(note.get("rc", 0)) != 0:
+                    driver_note = (
+                        f"launch wrapper failed under profiling (rc={note.get('rc')}): "
+                        f"{str(note.get('reason', ''))[:200]}"
+                    )
+            except (OSError, ValueError):
+                driver_note = "profiler driver left an unreadable result file"
+        if proc.returncode != 0:
+            tail = " | ".join((proc.stderr or proc.stdout or "").strip().splitlines()[-3:])
+            extra = f"; {driver_note}" if driver_note else ""
+            return _unavailable(
+                f"profiler replay pass failed (exit {proc.returncode}): {tail[:300]}{extra}"
+            )
+        if driver_note:
+            return _unavailable(driver_note)
+        parsed = parse_l2_counter_output(proc.stdout, launches)
+        if not parsed["ok"]:
+            return _unavailable(parsed["reason"], parsed.get("kernel_instances"))
+        return _l2_report(
+            be, timed_shape, cache_control, status="ok", reason="ok",
+            l2_hit_sectors=parsed["l2_hit_sectors"],
+            l2_request_sectors=parsed["l2_request_sectors"],
+            l2_hit_rate_pct=parsed["l2_hit_rate_pct"],
+            wrapper_launches=launches,
+            kernel_instances=parsed["kernel_instances"],
+        )
+
+
 def run_benchmark(
     algo_id: str | None = None,
     submission_path: Path | None = None,
@@ -2827,6 +3069,8 @@ def run_benchmark(
     cache_dir: Path | None = None,
     jobs: int = 1,
     dram_counters: bool = False,
+    l2_counters: bool = False,
+    l2_cache_control: str = "all",
 ) -> dict[str, Any]:
     target_algo = algo_id or challenge_id
     if not target_algo:
@@ -3243,6 +3487,7 @@ def run_benchmark(
         "logical_gbps": gb_per_sec if logical_rate is not None else None,
         "physical_dram_bytes": None,
         "physical_dram_gbps": None,
+        "l2_hit_rate_pct": None,
         "speedup_x": round(speedup_vs_champ, 2),
         "gain_label": format_positive_gain(speedup_vs_champ),
         "speedup_vs_champion_x": round(speedup_vs_champ, 2),
@@ -3273,6 +3518,17 @@ def run_benchmark(
             effective_gb_s=gb_per_sec,
         )
         _apply_dram_report(result, report)
+    if l2_counters:
+        # L2 hit/request sectors come from their own profiler replay pass; the normal
+        # event-timed pass above is already finished and is never re-measured or altered.
+        wrapper_so = compile_info.get("so_path") if isinstance(compile_info, dict) and cuda_real_mode else None
+        l2_report = measure_l2_counters(
+            Path(wrapper_so) if wrapper_so else None,
+            spec,
+            dict(bench_shape_used or {}),
+            cache_control=l2_cache_control,
+        )
+        _apply_l2_report(result, l2_report)
     return result
 
 
@@ -3367,6 +3623,8 @@ def run_batch_benchmark(
     cache_dir: Path | None = None,
     jobs: int = 4,
     dram_counters: bool = False,
+    l2_counters: bool = False,
+    l2_cache_control: str = "all",
 ) -> dict[str, Any]:
     """Benchmark multiple algorithms sequentially on GPU using shared compilation cache & parallel builds."""
     t0 = time.perf_counter()
@@ -3388,6 +3646,8 @@ def run_batch_benchmark(
             cache_dir=cache_dir,
             jobs=jobs,
             dram_counters=dram_counters,
+            l2_counters=l2_counters,
+            l2_cache_control=l2_cache_control,
         )
         results.append(res)
     elapsed_s = round(time.perf_counter() - t0, 3)
@@ -3568,8 +3828,9 @@ def _run_remote_benchmark(
 
 def main(argv: list[str] | None = None) -> int:
     raw_argv = list(sys.argv[1:] if argv is None else argv)
-    if raw_argv[:1] == ["--dram-driver"]:
-        # Hidden in-target profiler entry (the ncu child); never a normal user flag.
+    if raw_argv[:1] in (["--dram-driver"], ["--l2-driver"]):
+        # Hidden in-target profiler entry (the ncu child, shared by both counter replay
+        # passes); never a normal user flag.
         return _dram_driver_main(raw_argv[1:])
     parser = argparse.ArgumentParser(description="Kernel Arena head-to-head benchmark & verifier")
     parser.add_argument("--list", action="store_true", help="List all registered arena algorithms and backends")
@@ -3610,6 +3871,17 @@ def main(argv: list[str] | None = None) -> int:
         "--dram-counters",
         action="store_true",
         help="Re-run the compiled launch wrapper as a separate replay pass under the hardware profiler (ncu) and report physical DRAM read/write bytes beside the effective GB/s",
+    )
+    parser.add_argument(
+        "--l2-counters",
+        action="store_true",
+        help="Re-run the compiled launch wrapper as a separate replay pass under the hardware profiler (ncu) and report measured L2 hit/request sectors with the aggregated hit rate beside the effective GB/s",
+    )
+    parser.add_argument(
+        "--l2-cache-control",
+        choices=("all", "none"),
+        default="all",
+        help="L2 replay scope: 'all' flushes caches before every replay (cold input runs), 'none' keeps caches warm across replays (steady-state reuse)",
     )
     parser.add_argument("--remote", default=None, help="Optional SSH host to sync & execute remotely")
     parser.add_argument("--remote-dir", default=os.environ.get("ARENA_REMOTE_DIR", "~/kernel-arena"), help="Remote workspace directory for --remote")
@@ -3693,6 +3965,8 @@ def main(argv: list[str] | None = None) -> int:
             cache_dir=cache_dir,
             jobs=args.jobs,
             dram_counters=args.dram_counters,
+            l2_counters=args.l2_counters,
+            l2_cache_control=args.l2_cache_control,
         )
         payload = json.dumps(batch_report, indent=2)
         if args.record:
@@ -3730,6 +4004,8 @@ def main(argv: list[str] | None = None) -> int:
             cache_dir=cache_dir,
             jobs=args.jobs,
             dram_counters=args.dram_counters,
+            l2_counters=args.l2_counters,
+            l2_cache_control=args.l2_cache_control,
         )
     else:
         runs: list[dict[str, Any]] = []
@@ -3745,6 +4021,8 @@ def main(argv: list[str] | None = None) -> int:
                 cache_dir=cache_dir,
                 jobs=args.jobs,
                 dram_counters=args.dram_counters,
+                l2_counters=args.l2_counters,
+                l2_cache_control=args.l2_cache_control,
             )
             runs.append(r)
         result = dict(runs[-1])
