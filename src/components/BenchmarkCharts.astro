@@ -1242,34 +1242,39 @@ const payload = JSON.stringify({ subs: cleanSubs, history: cleanHistory, backend
     host.innerHTML = list
       .map((c) => {
         const initials = escapeHtml(c.user.slice(0, 2).toUpperCase());
-        const bTags = Array.from(c.backends)
-          .map((bk) => `<span class="tag-history tnum">${escapeHtml(BACKEND_INFO[bk]?.label ?? bk)}</span>`)
-          .join("");
-        const mTags = Array.from(c.models)
+        const modelTags = Array.from(c.models)
           .sort()
-          .map((m) => `<span class="tag-model tnum">${escapeHtml(m)}</span>`)
-          .join("");
+          .map((m) => `<span class="tag-model tnum">${escapeHtml(m)}</span>`);
+        const backendTags = Array.from(c.backends)
+          .map((bk) => `<span class="tag-history tnum">${escapeHtml(BACKEND_INFO[bk]?.label ?? bk)}</span>`);
+        const allTags = [...modelTags, ...backendTags];
+        const MAX_TAGS = 6;
+        const shownTags = allTags.slice(0, MAX_TAGS).join("");
+        const extraCount = allTags.length - MAX_TAGS;
+        const allNames = escapeHtml([...Array.from(c.models).sort(), ...Array.from(c.backends).map((bk) => BACKEND_INFO[bk]?.label ?? bk)].join(", "));
+        const extraTag = extraCount > 0 ? `<span class="tag-history tnum" title="${allNames}">+${extraCount} more</span>` : "";
         return `
           <div class="contrib-profile-card">
             <div class="contrib-profile-top">
-              <div style="display:flex;align-items:center;gap:0.65rem;">
+              <div style="display:flex;align-items:center;gap:0.65rem;min-width:0;">
                 <div class="contrib-avatar-wrap" style="width:42px;height:42px;font-size:0.9rem;box-shadow:2px 2px 0 #111111;">
                   <span>${initials}</span>
                   <img src="https://github.com/${encodeURIComponent(c.user)}.png?size=96" alt="@${escapeHtml(c.user)}" width="42" height="42" loading="lazy" onerror="this.style.display='none'" />
                 </div>
-                <div>
-                  <a href="/contributor/${encodeURIComponent(c.user)}/" class="algo-title-link">@${escapeHtml(c.user)}</a>
+                <div style="min-width:0;">
+                  <a href="/contributor/${encodeURIComponent(c.user)}/" class="algo-title-link contrib-handle">@${escapeHtml(c.user)}</a>
                   <div class="tnum" style="font-size:0.72rem;color:var(--ink-subtle);">Latest: ${escapeHtml(c.latest)}</div>
                 </div>
               </div>
               <strong class="tnum speed-val">${formatSpeed(c.peak)}</strong>
             </div>
-            <div class="algo-subline">
+            <div class="contrib-stats-row">
               <span class="tag-sm121 tnum">${c.champs} champ</span>
               <span class="tag-history tnum">${c.runs} runs</span>
               <span class="tag-history tnum">${c.algos.size} kernels</span>
-              ${mTags}
-              ${bTags}
+            </div>
+            <div class="contrib-tags-row">
+              ${shownTags}${extraTag}
             </div>
             <div class="contrib-profile-actions">
               <a class="subpage-link-btn" href="/contributor/${encodeURIComponent(c.user)}/">Contributions Over Time &rarr;</a>
