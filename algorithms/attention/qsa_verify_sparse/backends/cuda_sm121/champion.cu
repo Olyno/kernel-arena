@@ -1,71 +1,21 @@
-// SM121 Challenger (`qsa_verify_pipe_overlap`) for attention/qsa_verify_sparse:
-// Fixes the prefetch timing bug in double-buffered sK[2]/sV[2]: hoists fetch_kv(g_tile + 1)
-// BEFORE QK^T/softmax/PV MMA so global float4 __ldg loads overlap Tensor Core execution,
-// keeping store_kv + single barrier at loop bottom. Also caches per-page sel_pages lookup.
+// SM121 Champion (`qsa_verify_sparse`) for attention/qsa_verify_sparse: tensor-core split
+// verify attention with double-buffered K/V prefetch. Split-state scratch is caller-owned:
+// kernels read/write stream-ordered workspace memory, never shared mutable device globals.
 #include <cuda_fp16.h>
 #include <cuda_runtime.h>
 #include <math.h>
 #include <stdint.h>
 
+#include "qsa_verify_sparse_helpers.cuh"
+
 namespace {
-
-static constexpr int kMaxSplits = 24;
-static constexpr int kMaxQSlots = 512;
-static constexpr int kMaxD = 256;
-
-__device__ float g_ver_m[kMaxQSlots * kMaxSplits];
-__device__ float g_ver_l[kMaxQSlots * kMaxSplits];
-__device__ float g_ver_o[kMaxQSlots * kMaxSplits * kMaxD];
-
-__device__ __forceinline__ unsigned vs_pack_h2(float a, float b) {
-    const __half2 h2 = __floats2half2_rn(a, b);
-    return *reinterpret_cast<const unsigned*>(&h2);
-}
-
-__device__ __forceinline__ float vs_ex2(float x) {
-    float y;
-    asm("ex2.approx.ftz.f32 %0, %1;\n" : "=f"(y) : "f"(x));
-    return y;
-}
-
-template <int D>
-__device__ __forceinline__ int vs_swz(int row, int col8) {
-    constexpr int kMask = ((D >> 3) >= 8) ? 7 : ((D >> 3) - 1);
-    return (col8 ^ (row & kMask)) << 3;
-}
-
-__device__ __forceinline__ void vs_ldmatrix_x4(
-    const __half* smem_ptr, unsigned& r0, unsigned& r1, unsigned& r2, unsigned& r3
-) {
-    const unsigned sa = static_cast<unsigned>(__cvta_generic_to_shared(smem_ptr));
-    asm volatile("ldmatrix.sync.aligned.m8n8.x4.shared.b16 {%0, %1, %2, %3}, [%4];\n"
-                 : "=r"(r0), "=r"(r1), "=r"(r2), "=r"(r3) : "r"(sa));
-}
-
-__device__ __forceinline__ void vs_ldmatrix_x4_trans(
-    const __half* smem_ptr, unsigned& r0, unsigned& r1, unsigned& r2, unsigned& r3
-) {
-    const unsigned sa = static_cast<unsigned>(__cvta_generic_to_shared(smem_ptr));
-    asm volatile("ldmatrix.sync.aligned.m8n8.x4.trans.shared.b16 {%0, %1, %2, %3}, [%4];\n"
-                 : "=r"(r0), "=r"(r1), "=r"(r2), "=r"(r3) : "r"(sa));
-}
-
-__device__ __forceinline__ void vs_mma_m16n8k16_f16(
-    float& d0, float& d1, float& d2, float& d3,
-    unsigned a0, unsigned a1, unsigned a2, unsigned a3,
-    unsigned b0, unsigned b1
-) {
-    asm volatile(
-        "mma.sync.aligned.m16n8k16.row.col.f32.f16.f16.f32 "
-        "{%0, %1, %2, %3}, {%4, %5, %6, %7}, {%8, %9}, {%0, %1, %2, %3};\n"
-        : "+f"(d0), "+f"(d1), "+f"(d2), "+f"(d3)
-        : "r"(a0), "r"(a1), "r"(a2), "r"(a3), "r"(b0), "r"(b1));
-}
 
 template <int D>
 __global__ void __launch_bounds__(256) qsa_verify_mma_qt8_overlap_kernel(
     int q_tokens, int Q_heads, int KV_heads, int page_tokens, int n_sel_pages,
     int gqa, int splits,
+    float* __restrict__ ws_m, float* __restrict__ ws_l, float* __restrict__ ws_o,
+    unsigned o_stride_f,
     const float* __restrict__ q,
     const float* __restrict__ k_pages,
     const float* __restrict__ v_pages,
@@ -151,10 +101,7 @@ __global__ void __launch_bounds__(256) qsa_verify_mma_qt8_overlap_kernel(
             v0 = __ldg(reinterpret_cast<const float4*>(v_pages + off + 0));
             v1 = __ldg(reinterpret_cast<const float4*>(v_pages + off + 4));
         } else {
-            k0 = make_float4(0.0f, 0.0f, 0.0f, 0.0f);
-            k1 = make_float4(0.0f, 0.0f, 0.0f, 0.0f);
-            v0 = make_float4(0.0f, 0.0f, 0.0f, 0.0f);
-            v1 = make_float4(0.0f, 0.0f, 0.0f, 0.0f);
+            k0 = k1 = v0 = v1 = make_float4(0.0f, 0.0f, 0.0f, 0.0f);
         }
     };
 
@@ -199,8 +146,8 @@ __global__ void __launch_bounds__(256) qsa_verify_mma_qt8_overlap_kernel(
 #pragma unroll
             for (int ks = 0; ks < K_SLICES; ++ks) {
                 unsigned kb0_a, kb1_a, kb0_b, kb1_b;
-                vs_ldmatrix_x4(&sK[cur][ldm_k_row][vs_swz<D>(ldm_k_row, ks * 2 + ldm_k_col8_off)],
-                               kb0_a, kb1_a, kb0_b, kb1_b);
+                vs_ldmatrix_x4<false>(&sK[cur][ldm_k_row][vs_swz<D>(ldm_k_row, ks * 2 + ldm_k_col8_off)],
+                                      kb0_a, kb1_a, kb0_b, kb1_b);
                 vs_mma_m16n8k16_f16(s0, s1, d2_u, d3_u,
                                     q_reg[ks][0], 0u, q_reg[ks][1], 0u, kb0_a, kb1_a);
                 vs_mma_m16n8k16_f16(s2, s3, d2b_u, d3b_u,
@@ -236,7 +183,7 @@ __global__ void __launch_bounds__(256) qsa_verify_mma_qt8_overlap_kernel(
                 o_acc[t][0] *= alpha; o_acc[t][1] *= alpha;
                 o_acc[t + 1][0] *= alpha; o_acc[t + 1][1] *= alpha;
                 unsigned vb0, vb1, vb2, vb3;
-                vs_ldmatrix_x4_trans(&sV[cur][ldm_v_row][vs_swz<D>(ldm_v_row, t + ldm_v_col8_off)],
+                vs_ldmatrix_x4<true>(&sV[cur][ldm_v_row][vs_swz<D>(ldm_v_row, t + ldm_v_col8_off)],
                                      vb0, vb1, vb2, vb3);
                 float tmp2 = 0.0f, tmp3 = 0.0f;
                 vs_mma_m16n8k16_f16(o_acc[t][0], o_acc[t][1], tmp2, tmp3,
@@ -264,12 +211,12 @@ __global__ void __launch_bounds__(256) qsa_verify_mma_qt8_overlap_kernel(
                 *reinterpret_cast<float2*>(op + d0) = make_float2(o_acc[t][0] * inv_l, o_acc[t][1] * inv_l);
             }
         } else {
-            const int slot = bh * kMaxSplits + sp;
+            const int slot = bh * splits + sp;
             if (tid4 == 0) {
-                g_ver_m[slot] = m_row;
-                g_ver_l[slot] = l_row;
+                ws_m[slot] = m_row;
+                ws_l[slot] = l_row;
             }
-            float* dst = g_ver_o + static_cast<size_t>(slot) * kMaxD;
+            float* dst = ws_o + static_cast<size_t>(slot) * o_stride_f;
 #pragma unroll
             for (int t = 0; t < T_TILES; ++t) {
                 const int d0 = t * 8 + tid4 * 2;
@@ -279,110 +226,75 @@ __global__ void __launch_bounds__(256) qsa_verify_mma_qt8_overlap_kernel(
     }
 }
 
-__global__ void __launch_bounds__(128) qsa_verify_combine_ex2_kernel(
-    int total_slots, int D, int splits, float* __restrict__ out
-) {
-    const int warp = static_cast<int>(threadIdx.x >> 5);
-    const int lane = static_cast<int>(threadIdx.x & 31u);
-    const int bh = static_cast<int>(blockIdx.x) * 4 + warp;
-    if (bh >= total_slots) return;
-    float gm = -1e30f;
-    for (int sp = 0; sp < splits; ++sp) {
-        const float l = g_ver_l[bh * kMaxSplits + sp];
-        if (l > 0.0f) gm = fmaxf(gm, g_ver_m[bh * kMaxSplits + sp]);
-    }
-    if ((D & 3) == 0 && (lane * 4) < D) {
-        float denom = 0.0f;
-        float4 o4 = make_float4(0.0f, 0.0f, 0.0f, 0.0f);
-        const int d = lane * 4;
-        for (int sp = 0; sp < splits; ++sp) {
-            const int slot = bh * kMaxSplits + sp;
-            const float l = g_ver_l[slot];
-            if (l > 0.0f) {
-                const float w = vs_ex2(g_ver_m[slot] - gm);
-                denom += l * w;
-                const float4 v4 = *reinterpret_cast<const float4*>(g_ver_o + static_cast<size_t>(slot) * kMaxD + d);
-                o4.x = fmaf(v4.x, w, o4.x);
-                o4.y = fmaf(v4.y, w, o4.y);
-                o4.z = fmaf(v4.z, w, o4.z);
-                o4.w = fmaf(v4.w, w, o4.w);
-            }
-        }
-        const float inv_d = (denom > 0.0f) ? __fdividef(1.0f, denom) : 0.0f;
-        *reinterpret_cast<float4*>(out + static_cast<size_t>(bh) * D + d) =
-            make_float4(o4.x * inv_d, o4.y * inv_d, o4.z * inv_d, o4.w * inv_d);
-        return;
-    }
-    const int vpl = (D + 31) >> 5;
-    if (D <= 0 || D > kMaxD || vpl > 8) return;
-    float denom = 0.0f;
-    float acc[8] = {0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f};
-    for (int sp = 0; sp < splits; ++sp) {
-        const int slot = bh * kMaxSplits + sp;
-        const float l = g_ver_l[slot];
-        if (l > 0.0f) {
-            const float w = vs_ex2(g_ver_m[slot] - gm);
-            denom += l * w;
-            const float* sp_o = g_ver_o + static_cast<size_t>(slot) * kMaxD;
-            for (int i = 0; i < vpl; ++i) {
-                const int d = lane + i * 32;
-                if (d < D) acc[i] = fmaf(sp_o[d], w, acc[i]);
-            }
-        }
-    }
-    const float inv_d = (denom > 0.0f) ? __fdividef(1.0f, denom) : 0.0f;
-    float* op = out + static_cast<size_t>(bh) * D;
-    for (int i = 0; i < vpl; ++i) {
-        const int d = lane + i * 32;
-        if (d < D) op[d] = acc[i] * inv_d;
-    }
-}
-
-__global__ void __launch_bounds__(128, 2) qsa_verify_fallback_kernel(
+void vs_launch_core(
     int q_tokens, int Q_heads, int KV_heads, int D, int page_tokens, int n_sel_pages,
-    const float* __restrict__ q,
-    const float* __restrict__ k_pages,
-    const float* __restrict__ v_pages,
-    const int32_t* __restrict__ sel_pages,
-    float* __restrict__ out
+    const float* q, const float* k_pages, const float* v_pages, const int32_t* sel_pages,
+    float* out, void* ws, cudaStream_t stream
 ) {
-    const int qt = static_cast<int>(blockIdx.x);
-    const int qh = static_cast<int>(blockIdx.y);
-    const int lane = static_cast<int>(threadIdx.x & 31u);
-    if (qt >= q_tokens || qh >= Q_heads) return;
-    const int vpl = (D + 31) >> 5;
-    if (D <= 0 || D > kMaxD || KV_heads <= 0 || Q_heads < KV_heads || page_tokens <= 0 || vpl > 8) return;
-    const int kvh = qh / (Q_heads / KV_heads);
-    const float scale = rsqrtf(static_cast<float>(D));
-    const float* qp = q + (static_cast<size_t>(qt) * Q_heads + qh) * D;
-    const size_t page_kv_stride = static_cast<size_t>(KV_heads) * page_tokens * D;
-    float qv[8] = {0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f};
-    float acc[8] = {0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f};
-    for (int i = 0; i < vpl; ++i) { const int d = lane + i * 32; if (d < D) qv[i] = qp[d]; }
-    float m = -1e30f, l = 0.0f;
-    for (int sp = 0; sp < n_sel_pages; ++sp) {
-        const int pg = sel_pages[kvh * n_sel_pages + sp];
-        const size_t pg_base = static_cast<size_t>(pg) * page_kv_stride + static_cast<size_t>(kvh) * page_tokens * D;
-        for (int pt = 0; pt < page_tokens; ++pt) {
-            const size_t tok_off = pg_base + static_cast<size_t>(pt) * D;
-            float dot = 0.0f;
-            for (int i = 0; i < vpl; ++i) { const int d = lane + i * 32; if (d < D) dot += qv[i] * k_pages[tok_off + d]; }
-#pragma unroll
-            for (int off = 16; off > 0; off >>= 1) dot += __shfl_xor_sync(0xffffffffu, dot, off);
-            const float sc = dot * scale;
-            const float m_new = fmaxf(m, sc);
-            const float alpha = (l > 0.0f) ? expf(m - m_new) : 0.0f;
-            const float p = expf(sc - m_new);
-            l = l * alpha + p; m = m_new;
-            for (int i = 0; i < vpl; ++i) { const int d = lane + i * 32; if (d < D) acc[i] = acc[i] * alpha + p * v_pages[tok_off + d]; }
+    if (KV_heads <= 0 || Q_heads < KV_heads || (Q_heads % KV_heads) != 0) return;  // invalid grouped-query geometry
+    const int gqa = Q_heads / KV_heads;
+    const int total_slots = q_tokens * Q_heads;
+    const bool aligned16 = ((((uintptr_t)q | (uintptr_t)k_pages | (uintptr_t)v_pages) & 15u) == 0u);
+    if ((D == 128 || D == 32) && q_tokens <= 8 && gqa <= 8 && total_slots <= kMaxQSlots && aligned16) {
+        const int splits = vs_pick_splits(page_tokens, n_sel_pages);
+        float* ws_m = static_cast<float*>(ws);
+        float* ws_l = nullptr;
+        float* ws_o = nullptr;
+        unsigned o_stride_f = 0u;
+        if (splits > 1) {
+            const unsigned long long ml = vs_align_up(
+                static_cast<unsigned long long>(total_slots) * static_cast<unsigned long long>(splits) * 4ull,
+                kVsAlign);
+            ws_l = reinterpret_cast<float*>(static_cast<unsigned char*>(ws) + ml);
+            ws_o = reinterpret_cast<float*>(static_cast<unsigned char*>(ws) + 2ull * ml);
+            o_stride_f = static_cast<unsigned>((D + 3) & ~3);
         }
+        dim3 grid(splits, KV_heads);
+        if (D == 128) {
+            qsa_verify_mma_qt8_overlap_kernel<128><<<grid, 256, 0, stream>>>(
+                q_tokens, Q_heads, KV_heads, page_tokens, n_sel_pages, gqa, splits,
+                ws_m, ws_l, ws_o, o_stride_f, q, k_pages, v_pages, sel_pages, out);
+        } else {
+            qsa_verify_mma_qt8_overlap_kernel<32><<<grid, 256, 0, stream>>>(
+                q_tokens, Q_heads, KV_heads, page_tokens, n_sel_pages, gqa, splits,
+                ws_m, ws_l, ws_o, o_stride_f, q, k_pages, v_pages, sel_pages, out);
+        }
+        if (splits > 1) {
+            qsa_verify_combine_ex2_kernel<<<(total_slots + 3) >> 2, 128, 0, stream>>>(
+                total_slots, D, splits, o_stride_f, ws_m, ws_l, ws_o, out);
+        }
+    } else {
+        qsa_verify_fallback_kernel<<<dim3(q_tokens, Q_heads), 32, 0, stream>>>(
+            q_tokens, Q_heads, KV_heads, D, page_tokens, n_sel_pages, q, k_pages, v_pages, sel_pages, out);
     }
-    const float inv_l = (l > 0.0f) ? (1.0f / l) : 0.0f;
-    float* op = out + (static_cast<size_t>(qt) * Q_heads + qh) * D;
-    for (int i = 0; i < vpl; ++i) { const int d = lane + i * 32; if (d < D) op[d] = acc[i] * inv_l; }
 }
 
 }  // namespace
+
+extern "C" unsigned long long qsa_verify_sparse_cuda_scratch_bytes(
+    int q_tokens, int Q_heads, int KV_heads, int D, int page_tokens, int n_sel_pages
+) {
+    if (KV_heads <= 0 || Q_heads < KV_heads || (Q_heads % KV_heads) != 0) return 0ull;
+    if ((D != 128 && D != 32) || q_tokens <= 0 || q_tokens > 8) return 0ull;
+    if (Q_heads / KV_heads > 8) return 0ull;
+    const int total_slots = q_tokens * Q_heads;
+    if (total_slots > kMaxQSlots) return 0ull;
+    return vs_scratch_bytes_pure(total_slots, vs_pick_splits(page_tokens, n_sel_pages), D, kVsAlign);
+}
+
+extern "C" void qsa_verify_sparse_cuda_launch_ws(
+    int q_tokens, int Q_heads, int KV_heads, int D, int n_pages, int page_tokens, int n_sel_pages,
+    const float* q, const float* k_pages, const float* v_pages, const int32_t* sel_pages,
+    float* out, void* ws, unsigned long long ws_bytes, cudaStream_t stream
+) {
+    (void)n_pages;
+    const unsigned long long need = qsa_verify_sparse_cuda_scratch_bytes(q_tokens, Q_heads, KV_heads, D, page_tokens, n_sel_pages);
+    const uintptr_t addr = reinterpret_cast<uintptr_t>(ws);
+    if (need > 0ull && (ws == nullptr || (addr & (kVsAlign - 1ull)) != 0ull || ws_bytes < need)) {
+        return;  // caller-owned workspace contract unsatisfied for this geometry
+    }
+    vs_launch_core(q_tokens, Q_heads, KV_heads, D, page_tokens, n_sel_pages, q, k_pages, v_pages, sel_pages, out, ws, stream);
+}
 
 extern "C" void qsa_verify_sparse_cuda_launch(
     int q_tokens, int Q_heads, int KV_heads, int D, int n_pages, int page_tokens, int n_sel_pages,
@@ -390,34 +302,12 @@ extern "C" void qsa_verify_sparse_cuda_launch(
     float* out, cudaStream_t stream
 ) {
     (void)n_pages;
-    if (KV_heads <= 0 || Q_heads < KV_heads || (Q_heads % KV_heads) != 0) return;  // invalid grouped-query geometry
-    const int gqa = Q_heads / KV_heads;
-    const int total_slots = q_tokens * Q_heads;
-    const bool aligned16 = ((((uintptr_t)q | (uintptr_t)k_pages | (uintptr_t)v_pages) & 15u) == 0u);
-    if ((D == 128 || D == 32) && q_tokens <= 8 && gqa <= 8 && total_slots <= kMaxQSlots && aligned16) {
-        const int tiles_per_page = (page_tokens + 15) >> 4;
-        const int total_all_tiles = n_sel_pages * tiles_per_page;
-        int splits = (total_all_tiles >= 24) ? 12 : total_all_tiles;
-        if (splits > kMaxSplits) splits = kMaxSplits;
-        if (splits < 1) splits = 1;
-        dim3 grid(splits, KV_heads);
-        if (D == 128) {
-            qsa_verify_mma_qt8_overlap_kernel<128><<<grid, 256, 0, stream>>>(
-                q_tokens, Q_heads, KV_heads, page_tokens, n_sel_pages, gqa, splits,
-                q, k_pages, v_pages, sel_pages, out
-            );
-        } else {
-            qsa_verify_mma_qt8_overlap_kernel<32><<<grid, 256, 0, stream>>>(
-                q_tokens, Q_heads, KV_heads, page_tokens, n_sel_pages, gqa, splits,
-                q, k_pages, v_pages, sel_pages, out
-            );
-        }
-        if (splits > 1) {
-            qsa_verify_combine_ex2_kernel<<<(total_slots + 3) >> 2, 128, 0, stream>>>(total_slots, D, splits, out);
-        }
-    } else {
-        qsa_verify_fallback_kernel<<<dim3(q_tokens, Q_heads), 32, 0, stream>>>(
-            q_tokens, Q_heads, KV_heads, D, page_tokens, n_sel_pages, q, k_pages, v_pages, sel_pages, out
-        );
+    void* ws = nullptr;
+    const unsigned long long need = qsa_verify_sparse_cuda_scratch_bytes(q_tokens, Q_heads, KV_heads, D, page_tokens, n_sel_pages);
+    if (need > 0ull) {
+        // stream-ordered private scratch: capture-safe, no shared mutable registry, no cross-stream lock
+        if (cudaMallocAsync(&ws, static_cast<size_t>(need), stream) != cudaSuccess) return;
     }
+    vs_launch_core(q_tokens, Q_heads, KV_heads, D, page_tokens, n_sel_pages, q, k_pages, v_pages, sel_pages, out, ws, stream);
+    if (need > 0ull) (void)cudaFreeAsync(ws, stream);
 }
