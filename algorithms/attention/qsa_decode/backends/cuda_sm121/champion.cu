@@ -1,80 +1,20 @@
-// SM121 Challenger (`qsa_decode_bal12_ca`) for attention/qsa_decode:
-// Exact 48-CTA wave (splits=12 x 4 KV_heads = 1 CTA/SM across all 48 SMs), eliminating the
-// 64-CTA 2nd-wave tail; 16-token balanced partition + cp.async.ca + __launch_bounds__(32) combine.
+// SM121 Challenger (`qsa_decode_bal12_ca`) for attention/qsa_decode: exact 48-CTA wave
+// (splits=12 x 4 KV_heads = 1 CTA/SM across all 48 SMs, no 2nd-wave tail); 16-token balanced
+// partition + cp.async.ca + __launch_bounds__(32) combine. Split state is caller-owned: partials
+// and the completion counter live in a stream-ordered workspace sized by geometry, never in shared globals.
 #include <cuda_fp16.h>
 #include <cuda_runtime.h>
-#include <math.h>
 #include <stdint.h>
 
+#include "qsa_decode_helpers.cuh"
+
 namespace {
-
-static constexpr int kMaxSplits = 32;
-static constexpr int kMaxTotalHeads = 128;
-static constexpr int kMaxHeadDim = 256;
-
-__device__ float g_dec_m[kMaxTotalHeads * kMaxSplits];
-__device__ float g_dec_l[kMaxTotalHeads * kMaxSplits];
-__device__ float g_dec_o[kMaxTotalHeads * kMaxSplits * kMaxHeadDim];
-__device__ int g_dec_done[kMaxTotalHeads];
-
-__device__ __forceinline__ unsigned qd_pack_h2(float a, float b) {
-    const __half2 h2 = __floats2half2_rn(a, b);
-    return *reinterpret_cast<const unsigned*>(&h2);
-}
-
-__device__ __forceinline__ unsigned qd_i8x2_to_h2(uint16_t packed) {
-    const unsigned u = static_cast<unsigned>(packed) ^ 0x8080u;
-    const unsigned biased = __byte_perm(u, 0x64006400u, 0x7150u);
-    const unsigned bias = 0x64806480u;
-    const __half2 res = __hsub2(*reinterpret_cast<const __half2*>(&biased),
-                                *reinterpret_cast<const __half2*>(&bias));
-    return *reinterpret_cast<const unsigned*>(&res);
-}
-
-__device__ __forceinline__ float qd_ex2(float x) {
-    float y;
-    asm("ex2.approx.ftz.f32 %0, %1;\n" : "=f"(y) : "f"(x));
-    return y;
-}
-
-__device__ __forceinline__ void qd_cp16_ca(void* dst, const void* src) {
-    asm volatile("cp.async.ca.shared.global [%0], [%1], 16;\n" ::
-                     "r"(static_cast<unsigned>(__cvta_generic_to_shared(dst))), "l"(src));
-}
-
-__device__ __forceinline__ void qd_cp_commit() {
-    asm volatile("cp.async.commit_group;\n" ::);
-}
-
-template <int N>
-__device__ __forceinline__ void qd_cp_wait() {
-    asm volatile("cp.async.wait_group %0;\n" ::"n"(N));
-}
-
-__device__ __forceinline__ void qd_mma_m16n8k16_f16(
-    float& d0, float& d1, float& d2, float& d3,
-    unsigned a0, unsigned a1, unsigned a2, unsigned a3,
-    unsigned b0, unsigned b1
-) {
-    asm volatile(
-        "mma.sync.aligned.m16n8k16.row.col.f32.f16.f16.f32 "
-        "{%0, %1, %2, %3}, {%4, %5, %6, %7}, {%8, %9}, {%0, %1, %2, %3};\n"
-        : "+f"(d0), "+f"(d1), "+f"(d2), "+f"(d3)
-        : "r"(a0), "r"(a1), "r"(a2), "r"(a3), "r"(b0), "r"(b1));
-}
-
-template <int D>
-__device__ __forceinline__ int qd_swz_d(int row, int d) {
-    if constexpr (D == 128) {
-        return d ^ ((row & 7) << 4);
-    } else {
-        return d ^ ((row & 1) << 4);
-    }
-}
 
 template <int D>
 __global__ void __launch_bounds__(256) qsa_decode_mma_int8_kernel(
     int B, int Q_heads, int KV_heads, int seq_len, int gqa, int splits,
+    float* __restrict__ ws_m, float* __restrict__ ws_l, float* __restrict__ ws_o,
+    int* __restrict__ ws_done, unsigned o_stride_f,
     const float* __restrict__ q,
     const int8_t* __restrict__ k_q,
     const int8_t* __restrict__ v_q,
@@ -300,12 +240,12 @@ __global__ void __launch_bounds__(256) qsa_decode_mma_int8_kernel(
 #pragma unroll
             for (int i = 0; i < VPL; ++i) op[lane + i * 32] = go[i] * inv_l;
         } else {
-            const int slot = bh * kMaxSplits + sp;
-            if (lane == 0) {
-                g_dec_m[slot] = gm;
-                g_dec_l[slot] = gl;
+            const int slot = bh * splits + sp;
+            if (tid4 == 0) {
+                ws_m[slot] = gm;
+                ws_l[slot] = gl;
             }
-            float* dst = g_dec_o + static_cast<size_t>(slot) * kMaxHeadDim;
+            float* dst = ws_o + static_cast<size_t>(slot) * o_stride_f;
 #pragma unroll
             for (int i = 0; i < VPL; ++i) dst[lane + i * 32] = go[i];
         }
@@ -315,34 +255,34 @@ __global__ void __launch_bounds__(256) qsa_decode_mma_int8_kernel(
     __syncthreads();
     __threadfence();
     if (tid_all == 0) {
-        const int done = atomicAdd(&g_dec_done[kv_base], 1) + 1;
+        const int done = atomicAdd(&ws_done[kv_base], 1) + 1;
         sh_is_last = (done == splits) ? 1 : 0;
     }
     __syncthreads();
     if (!sh_is_last) return;
 
-    if (tid_all == 0) g_dec_done[kv_base] = 0;
+    if (tid_all == 0) ws_done[kv_base] = 0;  // self-resetting completion counter
 
     if (warp < gqa) {
         const int qh = kvh * gqa + warp;
         const int bh = b * Q_heads + qh;
         float row_gm = -1e30f;
         for (int s_i = 0; s_i < splits; ++s_i) {
-            const float l = g_dec_l[bh * kMaxSplits + s_i];
-            if (l > 0.0f) row_gm = fmaxf(row_gm, g_dec_m[bh * kMaxSplits + s_i]);
+            const float l = ws_l[bh * splits + s_i];
+            if (l > 0.0f) row_gm = fmaxf(row_gm, ws_m[bh * splits + s_i]);
         }
         if ((D & 3) == 0 && (lane * 4) < D) {
             float denom = 0.0f;
             float4 o4 = make_float4(0.0f, 0.0f, 0.0f, 0.0f);
             const int d = lane * 4;
             for (int s_i = 0; s_i < splits; ++s_i) {
-                const int slot = bh * kMaxSplits + s_i;
-                const float l = g_dec_l[slot];
+                const int slot = bh * splits + s_i;
+                const float l = ws_l[slot];
                 if (l > 0.0f) {
-                    const float w = qd_ex2(g_dec_m[slot] - row_gm);
+                    const float w = qd_ex2(ws_m[slot] - row_gm);
                     denom += l * w;
                     const float4 v4 = *reinterpret_cast<const float4*>(
-                        g_dec_o + static_cast<size_t>(slot) * kMaxHeadDim + d);
+                        ws_o + static_cast<size_t>(slot) * o_stride_f + d);
                     o4.x = fmaf(v4.x, w, o4.x);
                     o4.y = fmaf(v4.y, w, o4.y);
                     o4.z = fmaf(v4.z, w, o4.z);
@@ -358,12 +298,12 @@ __global__ void __launch_bounds__(256) qsa_decode_mma_int8_kernel(
 #pragma unroll
             for (int i = 0; i < VPL; ++i) o_comb[i] = 0.0f;
             for (int s_i = 0; s_i < splits; ++s_i) {
-                const int slot = bh * kMaxSplits + s_i;
-                const float l = g_dec_l[slot];
+                const int slot = bh * splits + s_i;
+                const float l = ws_l[slot];
                 if (l > 0.0f) {
-                    const float w = qd_ex2(g_dec_m[slot] - row_gm);
+                    const float w = qd_ex2(ws_m[slot] - row_gm);
                     denom += l * w;
-                    const float* sp_o = g_dec_o + static_cast<size_t>(slot) * kMaxHeadDim;
+                    const float* sp_o = ws_o + static_cast<size_t>(slot) * o_stride_f;
 #pragma unroll
                     for (int i = 0; i < VPL; ++i) o_comb[i] = fmaf(sp_o[lane + i * 32], w, o_comb[i]);
                 }
@@ -376,115 +316,71 @@ __global__ void __launch_bounds__(256) qsa_decode_mma_int8_kernel(
     }
 }
 
-__global__ void __launch_bounds__(32) qsa_decode_combine_ex2_kernel(
-    int total_bh, int D, int splits, float* __restrict__ out
-) {
-    const int bh = static_cast<int>(blockIdx.x);
-    const int lane = static_cast<int>(threadIdx.x & 31u);
-    if (bh >= total_bh) return;
-    float gm = -1e30f;
-    for (int sp = 0; sp < splits; ++sp) {
-        const float l = g_dec_l[bh * kMaxSplits + sp];
-        if (l > 0.0f) gm = fmaxf(gm, g_dec_m[bh * kMaxSplits + sp]);
-    }
-    if ((D & 3) == 0 && (lane * 4) < D) {
-        float denom = 0.0f;
-        float4 o4 = make_float4(0.0f, 0.0f, 0.0f, 0.0f);
-        const int d = lane * 4;
-        for (int sp = 0; sp < splits; ++sp) {
-            const int slot = bh * kMaxSplits + sp;
-            const float l = g_dec_l[slot];
-            if (l > 0.0f) {
-                const float w = qd_ex2(g_dec_m[slot] - gm);
-                denom += l * w;
-                const float4 v4 = *reinterpret_cast<const float4*>(g_dec_o + static_cast<size_t>(slot) * kMaxHeadDim + d);
-                o4.x = fmaf(v4.x, w, o4.x);
-                o4.y = fmaf(v4.y, w, o4.y);
-                o4.z = fmaf(v4.z, w, o4.z);
-                o4.w = fmaf(v4.w, w, o4.w);
-            }
-        }
-        const float inv_d = (denom > 0.0f) ? __fdividef(1.0f, denom) : 0.0f;
-        *reinterpret_cast<float4*>(out + static_cast<size_t>(bh) * D + d) =
-            make_float4(o4.x * inv_d, o4.y * inv_d, o4.z * inv_d, o4.w * inv_d);
-        return;
-    }
-    const int vpl = (D + 31) >> 5;
-    if (D <= 0 || D > kMaxHeadDim || vpl > 8) return;
-    float denom = 0.0f;
-    float o_acc[8] = {0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f};
-    for (int sp = 0; sp < splits; ++sp) {
-        const int slot = bh * kMaxSplits + sp;
-        const float l = g_dec_l[slot];
-        if (l > 0.0f) {
-            const float w = qd_ex2(g_dec_m[slot] - gm);
-            denom += l * w;
-            const float* sp_o = g_dec_o + static_cast<size_t>(slot) * kMaxHeadDim;
-            for (int i = 0; i < vpl; ++i) {
-                const int d = lane + i * 32;
-                if (d < D) o_acc[i] = fmaf(sp_o[d], w, o_acc[i]);
-            }
-        }
-    }
-    const float inv_d = (denom > 0.0f) ? __fdividef(1.0f, denom) : 0.0f;
-    float* op = out + static_cast<size_t>(bh) * D;
-    for (int i = 0; i < vpl; ++i) {
-        const int d = lane + i * 32;
-        if (d < D) op[d] = o_acc[i] * inv_d;
-    }
-}
-
-__global__ void __launch_bounds__(128, 4) qsa_decode_fallback_kernel(
+void qd_launch_core(
     int B, int Q_heads, int KV_heads, int D, int seq_len,
-    const float* __restrict__ q,
-    const int8_t* __restrict__ k_q,
-    const int8_t* __restrict__ v_q,
-    const float* __restrict__ k_scale,
-    const float* __restrict__ v_scale,
-    float* __restrict__ out
+    const float* q, const int8_t* k_q, const int8_t* v_q,
+    const float* k_scale, const float* v_scale, float* out,
+    void* ws, cudaStream_t stream
 ) {
-    const int bh = static_cast<int>(blockIdx.x);
-    const int b = bh / Q_heads;
-    const int qh = bh % Q_heads;
-    if (b >= B) return;
-    const int lane = static_cast<int>(threadIdx.x & 31u);
-    const int vpl = (D + 31) >> 5;
-    if (D <= 0 || D > kMaxHeadDim || KV_heads <= 0 || Q_heads < KV_heads || vpl > 8) return;
+    if (KV_heads <= 0 || Q_heads < KV_heads || (Q_heads % KV_heads) != 0) return;  // invalid grouped-query geometry
     const int gqa = Q_heads / KV_heads;
-    const int kvh = qh / gqa;
-    const float inv_sqrt_d = rsqrtf(static_cast<float>(D));
-    const float* q_ptr = q + static_cast<size_t>(bh) * D;
-    const int kv_base = b * KV_heads + kvh;
-    float qv[8] = {0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f};
-    float acc[8] = {0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f};
-    for (int i = 0; i < vpl; ++i) { const int d = lane + i * 32; if (d < D) qv[i] = q_ptr[d]; }
-    float m = -1e30f, s = 0.0f;
-    for (int t = 0; t < seq_len; ++t) {
-        const int s_idx = kv_base * seq_len + t;
-        const float ks = k_scale[s_idx], vs = v_scale[s_idx];
-        float dot = 0.0f;
-        for (int i = 0; i < vpl; ++i) {
-            const int d = lane + i * 32;
-            if (d < D) dot += qv[i] * static_cast<float>(k_q[static_cast<size_t>(s_idx) * D + d]);
+    const int total_bh = B * Q_heads;
+    const bool aligned16 = ((((uintptr_t)q | (uintptr_t)k_q | (uintptr_t)v_q) & 15u) == 0u);
+    if ((D == 128 || D == 32) && gqa <= 8 && total_bh <= kMaxTotalHeads && aligned16) {
+        const int splits = qd_pick_splits(seq_len);
+        float* ws_m = nullptr; float* ws_l = nullptr; float* ws_o = nullptr; int* ws_done = nullptr;
+        unsigned o_stride_f = 0u;
+        if (splits > 1) {
+            unsigned char* base = static_cast<unsigned char*>(ws);
+            const unsigned long long n = static_cast<unsigned long long>(total_bh) * static_cast<unsigned long long>(splits);
+            const unsigned long long ml = qd_align_up(n * 4ull, kQdAlign);
+            o_stride_f = static_cast<unsigned>((D + 3) & ~3);
+            ws_m = reinterpret_cast<float*>(base);
+            ws_l = reinterpret_cast<float*>(base + ml);
+            ws_o = reinterpret_cast<float*>(base + 2ull * ml);
+            ws_done = reinterpret_cast<int*>(base + qd_align_up(2ull * ml + n * o_stride_f * 4ull, kQdAlign));
+            cudaMemsetAsync(ws_done, 0, static_cast<size_t>(B) * static_cast<size_t>(KV_heads) * sizeof(int), stream);
         }
-#pragma unroll
-        for (int off = 16; off > 0; off >>= 1) dot += __shfl_xor_sync(0xffffffffu, dot, off);
-        const float sc = dot * ks * inv_sqrt_d;
-        const float m_new = fmaxf(m, sc);
-        const float alpha = (s > 0.0f) ? expf(m - m_new) : 0.0f;
-        const float p = expf(sc - m_new);
-        s = s * alpha + p; m = m_new;
-        for (int i = 0; i < vpl; ++i) {
-            const int d = lane + i * 32;
-            if (d < D) acc[i] = acc[i] * alpha + p * (static_cast<float>(v_q[static_cast<size_t>(s_idx) * D + d]) * vs);
+        dim3 grid(splits, KV_heads, B);
+        if (D == 128) {
+            qsa_decode_mma_int8_kernel<128><<<grid, 256, 0, stream>>>(
+                B, Q_heads, KV_heads, seq_len, gqa, splits, ws_m, ws_l, ws_o, ws_done, o_stride_f,
+                q, k_q, v_q, k_scale, v_scale, out);
+        } else {
+            qsa_decode_mma_int8_kernel<32><<<grid, 256, 0, stream>>>(
+                B, Q_heads, KV_heads, seq_len, gqa, splits, ws_m, ws_l, ws_o, ws_done, o_stride_f, q, k_q, v_q,
+                k_scale, v_scale, out);
         }
+    } else {
+        qsa_decode_fallback_kernel<<<total_bh, 32, 0, stream>>>(
+            B, Q_heads, KV_heads, D, seq_len, q, k_q, v_q, k_scale, v_scale, out
+        );
     }
-    const float inv_s = (s > 0.0f) ? (1.0f / s) : 0.0f;
-    float* o_ptr = out + static_cast<size_t>(bh) * D;
-    for (int i = 0; i < vpl; ++i) { const int d = lane + i * 32; if (d < D) o_ptr[d] = acc[i] * inv_s; }
 }
 
 }  // namespace
+
+extern "C" unsigned long long qsa_decode_cuda_scratch_bytes(int B, int Q_heads, int KV_heads, int D, int seq_len) {
+    if (KV_heads <= 0 || Q_heads < KV_heads || (Q_heads % KV_heads) != 0) return 0ull;
+    if ((D != 128 && D != 32) || B <= 0 || Q_heads <= 0 || Q_heads / KV_heads > 8) return 0ull;
+    const int total_bh = B * Q_heads;
+    if (total_bh > kMaxTotalHeads) return 0ull;
+    return qd_scratch_bytes_pure(total_bh, qd_pick_splits(seq_len), D, B * KV_heads, kQdAlign);
+}
+
+extern "C" void qsa_decode_cuda_launch_ws(
+    int B, int Q_heads, int KV_heads, int D, int seq_len,
+    const float* q, const int8_t* k_q, const int8_t* v_q,
+    const float* k_scale, const float* v_scale, float* out,
+    void* ws, unsigned long long ws_bytes, cudaStream_t stream
+) {
+    const unsigned long long need = qsa_decode_cuda_scratch_bytes(B, Q_heads, KV_heads, D, seq_len);
+    const uintptr_t addr = reinterpret_cast<uintptr_t>(ws);
+    if (need > 0ull && (ws == nullptr || (addr & (kQdAlign - 1ull)) != 0ull || ws_bytes < need)) {
+        return;  // caller-owned workspace contract unsatisfied for this geometry
+    }
+    qd_launch_core(B, Q_heads, KV_heads, D, seq_len, q, k_q, v_q, k_scale, v_scale, out, ws, stream);
+}
 
 extern "C" void qsa_decode_cuda_launch(
     int B, int Q_heads, int KV_heads, int D, int seq_len,
@@ -492,32 +388,12 @@ extern "C" void qsa_decode_cuda_launch(
     const float* k_scale, const float* v_scale, float* out,
     cudaStream_t stream
 ) {
-    if (KV_heads <= 0 || Q_heads < KV_heads || (Q_heads % KV_heads) != 0) return;  // invalid grouped-query geometry
-    const int gqa = Q_heads / KV_heads;
-    const int total_bh = B * Q_heads;
-    const bool aligned16 = ((((uintptr_t)q | (uintptr_t)k_q | (uintptr_t)v_q) & 15u) == 0u);
-    if ((D == 128 || D == 32) && gqa <= 8 && total_bh <= kMaxTotalHeads && aligned16) {
-        int splits = 1;
-        if (seq_len >= 1024) {
-            const int max_tiles = (seq_len + 15) >> 4;
-            splits = (max_tiles >= 12) ? 12 : max_tiles;
-            if (splits < 1) splits = 1;
-        } else if (seq_len >= 256) {
-            splits = 8;
-        }
-        dim3 grid(splits, KV_heads, B);
-        if (D == 128) {
-            qsa_decode_mma_int8_kernel<128><<<grid, 256, 0, stream>>>(
-                B, Q_heads, KV_heads, seq_len, gqa, splits, q, k_q, v_q, k_scale, v_scale, out
-            );
-        } else {
-            qsa_decode_mma_int8_kernel<32><<<grid, 256, 0, stream>>>(
-                B, Q_heads, KV_heads, seq_len, gqa, splits, q, k_q, v_q, k_scale, v_scale, out
-            );
-        }
-    } else {
-        qsa_decode_fallback_kernel<<<total_bh, 32, 0, stream>>>(
-            B, Q_heads, KV_heads, D, seq_len, q, k_q, v_q, k_scale, v_scale, out
-        );
+    void* ws = nullptr;
+    const unsigned long long need = qsa_decode_cuda_scratch_bytes(B, Q_heads, KV_heads, D, seq_len);
+    if (need > 0ull) {
+        // stream-ordered private scratch: capture-safe, no shared mutable registry, no cross-stream lock
+        if (cudaMallocAsync(&ws, static_cast<size_t>(need), stream) != cudaSuccess) return;
     }
+    qd_launch_core(B, Q_heads, KV_heads, D, seq_len, q, k_q, v_q, k_scale, v_scale, out, ws, stream);
+    if (need > 0ull) (void)cudaFreeAsync(ws, stream);
 }
