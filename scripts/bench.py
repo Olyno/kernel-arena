@@ -14,9 +14,11 @@ import argparse
 import array
 import ast
 from concurrent.futures import ThreadPoolExecutor
+import csv
 import ctypes
 import hashlib
 import inspect
+import io
 import json
 import math
 import os
@@ -2474,12 +2476,342 @@ def _load_or_run_oracle(
     )
     oracle_in = oracle_prep(inputs)
     oracle_us, ref_out = measure_median_us(oracle_run, oracle_in, warmup=warmup, iters=iters)
+    ref_arr = array.array("f", ref_out) if not isinstance(ref_out, array.array) else ref_out
     if oracle_cache_json is not None and oracle_cache_bin is not None:
-        ref_arr = array.array("f", ref_out) if not isinstance(ref_out, array.array) else ref_out
         _atomic_write_bytes(oracle_cache_bin, ref_arr.tobytes())
         _atomic_write_text(oracle_cache_json, json.dumps({"oracle_us": float(oracle_us)}))
-        return float(oracle_us), ref_arr
-    return float(oracle_us), ref_out
+    return float(oracle_us), ref_arr
+
+
+# ---------------------------------------------------------------------------
+# Physical DRAM counter pass (optional; fully separate from CUDA-event timing)
+#
+# `--dram-counters` re-runs the compiled launch wrapper as its own replay pass under
+# the platform hardware profiler (Nsight Compute / CUPTI) and reports the physically
+# measured DRAM read/write bytes per invocation alongside the effective (logical)
+# GB/s of the normal timing pass. The normal timing pass is never profiled and never
+# altered. Physical traffic is NEVER inferred from logical tensor sizes: when counters
+# are unsupported or unavailable the report says `status="unavailable"` with `None`
+# byte counts -- never a zero and never an estimate.
+# ---------------------------------------------------------------------------
+
+DRAM_NCU_METRICS = (
+    "dram__bytes_read.sum",
+    "dram__bytes_write.sum",
+    "gpu__time_duration.sum",
+)
+DRAM_BYTE_METRICS = DRAM_NCU_METRICS[:2]
+DRAM_BYTE_UNITS = {
+    "byte": 1.0,
+    "bytes": 1.0,
+    "kbyte": 1e3,
+    "mbyte": 1e6,
+    "gbyte": 1e9,
+    "tbyte": 1e12,
+}
+DRAM_TIME_UNITS_US = {"ns": 1e-3, "us": 1.0, "ms": 1e3, "s": 1e6, "second": 1e6}
+# Harness traffic is not wrapper traffic: the runner's own deterministic input-fill
+# kernels and the host-device copies / output memsets stay out of the per-invocation
+# physical totals.
+DRAM_EXCLUDED_KERNEL_MARKERS = ("arena_fill_", "[CUDA ")
+
+
+def _dram_report(
+    backend: str,
+    timed_shape: dict[str, Any] | None,
+    *,
+    status: str,
+    reason: str,
+    effective_gb_s: float | None = None,
+    dram_read_bytes: int | None = None,
+    dram_write_bytes: int | None = None,
+    physical_gb_s: float | None = None,
+    wrapper_launches: int | None = None,
+    kernel_instances: int | None = None,
+) -> dict[str, Any]:
+    return {
+        "status": status,
+        "availability": status,
+        "backend": backend,
+        "timed_shape": dict(timed_shape or {}),
+        "effective_gb_s": effective_gb_s,
+        "physical_gb_s": physical_gb_s,
+        "dram_read_bytes": dram_read_bytes,
+        "dram_write_bytes": dram_write_bytes,
+        "wrapper_launches": wrapper_launches,
+        "kernel_instances": kernel_instances,
+        "reason": reason,
+    }
+
+
+def detect_dram_profiler_backend(profiler_binary: str | None = None) -> tuple[str | None, str | None]:
+    """Resolve the profiler backend as (label, binary path); (None, None) when unsupported.
+
+    `profiler_binary` overrides discovery: an explicit empty string disables the probe
+    entirely, a name or path is resolved through PATH/executable checks.
+    """
+    if profiler_binary is not None:
+        raw = str(profiler_binary)
+        if raw == "":
+            return None, None
+        resolved = shutil.which(raw)
+        if resolved is None:
+            return None, None
+        return Path(resolved).name, resolved
+    ncu = shutil.which("ncu")
+    if ncu is not None:
+        return "ncu", ncu
+    return None, None
+
+
+def parse_dram_counter_output(text: str, invocations: int) -> dict[str, Any]:
+    """Extract per-invocation physical DRAM bytes from a profiler CSV table.
+
+    Sums every wrapper kernel instance the profiler reported (a launch wrapper may
+    contain several kernels per invocation), excludes runner-internal fill/copy
+    traffic, and divides by `invocations` (the wrapper launches the pass replayed).
+    Nothing is ever estimated: a missing table, missing DRAM rows, an unreadable
+    value or an unknown unit is a parse failure, never a zero.
+    """
+    if invocations < 1:
+        raise ValueError("invocations must be >= 1")
+
+    def _fail(reason: str, instances: int = 0) -> dict[str, Any]:
+        return {
+            "ok": False,
+            "reason": reason,
+            "dram_read_bytes": None,
+            "dram_write_bytes": None,
+            "time_us_per_invocation": None,
+            "kernel_instances": instances,
+        }
+
+    totals = {name: 0.0 for name in DRAM_NCU_METRICS}
+    row_counts = {name: 0 for name in DRAM_NCU_METRICS}
+    instances: set[str] = set()
+    instance_rows = 0
+    header: dict[str, int] | None = None
+    for row in csv.reader(io.StringIO(text)):
+        cells = [cell.strip() for cell in row]
+        if header is None:
+            if {"Metric Name", "Metric Value", "Metric Unit"} <= set(cells):
+                header = {name: idx for idx, name in enumerate(cells)}
+            continue
+        if len(cells) < len(header):
+            continue
+        def cell(col: str) -> str:
+            idx = header.get(col, -1) if header else -1
+            return cells[idx] if 0 <= idx < len(cells) else ""
+        metric = cell("Metric Name")
+        if metric not in totals:
+            continue
+        kernel_name = cell("Kernel Name") or cell("Name")
+        if any(marker in kernel_name for marker in DRAM_EXCLUDED_KERNEL_MARKERS):
+            continue
+        raw_value = cell("Metric Value").replace(",", "").strip()
+        try:
+            value = float(raw_value)
+        except ValueError:
+            return _fail(f"unparseable counter value {cell('Metric Value')!r} for {metric}")
+        if not math.isfinite(value) or value < 0:
+            return _fail(f"non-finite or negative counter value for {metric}")
+        unit = cell("Metric Unit").lower()
+        scale = (DRAM_BYTE_UNITS if metric in DRAM_BYTE_METRICS else DRAM_TIME_UNITS_US).get(unit)
+        if scale is None:
+            return _fail(f"unsupported unit {cell('Metric Unit')!r} for {metric}")
+        totals[metric] += value * scale
+        row_counts[metric] += 1
+        instance_id = cell("ID")
+        if instance_id:
+            instances.add(instance_id)
+        else:
+            instance_rows += 1
+    if header is None:
+        return _fail("no profiler metric table found in output")
+    if any(row_counts[name] == 0 for name in DRAM_BYTE_METRICS):
+        return _fail("profiler reported no dram__bytes counter rows (counters unsupported)")
+    kernel_instances = len(instances) if instances else instance_rows
+    return {
+        "ok": True,
+        "reason": "ok",
+        "dram_read_bytes": int(round(totals[DRAM_NCU_METRICS[0]] / invocations)),
+        "dram_write_bytes": int(round(totals[DRAM_NCU_METRICS[1]] / invocations)),
+        "time_us_per_invocation": (
+            totals[DRAM_NCU_METRICS[2]] / invocations if row_counts[DRAM_NCU_METRICS[2]] else None
+        ),
+        "kernel_instances": kernel_instances,
+    }
+
+
+def _dram_physical_gb_s(
+    dram_read_bytes: int | None, dram_write_bytes: int | None, time_us: float | None
+) -> float | None:
+    """Physical GB/s from measured counter bytes and measured kernel time (never logical bytes)."""
+    if dram_read_bytes is None or dram_write_bytes is None:
+        return None
+    total = int(dram_read_bytes) + int(dram_write_bytes)
+    if total <= 0 or time_us is None or time_us <= 0:
+        return None
+    return (total / float(time_us)) / 1e3
+
+
+def _apply_dram_report(result: dict[str, Any], report: dict[str, Any]) -> None:
+    """Attach the separate physical report; the effective (logical) rate stays its own field."""
+    result["physical_dram"] = report
+    result["effective_gb_s"] = report.get("effective_gb_s")
+    if report.get("status") == "ok":
+        result["physical_dram_bytes"] = int(report["dram_read_bytes"] + report["dram_write_bytes"])
+        result["physical_dram_gbps"] = report.get("physical_gb_s")
+
+
+def _dram_driver_main(args: list[str]) -> int:
+    """Hidden in-target entry: invoke the compiled launch wrapper once under the profiler.
+
+    Launched as the profiler's child process only; it never participates in the normal
+    timing pass. The outcome is written to the result file because profiler CSV output
+    shares the process's stdout.
+    """
+    so_path, spec_raw, shape_raw, warmup_raw, iters_raw, result_raw = args[:6]
+    payload: dict[str, Any] = {"rc": -7, "median_us": None, "reason": "driver did not run"}
+    try:
+        spec = json.loads(spec_raw)
+        shape = json.loads(shape_raw)
+        lib = ctypes.CDLL(str(so_path))
+        arg_specs = spec.get("c_abi", {}).get("args", [])
+        bench_fn = lib.arena_run_bench
+        bench_fn.argtypes = [
+            *[CTYPE_MAP[a["type"]] for a in arg_specs if a["type"] in ("int", "float")],
+            ctypes.POINTER(ctypes.c_uint64),
+            ctypes.POINTER(ctypes.c_longlong),
+            ctypes.c_int,
+            ctypes.c_int,
+            ctypes.POINTER(ctypes.c_double),
+            ctypes.c_char_p,
+            ctypes.c_int,
+        ]
+        bench_fn.restype = ctypes.c_int
+        scalar_vals, elem_counts, init_mod_vals = _build_bench_shape_params(spec, dict(shape))
+        counts_arr = (ctypes.c_uint64 * len(elem_counts))(*elem_counts)
+        mods_arr = (ctypes.c_longlong * len(init_mod_vals))(*init_mod_vals)
+        median_us = ctypes.c_double(0.0)
+        err_buf = ctypes.create_string_buffer(512)
+        rc = bench_fn(
+            *scalar_vals,
+            counts_arr,
+            mods_arr,
+            ctypes.c_int(max(1, int(warmup_raw))),
+            ctypes.c_int(max(1, int(iters_raw))),
+            ctypes.byref(median_us),
+            err_buf,
+            ctypes.c_int(512),
+        )
+        rc_int = int(rc)
+        payload = {
+            "rc": rc_int,
+            "median_us": float(median_us.value),
+            "reason": err_buf.value.decode("utf-8", errors="replace") if rc_int != 0 else "",
+        }
+    except Exception as exc:  # the child must always leave an honest result file behind
+        payload = {"rc": -7, "median_us": None, "reason": f"dram driver failed: {exc}"}
+    try:
+        Path(result_raw).write_text(json.dumps(payload), encoding="utf-8")
+    except OSError:
+        pass
+    return int(payload["rc"])
+
+
+def measure_dram_counters(
+    so_path: Path | None,
+    spec: dict[str, Any],
+    timed_shape: dict[str, Any],
+    *,
+    warmup: int = 1,
+    iters: int = 3,
+    effective_gb_s: float | None = None,
+    cache_control: str = "all",
+    timeout_s: float = 600.0,
+    profiler_binary: str | None = None,
+) -> dict[str, Any]:
+    """Measure physical DRAM read/write bytes per invocation via hardware counters.
+
+    Re-runs the compiled launch wrapper as a separate replay pass under the platform
+    profiler (the normal CUDA-event timing pass is never touched). Bytes per
+    invocation are counter sums divided by the wrapper launch count; no traffic is
+    ever inferred from logical tensor sizes and an unavailable backend is reported
+    explicitly with `None` byte counts -- never 0 and never an estimate.
+    """
+    warmup_n = max(1, int(warmup))
+    iters_n = max(1, int(iters))
+    launches = warmup_n + iters_n
+    backend, binary = detect_dram_profiler_backend(profiler_binary)
+    be = backend or "none"
+
+    def _unavailable(reason: str, instances: int | None = None) -> dict[str, Any]:
+        return _dram_report(
+            be, timed_shape, status="unavailable", reason=reason,
+            effective_gb_s=effective_gb_s, wrapper_launches=launches, kernel_instances=instances,
+        )
+
+    if backend is None:
+        return _unavailable(
+            "no hardware DRAM-counter profiler backend found (ncu/CUPTI); physical traffic is never estimated"
+        )
+    if so_path is None or not Path(so_path).is_file():
+        return _unavailable(
+            "no compiled launch wrapper to profile (the physical pass requires a real CUDA timing pass)"
+        )
+    with tempfile.TemporaryDirectory(prefix="arena_dram_") as tmp:
+        result_file = Path(tmp) / "driver_result.json"
+        cmd = [
+            str(binary),
+            "--metrics", ",".join(DRAM_NCU_METRICS),
+            "--csv",
+            "--cache-control", cache_control,
+            "--target-processes", "all",
+            sys.executable, str(Path(__file__).resolve()), "--dram-driver",
+            str(so_path), json.dumps(spec, sort_keys=True), json.dumps(dict(timed_shape), sort_keys=True),
+            str(warmup_n), str(iters_n), str(result_file),
+        ]
+        try:
+            proc = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout_s)
+        except subprocess.TimeoutExpired:
+            return _unavailable(f"profiler replay pass exceeded {timeout_s:.0f} s")
+        except OSError as exc:
+            return _unavailable(f"profiler replay pass could not start: {exc}")
+        driver_note = ""
+        if result_file.is_file():
+            try:
+                note = json.loads(result_file.read_text(encoding="utf-8"))
+                if int(note.get("rc", 0)) != 0:
+                    driver_note = (
+                        f"launch wrapper failed under profiling (rc={note.get('rc')}): "
+                        f"{str(note.get('reason', ''))[:200]}"
+                    )
+            except (OSError, ValueError):
+                driver_note = "profiler driver left an unreadable result file"
+        if proc.returncode != 0:
+            tail = " | ".join((proc.stderr or proc.stdout or "").strip().splitlines()[-3:])
+            extra = f"; {driver_note}" if driver_note else ""
+            return _unavailable(
+                f"profiler replay pass failed (exit {proc.returncode}): {tail[:300]}{extra}"
+            )
+        if driver_note:
+            return _unavailable(driver_note)
+        parsed = parse_dram_counter_output(proc.stdout, launches)
+        if not parsed["ok"]:
+            return _unavailable(parsed["reason"], parsed.get("kernel_instances"))
+        physical = _dram_physical_gb_s(
+            parsed["dram_read_bytes"], parsed["dram_write_bytes"], parsed["time_us_per_invocation"]
+        )
+        return _dram_report(
+            be, timed_shape, status="ok", reason="ok",
+            effective_gb_s=effective_gb_s,
+            dram_read_bytes=parsed["dram_read_bytes"],
+            dram_write_bytes=parsed["dram_write_bytes"],
+            physical_gb_s=physical,
+            wrapper_launches=launches,
+            kernel_instances=parsed["kernel_instances"],
+        )
 
 
 def run_benchmark(
@@ -2494,6 +2826,7 @@ def run_benchmark(
     min_speedup: float = MIN_GPU_CHAMPION_SPEEDUP,
     cache_dir: Path | None = None,
     jobs: int = 1,
+    dram_counters: bool = False,
 ) -> dict[str, Any]:
     target_algo = algo_id or challenge_id
     if not target_algo:
@@ -2929,6 +3262,17 @@ def run_benchmark(
             for k in ("status", "shape", "replays_per_side", "out_elems", "out_sha256", "champion_out_sha256", "reason")
             if k in parity_gate
         }
+    if dram_counters:
+        # Physical DRAM counters come from their own profiler replay pass; the normal
+        # event-timed pass above is already finished and is never re-measured or altered.
+        wrapper_so = compile_info.get("so_path") if isinstance(compile_info, dict) and cuda_real_mode else None
+        report = measure_dram_counters(
+            Path(wrapper_so) if wrapper_so else None,
+            spec,
+            dict(bench_shape_used or {}),
+            effective_gb_s=gb_per_sec,
+        )
+        _apply_dram_report(result, report)
     return result
 
 
@@ -3022,6 +3366,7 @@ def run_batch_benchmark(
     min_speedup: float = MIN_GPU_CHAMPION_SPEEDUP,
     cache_dir: Path | None = None,
     jobs: int = 4,
+    dram_counters: bool = False,
 ) -> dict[str, Any]:
     """Benchmark multiple algorithms sequentially on GPU using shared compilation cache & parallel builds."""
     t0 = time.perf_counter()
@@ -3042,6 +3387,7 @@ def run_batch_benchmark(
             min_speedup=min_speedup,
             cache_dir=cache_dir,
             jobs=jobs,
+            dram_counters=dram_counters,
         )
         results.append(res)
     elapsed_s = round(time.perf_counter() - t0, 3)
@@ -3221,6 +3567,10 @@ def _run_remote_benchmark(
 
 
 def main(argv: list[str] | None = None) -> int:
+    raw_argv = list(sys.argv[1:] if argv is None else argv)
+    if raw_argv[:1] == ["--dram-driver"]:
+        # Hidden in-target profiler entry (the ncu child); never a normal user flag.
+        return _dram_driver_main(raw_argv[1:])
     parser = argparse.ArgumentParser(description="Kernel Arena head-to-head benchmark & verifier")
     parser.add_argument("--list", action="store_true", help="List all registered arena algorithms and backends")
     parser.add_argument("--sync-check", action="store_true", help="Verify champion files exist (engine_sources checked only next to an engine tree)")
@@ -3256,6 +3606,11 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--cache-dir", type=Path, default=DEFAULT_CACHE_DIR, help="Content-addressed build/oracle cache directory")
     parser.add_argument("--no-cache", action="store_true", help="Disable compilation and oracle result cache")
     parser.add_argument("--jobs", type=int, default=min(4, os.cpu_count() or 1), help="Parallel compile worker threads")
+    parser.add_argument(
+        "--dram-counters",
+        action="store_true",
+        help="Re-run the compiled launch wrapper as a separate replay pass under the hardware profiler (ncu) and report physical DRAM read/write bytes beside the effective GB/s",
+    )
     parser.add_argument("--remote", default=None, help="Optional SSH host to sync & execute remotely")
     parser.add_argument("--remote-dir", default=os.environ.get("ARENA_REMOTE_DIR", "~/kernel-arena"), help="Remote workspace directory for --remote")
     parser.add_argument("--remote-lock", default=os.environ.get("ARENA_REMOTE_LOCK", ""), help="Optional remote flock path for serialized GPU runs")
@@ -3337,6 +3692,7 @@ def main(argv: list[str] | None = None) -> int:
             min_speedup=args.min_speedup,
             cache_dir=cache_dir,
             jobs=args.jobs,
+            dram_counters=args.dram_counters,
         )
         payload = json.dumps(batch_report, indent=2)
         if args.record:
@@ -3373,6 +3729,7 @@ def main(argv: list[str] | None = None) -> int:
             min_speedup=args.min_speedup,
             cache_dir=cache_dir,
             jobs=args.jobs,
+            dram_counters=args.dram_counters,
         )
     else:
         runs: list[dict[str, Any]] = []
@@ -3387,6 +3744,7 @@ def main(argv: list[str] | None = None) -> int:
                 min_speedup=args.min_speedup,
                 cache_dir=cache_dir,
                 jobs=args.jobs,
+                dram_counters=args.dram_counters,
             )
             runs.append(r)
         result = dict(runs[-1])
