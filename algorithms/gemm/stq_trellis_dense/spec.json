@@ -1,0 +1,94 @@
+{
+  "id": "stq_trellis_dense",
+  "category": "gemm",
+  "title": "STQ Trellis Dense PAIR1 Decode + Fused SwiGLU/FWHT-128",
+  "priority": "sm121_priority",
+  "summary": "Dense SM121a decode over Scaled Trellis-Quantized weights: each row's 4-bit symbols fold pairwise (q[k] = s[k] + s[k-1] mod 16, row-start seed 0) into an E2M1 lattice code decoded straight through cvt.rn.f16x2.e2m1x2 into mma.sync.aligned.m16n8k16 FP16 tensor-core products, summed per group and folded in FP32 against dual-rate row scales (gate rows group-16, up rows group-64). The PAIR1 entry fuses the [gate,up] pair in one activation pass, applies silu(gate)*up in registers and a shared-memory FWHT-128 block transform in the same epilogue, eliminating the intermediate SwiGLU global round-trip; streamed weight tiles load through L2::evict_first and both launchers use Programmatic Dependent Launch signaling.",
+  "shapes": {
+    "target": {
+      "T": 64,
+      "N": 12288,
+      "K": 4096
+    },
+    "verify": {
+      "T": 8,
+      "N": 256,
+      "K": 128
+    }
+  },
+  "seed": 27301,
+  "bytes_moved_target": 35651584,
+  "tolerances": {
+    "max_abs_err": 0.5,
+    "rel_l2": 0.01
+  },
+  "metric_unit": "GB/s",
+  "c_abi": {
+    "symbol": "stq_trellis_gate_up_fwht_run",
+    "cuda_symbol": "stq_trellis_gate_up_fwht_cuda_launch",
+    "args": [
+      {
+        "name": "T",
+        "type": "int"
+      },
+      {
+        "name": "N",
+        "type": "int"
+      },
+      {
+        "name": "K",
+        "type": "int"
+      },
+      {
+        "name": "sym",
+        "type": "uint8*",
+        "len_expr": "N*K/2",
+        "init": {
+          "kind": "randint",
+          "low": 0,
+          "high": 255
+        }
+      },
+      {
+        "name": "scales_gate",
+        "type": "float*",
+        "len_expr": "(N/2)*(K/16)",
+        "init": {
+          "kind": "uniform",
+          "low": 0.05,
+          "high": 0.45
+        }
+      },
+      {
+        "name": "scales_up",
+        "type": "float*",
+        "len_expr": "(N/2)*(K/64)",
+        "init": {
+          "kind": "uniform",
+          "low": 0.05,
+          "high": 0.45
+        }
+      },
+      {
+        "name": "x",
+        "type": "float*",
+        "len_expr": "T*K",
+        "init": {
+          "kind": "uniform",
+          "low": -1.0,
+          "high": 1.0
+        }
+      },
+      {
+        "name": "out",
+        "type": "float*",
+        "role": "output",
+        "len_expr": "T*N/2"
+      }
+    ]
+  },
+  "target_backends": [
+    "cuda_sm121",
+    "cpu"
+  ]
+}
