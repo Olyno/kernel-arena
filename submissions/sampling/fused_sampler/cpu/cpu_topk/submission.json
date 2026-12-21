@@ -1,0 +1,10 @@
+{
+  "algo": "sampling/fused_sampler",
+  "backend": "cpu",
+  "handle": "cpu_topk",
+  "entry_point": "challenger.c",
+  "symbol": "fused_sampler_run",
+  "language": "c99",
+  "compile_flags": ["-O3", "-std=c99", "-shared", "-fPIC", "-lm"],
+  "summary": "Single-scan bounded min-heap top-K sampler: O(K) stack scratch, zero per-vocabulary heap allocation, bit-for-bit oracle parity."
+}
