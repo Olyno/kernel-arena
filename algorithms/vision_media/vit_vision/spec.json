@@ -4,11 +4,6 @@
   "title": "ViT Bilinear Pos-Embed + Fused Linear GELU",
   "priority": "general",
   "summary": "Vision encoder shared-memory tiled linear projection fused with bias add and exact erf GELU activation.",
-  "engine_sources": [
-    "engine/cuda/nie_vision.cu",
-    "engine/cuda/inkling2_vision.cu",
-    "engine/backend/hip_kernels.hip"
-  ],
   "shapes": {
     "target": {
       "m": 64,

@@ -6,8 +6,8 @@
 #include <sycl/ext/oneapi/matrix/matrix.hpp>
 #endif
 
-// SYCL Champion extracted from engine/backend/sycl_xmx_kernels.hpp (SLM fused RMSNorm).
-namespace nie_arena {
+// SYCL Champion (SLM fused RMSNorm).
+namespace arena_sycl {
 #if defined(SYCL_LANGUAGE_VERSION) || defined(__SYCL_DEVICE_ONLY__)
 inline void launch_slm_rmsnorm_rope(
     sycl::queue& q, const float* x, const float* weight, const float* cos_tab, const float* sin_tab,

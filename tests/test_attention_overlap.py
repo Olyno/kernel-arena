@@ -4,7 +4,7 @@ Source-contract guards for the single-buffer softmax/PV overlap schedule (decoup
 K prefetch, full-copy wait between the register-only softmax and PV, the added sK
 staging barrier, no ping-pong double buffer), byte-identity of every frozen
 fragment against the champion, ABI/dispatch parity, C99-oracle behavioral cases,
-and an SM121 bit-for-bit replay against the frozen champion; NIE_STRICT_PTX=1 turns
+and an SM121 bit-for-bit replay against the frozen champion; ARENA_STRICT_PTX=1 turns
 a missing CUDA setup into a failure, never a skip.
 """
 
@@ -35,9 +35,8 @@ TOL = SPEC["tolerances"]
 NVCC_FLAGS = ["-O3", "--use_fast_math", "-arch=sm_121a"]
 F32P = ctypes.POINTER(ctypes.c_float)
 
-# Spelled via literal concatenation so the guard file itself stays free of the tokens.
 _FORBIDDEN = [
-    ("U30" "L3", re.I), ("W2" "40", re.I), ("SP" "-", re.I), ("w1" "86", re.I),
+    (r"\bU\d{2,}L\d+", re.I), (r"\bW\d+(?:-\d+)?\b", re.I), ("SP-", re.I),
     ("gx" "10", re.I), (r"\b" + "m" "si" + r"\b", re.I),
 ]
 
@@ -337,17 +336,17 @@ PARITY_CASES = 11
 
 class AttentionOverlapSm121Parity(unittest.TestCase):
     def test_sm121_bitwise_parity_vs_frozen_baseline(self) -> None:
-        strict = os.environ.get("NIE_STRICT_PTX", "0") == "1"
+        strict = os.environ.get("ARENA_STRICT_PTX", "0") == "1"
         nvcc = shutil.which("nvcc")
         if not nvcc:
             if strict:
-                self.fail("NIE_STRICT_PTX=1 forbids skipping SM121 parity: no local nvcc")
+                self.fail("ARENA_STRICT_PTX=1 forbids skipping SM121 parity: no local nvcc")
             self.skipTest("nvcc not installed on this machine")
         if shutil.which("nvidia-smi") and subprocess.run(
             ["nvidia-smi", "-L"], capture_output=True, text=True
         ).returncode != 0:
             if strict:
-                self.fail("NIE_STRICT_PTX=1 forbids skipping SM121 parity: no CUDA device")
+                self.fail("ARENA_STRICT_PTX=1 forbids skipping SM121 parity: no CUDA device")
             self.skipTest("no CUDA device visible")
         with tempfile.TemporaryDirectory() as tmp:
             tmp_p = Path(tmp)

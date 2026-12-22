@@ -8,7 +8,7 @@
  * causal slot order; slots holding -1 skip their page; an empty selection
  * writes an all-zero output row.
  *
- * jet_qsparse_page_select_run: certified relevance bound. For every query
+ * loom_aqua_kv_page_select_run: certified relevance bound. For every query
  * group g (the query heads sharing one KV head) the score upper-bounds the
  * group's key dot products inside the page's radius ball around its centroid:
  * score[p] = max_g ( dot(q_g, mean_p_g) + ||q_g|| * radius[p][g] ). The
@@ -120,7 +120,7 @@ void loom_aqua_kv_decode_run(
     free(acc);
 }
 
-void jet_qsparse_page_select_run(
+void loom_aqua_kv_page_select_run(
     int B, int H_q, int H_kv, int D, int P, int K_sel,
     const float* q, const float* page_mean, const float* page_radius,
     int32_t* selected_pages)

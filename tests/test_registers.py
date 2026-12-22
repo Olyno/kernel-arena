@@ -1,7 +1,7 @@
 """Per-kernel compiler resource report: registers exposed beside spill diagnostics.
 
 Covers the ptxas resource parser (multi-entry and multi-architecture logs,
-missing data), the cache replay of retained reports, and the NIE_STRICT_PTX
+missing data), the cache replay of retained reports, and the ARENA_STRICT_PTX
 zero-spill gate refusing both nonzero spills and uncertifiable unknowns.
 """
 
@@ -64,11 +64,11 @@ COMBINED_LOG = "ptxas info : Used 128 registers, 16 bytes spill stores, 32 bytes
 
 
 def _strict() -> mock._patch_dict:
-    return mock.patch.dict(os.environ, {"NIE_STRICT_PTX": "1"})
+    return mock.patch.dict(os.environ, {"ARENA_STRICT_PTX": "1"})
 
 
 def _relaxed() -> mock._patch_dict:
-    return mock.patch.dict(os.environ, {"NIE_STRICT_PTX": "0"})
+    return mock.patch.dict(os.environ, {"ARENA_STRICT_PTX": "0"})
 
 
 def _fake_which(cmd: str) -> str | None:
@@ -149,11 +149,11 @@ class StrictGateTest(unittest.TestCase):
         self.assertIsNone(bench._strict_ptx_refusal(0))
         refusal = bench._strict_ptx_refusal(64)
         self.assertIsNotNone(refusal)
-        self.assertIn("NIE_STRICT_PTX=1", refusal)
+        self.assertIn("ARENA_STRICT_PTX=1", refusal)
         self.assertIn("64 spill bytes", refusal)
         missing = bench._strict_ptx_refusal(None)
         self.assertIsNotNone(missing)
-        self.assertIn("NIE_STRICT_PTX=1", missing)
+        self.assertIn("ARENA_STRICT_PTX=1", missing)
         self.assertIn("not zero spills", missing)
 
 
@@ -202,7 +202,7 @@ class SharedRunnerResourceReportTest(unittest.TestCase):
             self.assertFalse(res["compiled"])
             self.assertTrue(res["ptx_spill_rejected"])
             self.assertEqual(res["spills_bytes"], 144)
-            self.assertIn("NIE_STRICT_PTX=1", res["reason"])
+            self.assertIn("ARENA_STRICT_PTX=1", res["reason"])
             self.assertIn("144 spill bytes", res["reason"])
             self.assertEqual([e["spill_stores"] for e in res["ptxas_entries"]], [64, 0])
             self.assertEqual(res["registers"], 168)
@@ -214,7 +214,7 @@ class SharedRunnerResourceReportTest(unittest.TestCase):
             self.assertFalse(res["compiled"])
             self.assertTrue(res["ptx_spill_rejected"])
             self.assertIsNone(res["spills_bytes"])
-            self.assertIn("NIE_STRICT_PTX=1", res["reason"])
+            self.assertIn("ARENA_STRICT_PTX=1", res["reason"])
             self.assertIn("not zero spills", res["reason"])
 
     def test_relaxed_build_reports_unknown_without_inventing_zero(self) -> None:

@@ -1,8 +1,8 @@
 #include <cuda_runtime.h>
 #include <math.h>
 
-// Portable CUDA Champion extracted from engine/cuda/inkling2_fa2.cu.
-__global__ void ink2_fa2_prefill_kernel(
+// Portable CUDA Champion: FA2-style attention prefill.
+__global__ void qsa_prefill_fa2_cuda_kernel(
     int seq_len, int Q_heads, int KV_heads, int D,
     const float* __restrict__ q,
     const float* __restrict__ k,

@@ -8,8 +8,8 @@
 #define __shared__
 #endif
 
-// ROCm Champion extracted from engine/backend/hip_kernels.hip (nie_hip_early_probe_hidden_kernel).
-__global__ void nie_hip_early_probe_hidden_kernel(
+// ROCm Champion: hidden-state RMS + parent-cosine early probe.
+__global__ void dflash2_hip_early_probe_hidden_kernel(
     const float* __restrict__ hidden,
     const int32_t* __restrict__ parent_idx,
     float* __restrict__ out,

@@ -1,7 +1,7 @@
 #include <cuda_runtime.h>
 #include <math.h>
 
-// CUDA Champion extracted from engine/cuda/inkling2_short_conv.cu (vec4 channel tiling).
+// CUDA Champion (vec4 channel tiling).
 __global__ void __launch_bounds__(128) short_conv_cuda_kernel(
     int rows, int C,
     const float* __restrict__ x,

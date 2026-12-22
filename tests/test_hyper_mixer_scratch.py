@@ -219,7 +219,7 @@ class HyperMixerGpuScratch(unittest.TestCase):
         cls._tmp = tempfile.TemporaryDirectory()
         so = Path(cls._tmp.name) / "hyper_mixer_gpu.so"
         build = subprocess.run(["nvcc", *NVCC_FLAGS, "-Xcompiler", "-fPIC", "-shared", "-cudart", "shared", str(KERNEL_CU), "-o", str(so)],
-                               capture_output=True, text=True, env=_env({"NIE_STRICT_PTX": "1"}))
+                               capture_output=True, text=True, env=_env({"ARENA_STRICT_PTX": "1"}))
         if build.returncode != 0:
             raise AssertionError(f"nvcc build failed:\n{build.stderr}")
         for line in build.stderr.splitlines():

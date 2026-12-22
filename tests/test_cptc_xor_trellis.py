@@ -296,7 +296,7 @@ class CptcXorTrellisContract(unittest.TestCase):
             proc = subprocess.run([gxx, "-std=c++17", "-fsyntax-only", "-I", str(tmp), str(cpp)], capture_output=True, text=True, env=_env())
             self.assertEqual(proc.returncode, 0, f"C++ syntax check failed:\n{proc.stderr}")
     def test_registered_in_catalog_and_sync_check_ok(self) -> None:
-        report = bench.run_sync_check(ARENA_ROOT, ARENA_ROOT.parent)
+        report = bench.run_sync_check(ARENA_ROOT)
         self.assertTrue(report["ok"], f"sync-check errors: {report['errors']}")
     def test_new_source_files_within_loc_budget(self) -> None:
         for path in (ORACLE_C, KERNEL_CU):

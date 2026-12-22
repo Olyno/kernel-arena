@@ -2,7 +2,7 @@
 #include <math.h>
 #include <stdint.h>
 
-/* C99 Champion: Per-group symmetric INT8 KV quantize+dequantize roundtrip (ref: nie_qsa_common.cuh). */
+/* C99 Champion: Per-group symmetric INT8 KV quantize+dequantize roundtrip. */
 void kv_quant_pack_run(
     int rows,
     int n_kv_heads,

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Append dated engine or algorithm sweep snapshots to context_sweeps.json."""
+"""Append dated per-algorithm scaling sweep snapshots to context_sweeps.json."""
 
 from __future__ import annotations
 
@@ -14,7 +14,7 @@ DEFAULT_FILE = Path(__file__).resolve().parent.parent / "src" / "data" / "contex
 
 def load_sweeps(path: Path) -> dict[str, Any]:
     if not path.is_file():
-        return {"algo_sweeps": {}, "engine_ctx_sweep": [], "drafting_ab": []}
+        return {"algo_sweeps": {}}
     return json.loads(path.read_text(encoding="utf-8"))
 
 
@@ -37,48 +37,6 @@ def _upsert_snapshot(history: list[dict[str, Any]], snapshot: dict[str, Any]) ->
     if not replaced:
         out.append({**snapshot, "is_current": True})
     return out
-
-
-def record_engine_sweep(
-    path: Path,
-    *,
-    snap_id: str,
-    label: str,
-    date: str,
-    rows: list[dict[str, Any]],
-    model: str = "",
-    color: str = "#FF4D00",
-    set_current: bool = True,
-) -> dict[str, Any]:
-    data = load_sweeps(path)
-    history = list(data.get("engine_ctx_history") or [])
-    if not history and data.get("engine_ctx_sweep"):
-        history.append(
-            {
-                "id": "baseline",
-                "label": "Initial Baseline",
-                "date": date,
-                "model": str((data.get("metadata") or {}).get("model_note") or ""),
-                "color": "#71717A",
-                "is_current": False,
-                "rows": data["engine_ctx_sweep"],
-            }
-        )
-    snap: dict[str, Any] = {
-        "id": snap_id,
-        "label": label,
-        "date": date,
-        "color": color,
-        "is_current": set_current,
-        "rows": rows,
-    }
-    if model:
-        snap["model"] = model
-    data["engine_ctx_history"] = _upsert_snapshot(history, snap)
-    if set_current:
-        data["engine_ctx_sweep"] = rows
-    save_sweeps(path, data)
-    return data
 
 
 def record_algo_sweep(
@@ -127,14 +85,6 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--file", type=Path, default=DEFAULT_FILE, help="Path to context_sweeps.json")
     sub = parser.add_subparsers(dest="kind", required=True)
 
-    p_eng = sub.add_parser("engine", help="Append an engine context-length sweep snapshot")
-    p_eng.add_argument("--id", required=True, dest="snap_id")
-    p_eng.add_argument("--label", required=True)
-    p_eng.add_argument("--date", required=True)
-    p_eng.add_argument("--model", default="")
-    p_eng.add_argument("--color", default="#FF4D00")
-    p_eng.add_argument("--rows-json", required=True, type=Path, help="JSON file containing rows list")
-
     p_algo = sub.add_parser("algo", help="Append a per-algorithm scaling sweep snapshot")
     p_algo.add_argument("--algo", required=True)
     p_algo.add_argument("--id", required=True, dest="snap_id")
@@ -146,22 +96,6 @@ def build_parser() -> argparse.ArgumentParser:
 
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
-    if args.kind == "engine":
-        rows = json.loads(args.rows_json.read_text(encoding="utf-8"))
-        if not isinstance(rows, list) or not rows:
-            print("[ERROR] rows JSON must be a non-empty list", file=sys.stderr)
-            return 1
-        record_engine_sweep(
-            args.file,
-            snap_id=args.snap_id,
-            label=args.label,
-            date=args.date,
-            rows=rows,
-            model=args.model,
-            color=args.color,
-        )
-        print(f"recorded engine snapshot '{args.snap_id}' ({len(rows)} rows) -> {args.file}")
-        return 0
     if args.kind == "algo":
         points = json.loads(args.points_json.read_text(encoding="utf-8"))
         if not isinstance(points, list) or not points:

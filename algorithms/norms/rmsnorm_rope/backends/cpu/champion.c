@@ -1,6 +1,6 @@
 #include <math.h>
 
-/* C99 Champion: Fused RMSNorm + Partial RoPE (ref: engine/backend/cpu_backend.c). */
+/* C99 Champion: Fused RMSNorm + Partial RoPE. */
 void rmsnorm_rope_run(
     int B,
     int H,

@@ -5,7 +5,7 @@ static const float E2M1_LUT[16] = {
     -0.0f, -0.5f, -1.0f, -1.5f, -2.0f, -3.0f, -4.0f, -6.0f
 };
 
-/* C99 Champion: NVFP4 E2M1 group-quantized GEMV (ref: engine/backend/cpu_backend.c). */
+/* C99 Champion: NVFP4 E2M1 group-quantized GEMV. */
 void nvfp4_gemv_run(
     int N,
     int K,

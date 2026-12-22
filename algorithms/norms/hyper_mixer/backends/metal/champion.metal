@@ -1,7 +1,7 @@
 #include <metal_stdlib>
 using namespace metal;
 
-// Metal Champion extracted from engine/backend/metal_kernels.metal (rmsnorm_hyper_down_fused).
+// Metal Champion (RMSNorm + hyper-down fused).
 struct HyperMixerParams {
     uint rows;
     uint hc;

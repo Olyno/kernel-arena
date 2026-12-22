@@ -1,7 +1,7 @@
 #include <metal_stdlib>
 using namespace metal;
 
-// Metal Champion extracted from engine/backend/metal_kernels.metal (online-softmax QSA decode).
+// Metal Champion (online-softmax QSA decode).
 struct QsaDecodeParams {
     uint Q_heads;
     uint KV_heads;

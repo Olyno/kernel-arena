@@ -8,7 +8,7 @@
 #define __shared__
 #endif
 
-// ROCm Champion extracted from engine/backend/hip_kernels.hip (wave32/wave64 NVFP4 GEMV).
+// ROCm Champion (wave32/wave64 NVFP4 GEMV).
 __device__ inline float hip_decode_e2m1(uint8_t nib) {
     static const float kLut[16] = {
         0.0f,  0.5f,  1.0f,  1.5f,  2.0f,  3.0f,  4.0f,  6.0f,

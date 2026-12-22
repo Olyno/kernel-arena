@@ -29,7 +29,9 @@ export const CATEGORY_OPTIONS: Array<{ id: string; label: string }> = [
 
 export const normalizeUser = (raw: string): string => {
   const c = (raw || "Olyno").trim();
-  if (c === "@engine-champion" || c === "@Olyno" || c === "Olyno") return "Olyno";
+  if (c === "@arena-champion" || c === "@Olyno" || c === "Olyno") {
+    return "Olyno";
+  }
   return c.replace(/^@+/, "");
 };
 

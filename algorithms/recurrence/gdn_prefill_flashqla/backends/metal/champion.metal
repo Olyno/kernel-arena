@@ -1,4 +1,3 @@
-// Metal 4 / MSL Champion for recurrence/gdn_prefill_flashqla (informed by inkling-metal4 & uzu):
 // Register-resident column-parallel GDN prefill recurrence with threadgroup Q/K staging
 // and simd_sum inner-product reductions (1 simdgroup per (head, j-column), 4 simdgroups/TG).
 #include <metal_stdlib>

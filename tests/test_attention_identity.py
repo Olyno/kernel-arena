@@ -43,9 +43,8 @@ TOL = SPEC["tolerances"]
 NVCC_FLAGS = ["-O3", "--use_fast_math", "-arch=sm_121a"]
 F32P = ctypes.POINTER(ctypes.c_float)
 
-# Spelled via literal concatenation so the guard file itself stays free of the tokens.
 _FORBIDDEN = [
-    ("U30" "L32", re.I), ("W3" "-39", re.I), ("SP" "-", re.I), ("w" "186", re.I),
+    (r"\bU\d{2,}L\d+", re.I), (r"\bW\d+(?:-\d+)?\b", re.I), ("SP-", re.I),
     ("gx" "10", re.I), (r"\b" + "m" "si" + r"\b", re.I),
 ]
 

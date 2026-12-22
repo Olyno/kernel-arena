@@ -8,7 +8,7 @@
 #define __shared__
 #endif
 
-// ROCm Champion extracted from engine/backend/hip_kernels.hip (aiter_mla_gqa_decode_kernel).
+// ROCm Champion (grouped-query attention decode).
 template <int WAVE_SIZE>
 __global__ void hip_qsa_decode_kernel(
     const float* __restrict__ q,

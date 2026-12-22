@@ -4,11 +4,6 @@
   "title": "Per-Group Symmetric KV Quant & Pack",
   "priority": "sm121_priority",
   "summary": "Per-64 symmetric INT8 KV-cache quantization and dequantization roundtrip matching QSA KV tier storage.",
-  "engine_sources": [
-    "engine/cuda/nie_qsa_kv_tier.cu",
-    "engine/cuda/nie_qsa_pages.cu",
-    "engine/cuda/nie_qsa_common.cuh"
-  ],
   "shapes": {
     "target": {
       "rows": 64,

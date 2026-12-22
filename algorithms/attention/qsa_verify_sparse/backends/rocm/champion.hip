@@ -8,7 +8,7 @@
 #define __shared__
 #endif
 
-// ROCm Champion extracted from engine/backend/hip_kernels.hip (jet_qsparse_sparse_pv_kernel).
+// ROCm Champion (sparse PV projection).
 __global__ void hip_qsa_verify_sparse_kernel(
     const float* __restrict__ q,
     const float* __restrict__ k_pages,

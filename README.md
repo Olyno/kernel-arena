@@ -88,11 +88,9 @@ Use `python3 scripts/arena.py sync` after updating `spec.json` metadata. See
 ## spec.json notes
 
 `spec.json` declares the problem geometry (`shapes`, `c_abi`), verification
-`tolerances`, and `target_backends`. The `engine_sources` field is **optional
-metadata**: it records where a similar kernel happens to live in a downstream project.
-Nothing is synced automatically - the arena always benchmarks the champion files checked
-into this repo - and the sync-check only resolves `engine_sources` paths when the
-downstream tree sits next to a full workspace clone (standalone clones skip it).
+`tolerances`, and `target_backends`. Every kernel the arena benchmarks is checked into this
+repo, and `python3 scripts/bench.py --sync-check` only consults files inside the checkout,
+so a standalone clone is a complete arena.
 
 ## Local development
 

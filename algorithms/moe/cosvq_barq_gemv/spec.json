@@ -4,7 +4,6 @@
   "title": "CoS-VQ + BARQ Sub-2-Bit Codebook-and-Sign GEMV",
   "priority": "sm121_priority",
   "summary": "Cosine-split vector-quantized MoE GEMV at 1.75 bpw plus scale overhead: every 16-weight subvector stores one uint8 index into a shared 256x16 direction codebook (0.5 bpw) and one 4-bit affine radial-gain nibble (two nibbles packed per uint8, 0.25 bpw); a BARQ 1-bit residual sign bitplane (1 bit per weight, 1.0 bpw) adds an activation-aware correction scaled by one FP32 residual alpha per 128-weight group. Dequantized weight w[r,k] = row_scale[r] * gain(nib) * codebook[idx][j] + res_alpha[r,g] * (+1/-1), and out[r] = sum_k w[r,k] * x[k]; both fixed LUT stages are staged once per CTA and weights are never materialized.",
-  "engine_sources": [],
   "shapes": {
     "target": {
       "N": 2304,

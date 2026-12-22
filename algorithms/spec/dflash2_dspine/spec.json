@@ -4,18 +4,6 @@
   "title": "Speculative Tree Verification & Early Probe",
   "priority": "sm121_priority",
   "summary": "Speculative tree hidden-state RMS & parent cosine similarity probe for DFlash2 / DSpine early-divergence abort.",
-  "engine_sources": [
-    "engine/cuda/nie_dflash2.cu",
-    "engine/cuda/dspine_gpu.cu",
-    "engine/cuda/nie_mtp_draft.cu",
-    "engine/cuda/nie_mtp_kernels_head.cu",
-    "engine/cuda/nie_mtp_kernels_moe1.cu",
-    "engine/cuda/nie_mtp_kernels_qsa.cu",
-    "engine/cuda/nie_early_abort.cu",
-    "engine/cuda/nie_pingpong.cu",
-    "engine/backend/hip_kernels.hip",
-    "engine/backend/metal_kernels.metal"
-  ],
   "shapes": {
     "target": {
       "rows": 32,

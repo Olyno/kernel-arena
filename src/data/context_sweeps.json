@@ -1,7 +1,6 @@
 {
   "metadata": {
-    "hardware": "NVIDIA GB10 (SM121, 121.69 GiB UMA)",
-    "model_note": "Reference MoE engine sweep (model identifier not recorded in historical sweep)"
+    "hardware": "NVIDIA GB10 (SM121, 121.69 GiB UMA)"
   },
   "algo_sweeps": {
     "attention/qsa_decode": [
@@ -115,7 +114,7 @@
         "status": "skipped_dense_o_n2",
         "latency_us": null,
         "gbps": null,
-        "note": "Engine switches to Sparse QSA above 64K; dense O(N^2) benchmark capped at 32K.",
+        "note": "Dense O(N^2) prefill benchmark is capped at 32K context.",
         "bound": "compute"
       },
       {
@@ -123,7 +122,7 @@
         "status": "skipped_dense_o_n2",
         "latency_us": null,
         "gbps": null,
-        "note": "Engine switches to Sparse QSA above 64K; dense O(N^2) benchmark capped at 32K.",
+        "note": "Dense O(N^2) prefill benchmark is capped at 32K context.",
         "bound": "compute"
       },
       {
@@ -131,7 +130,7 @@
         "status": "skipped_dense_o_n2",
         "latency_us": null,
         "gbps": null,
-        "note": "Engine switches to Sparse QSA above 64K; dense O(N^2) benchmark capped at 32K.",
+        "note": "Dense O(N^2) prefill benchmark is capped at 32K context.",
         "bound": "compute"
       }
     ],
@@ -330,101 +329,5 @@
         "us_per_1k_tok": 18.388
       }
     ]
-  },
-  "engine_ctx_sweep": [
-    {
-      "target": "64",
-      "target_tokens": 64,
-      "status": "ok",
-      "prompt_tokens": 42,
-      "cached_tokens": 0,
-      "completion_tokens": 38,
-      "cold_ttft_s": 0.0925,
-      "prefill_tok_s": 453.9,
-      "decode_tok_s": 63.13,
-      "total_s": 0.933
-    },
-    {
-      "target": "9K",
-      "target_tokens": 9000,
-      "status": "ok",
-      "prompt_tokens": 9358,
-      "cached_tokens": 0,
-      "completion_tokens": 2,
-      "cold_ttft_s": 1.9686,
-      "prefill_tok_s": 4753.7,
-      "decode_tok_s": 4.96,
-      "total_s": 2.472
-    },
-    {
-      "target": "32K",
-      "target_tokens": 32768,
-      "status": "ok",
-      "prompt_tokens": 34561,
-      "cached_tokens": 0,
-      "completion_tokens": 2,
-      "cold_ttft_s": 8.8017,
-      "prefill_tok_s": 3926.6,
-      "decode_tok_s": 0.54,
-      "total_s": 11.443
-    },
-    {
-      "target": "64K",
-      "target_tokens": 65536,
-      "status": "ok",
-      "prompt_tokens": 69154,
-      "cached_tokens": 0,
-      "completion_tokens": 2,
-      "cold_ttft_s": 21.9044,
-      "prefill_tok_s": 3157.1,
-      "decode_tok_s": 0.36,
-      "total_s": 26.004
-    },
-    {
-      "target": "128K",
-      "target_tokens": 131072,
-      "status": "ok",
-      "prompt_tokens": 140603,
-      "cached_tokens": 0,
-      "completion_tokens": 64,
-      "cold_ttft_s": 48.0338,
-      "prefill_tok_s": 2927.2,
-      "decode_tok_s": 12.37,
-      "total_s": 55.484
-    },
-    {
-      "target": "222K (e2e)",
-      "target_tokens": 221800,
-      "status": "ok",
-      "prompt_tokens": 221800,
-      "cached_tokens": 0,
-      "completion_tokens": 40,
-      "cold_ttft_s": 84.87,
-      "prefill_tok_s": 2613.4,
-      "decode_tok_s": 57.8
-    }
-  ],
-  "drafting_ab": [
-    {
-      "label": "OptOverlay2 (MTP)",
-      "passed": 4,
-      "total": 4,
-      "mean_decode_tok_s": 67.75,
-      "mean_ttft_ms": 91.5
-    },
-    {
-      "label": "DSpine-5k (CUDA Graph)",
-      "passed": 4,
-      "total": 4,
-      "mean_decode_tok_s": 27.56,
-      "mean_ttft_ms": 93.3
-    },
-    {
-      "label": "MicroLoop-5k (CUDA Graph)",
-      "passed": 4,
-      "total": 4,
-      "mean_decode_tok_s": 25.09,
-      "mean_ttft_ms": 93.8
-    }
-  ]
+  }
 }

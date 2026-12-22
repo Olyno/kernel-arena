@@ -1,7 +1,7 @@
 #include <metal_stdlib>
 using namespace metal;
 
-// Metal Champion extracted from engine/backend/metal_kernels.metal (ink2_relattn_prefill_fused).
+// Metal Champion (fused FA2 prefill).
 struct Fa2PrefillParams {
     uint seq_len;
     uint Q_heads;

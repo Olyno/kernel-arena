@@ -10,43 +10,10 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scripts"))
 
-from record_sweep import record_algo_sweep, record_engine_sweep
+from record_sweep import build_parser, record_algo_sweep
 
 
 class TestRecordSweep(unittest.TestCase):
-    def test_engine_sweep_seeds_baseline_and_tracks_current(self) -> None:
-        with tempfile.TemporaryDirectory() as td:
-            fp = Path(td) / "context_sweeps.json"
-            fp.write_text(
-                json.dumps(
-                    {
-                        "metadata": {"model_note": "baseline model"},
-                        "algo_sweeps": {},
-                        "engine_ctx_sweep": [
-                            {"target": "4K", "target_tokens": 4096, "status": "ok", "prefill_tok_s": 3000.0, "cold_ttft_s": 1.3}
-                        ],
-                    }
-                ),
-                encoding="utf-8",
-            )
-            new_rows = [
-                {"target": "4K", "target_tokens": 4096, "status": "ok", "prefill_tok_s": 4500.0, "cold_ttft_s": 0.9}
-            ]
-            data = record_engine_sweep(fp, snap_id="opt-1", label="Opt v1", date="2026-12-21", rows=new_rows, model="v1")
-            self.assertEqual(len(data["engine_ctx_history"]), 2)
-            self.assertFalse(data["engine_ctx_history"][0]["is_current"])
-            self.assertTrue(data["engine_ctx_history"][1]["is_current"])
-            self.assertEqual(data["engine_ctx_sweep"], new_rows)
-
-            # Updating the same snapshot ID replaces in place instead of duplicating.
-            updated_rows = [
-                {"target": "4K", "target_tokens": 4096, "status": "ok", "prefill_tok_s": 4800.0, "cold_ttft_s": 0.85}
-            ]
-            data2 = record_engine_sweep(fp, snap_id="opt-1", label="Opt v1b", date="2026-12-21", rows=updated_rows, model="v1")
-            self.assertEqual(len(data2["engine_ctx_history"]), 2)
-            self.assertEqual(data2["engine_ctx_history"][1]["label"], "Opt v1b")
-            self.assertEqual(data2["engine_ctx_sweep"], updated_rows)
-
     def test_algo_sweep_seeds_baseline_and_updates_active(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             fp = Path(td) / "context_sweeps.json"
@@ -57,8 +24,7 @@ class TestRecordSweep(unittest.TestCase):
                             "attention/qsa_decode": [
                                 {"ctx": 4096, "status": "ok", "latency_us": 80.0, "us_per_1k_tok": 19.5, "gbps": 52.0}
                             ]
-                        },
-                        "engine_ctx_sweep": [],
+                        }
                     }
                 ),
                 encoding="utf-8",
@@ -75,6 +41,17 @@ class TestRecordSweep(unittest.TestCase):
             hist = data["algo_sweep_history"]["attention/qsa_decode"]
             self.assertEqual(len(hist), 2)
             self.assertEqual(data["algo_sweeps"]["attention/qsa_decode"], new_pts)
+
+    def test_recorder_only_accepts_algorithm_snapshots(self) -> None:
+        parser = build_parser()
+        with self.assertRaises(SystemExit):
+            parser.parse_args(["--file", "sweeps.json", "model", "--id", "v1"])
+        args = parser.parse_args(
+            ["--file", "sweeps.json", "algo", "--algo", "moe/topk_router", "--id", "v1",
+             "--label", "Vectorized v1", "--date", "2026-12-22", "--points-json", "points.json"]
+        )
+        self.assertEqual(args.kind, "algo")
+        self.assertEqual(args.algo, "moe/topk_router")
 
 
 if __name__ == "__main__":

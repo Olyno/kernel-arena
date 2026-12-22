@@ -4,7 +4,6 @@
   "title": "Symmetric BW16 (1.6 bpw) MoE GEMV",
   "priority": "sm121_priority",
   "summary": "Fixed-rate 1.600-bpw Barnes-Wall RM(1,4) lattice GEMV (c=1 in {-1,+1}, c=0 in {-2,0,+2}) using SoA 2x uint4 streaming loads, half2 c=1 dot, and batched rem32 FP32 sign-XOR c=0 accumulation with zero PTX spills.",
-  "engine_sources": [],
   "shapes": {
     "target": {
       "N": 18432,

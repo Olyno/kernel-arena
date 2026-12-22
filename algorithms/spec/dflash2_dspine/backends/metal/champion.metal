@@ -1,7 +1,7 @@
 #include <metal_stdlib>
 using namespace metal;
 
-// Metal Champion extracted from engine/backend/metal_kernels.metal (nie_metal_early_probe_hidden_stats).
+// Metal Champion (early-probe hidden-state stats).
 struct EarlyProbeParams {
     uint rows;
     uint dim;

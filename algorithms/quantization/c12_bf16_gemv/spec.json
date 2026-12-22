@@ -4,9 +4,6 @@
   "title": "C12 Lossless 12-Bit BF16 Codec & GEMV",
   "priority": "sm121_priority",
   "summary": "Bit-exact BF16 split into per-row max-exponent reference (eb) + sign/mantissa byte (m8) + 4-bit exponent-delta nibble (e4, sentinel 15 = CSR escape); packed GEMV streams 1.5 bytes/weight (-25% DRAM vs BF16) with 0-ULP round-trip.",
-  "engine_sources": [
-    "engine/cuda/nie_gemv_bf16.cu"
-  ],
   "shapes": {
     "target": {
       "rows": 129280,

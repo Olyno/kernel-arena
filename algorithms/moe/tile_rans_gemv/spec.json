@@ -4,7 +4,6 @@
   "title": "128B-Aligned 32-Lane Tile-rANS MoE GEMV",
   "priority": "sm121_priority",
   "summary": "Entropy-coded MoE GEMV where each 128-weight tile is a 128B-aligned block of 32 interleaved rANS substreams (one warp lane per substream, 4 symbols per lane, 12-bit frequency precision M=4096): 32 uint32 lane states followed by three uint16 renorm planes, addressed through per-tile word offsets interpreted modulo stream capacity. Decoder per lane: slot = state & 4095, bounded CDF scan, state = freq*(state>>12) + slot - cdf[s], 16-bit renorm pull when state < 2^16; decoded LUT value times x, butterfly-reduced over the warp, scaled by row_scale. The arena harness passes the 32-bit word streams as int32* (identical width) and the 17-entry uint16 CDF as 17 int32 words; kernels consume them at their declared uint32/uint16 widths.",
-  "engine_sources": [],
   "shapes": {
     "target": {
       "N": 2304,

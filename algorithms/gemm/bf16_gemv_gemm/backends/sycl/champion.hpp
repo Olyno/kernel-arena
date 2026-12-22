@@ -6,8 +6,8 @@
 #include <sycl/ext/oneapi/matrix/matrix.hpp>
 #endif
 
-// SYCL Champion extracted from engine/backend/sycl_xmx_kernels.hpp.
-namespace nie_arena {
+// SYCL Champion: BF16 GEMM through the oneAPI matrix extension.
+namespace arena_sycl {
 #if defined(SYCL_LANGUAGE_VERSION) || defined(__SYCL_DEVICE_ONLY__)
 inline void launch_xmx_bf16_gemm(
     sycl::queue& q, const float* a, const float* w, float* out, int m, int n, int k

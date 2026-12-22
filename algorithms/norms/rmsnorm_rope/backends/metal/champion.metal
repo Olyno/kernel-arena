@@ -1,7 +1,7 @@
 #include <metal_stdlib>
 using namespace metal;
 
-// Metal Champion extracted from engine/backend/metal_kernels.metal (splash_rmsnorm_qkv_fused path).
+// Metal Champion (fused RMSNorm + QKV).
 struct RmsNormRopeParams {
     uint B;
     uint H;

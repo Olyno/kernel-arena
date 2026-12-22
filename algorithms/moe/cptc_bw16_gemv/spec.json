@@ -4,7 +4,6 @@
   "title": "CPTC Trellis / BW16 Lattice Codebook GEMV",
   "priority": "sm121_priority",
   "summary": "Geometry-generic routed-expert GEMV over Computed-Permutation Trellis Coding (2-IMUL + 64B register LUT, fractional 1.5/2.0 bpw) and Barnes-Wall BW16 RM(1,4) lattice decode (pure XOR/add, zero LUT), selected by runtime mode.",
-  "engine_sources": [],
   "shapes": {
     "target": {
       "num_tokens": 4,

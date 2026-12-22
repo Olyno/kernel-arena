@@ -221,8 +221,8 @@ class GdnKeyScalingTest(unittest.TestCase):
     def test_sm121a_spills_bit_exact_and_speed(self) -> None:
         nvcc = shutil.which("nvcc")
         if not nvcc:
-            if os.environ.get("NIE_STRICT_PTX") == "1":
-                self.fail("NIE_STRICT_PTX=1 requires nvcc for sm_121a verification")
+            if os.environ.get("ARENA_STRICT_PTX") == "1":
+                self.fail("ARENA_STRICT_PTX=1 requires nvcc for sm_121a verification")
             self.skipTest("nvcc not installed on this host")
         with tempfile.TemporaryDirectory() as tmp:
             tmp_p = Path(tmp)

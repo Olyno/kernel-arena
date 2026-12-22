@@ -176,7 +176,7 @@ class ZipFusionKvContract(unittest.TestCase):
         txt = KERNEL_CU.read_text(encoding="utf-8")
         for sym in ("zipfusion_kv_decode_cuda_launch", "zipfusion_kv_oracle_cuda_launch"):
             self.assertRegex(txt, r'extern\s+"C"\s+void\s+' + sym + r'\s*\(')
-        report = bench.run_sync_check(ARENA_ROOT, ARENA_ROOT.parent)
+        report = bench.run_sync_check(ARENA_ROOT)
         self.assertTrue(report["ok"], f"sync-check errors: {report['errors']}")
 
     def test_files_within_loc_budget(self) -> None:

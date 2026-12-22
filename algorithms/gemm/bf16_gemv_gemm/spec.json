@@ -4,13 +4,6 @@
   "title": "BF16 Batched GEMV & Prefill GEMM",
   "priority": "sm121_priority",
   "summary": "Multi-input batched BF16 GEMV & tiled prefill GEMM reusing weight rows across K tokens in registers.",
-  "engine_sources": [
-    "engine/cuda/nie_gemv_bf16.cu",
-    "engine/cuda/nie_prefill_gemm_bf16.cu",
-    "engine/cuda/nie_prefill_gemm_w4a16.cu",
-    "engine/backend/hip_kernels.hip",
-    "engine/backend/sycl_xmx_kernels.hpp"
-  ],
   "shapes": {
     "target": {
       "M": 4,

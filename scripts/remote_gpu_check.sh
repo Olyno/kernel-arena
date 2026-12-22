@@ -32,5 +32,5 @@ ssh "${host}" "flock '${lock_file}' bash -lc '
   set -euo pipefail
   export PATH=\"/usr/local/cuda/bin:\$PATH\"
   cd \"${remote_dir}\"
-  NIE_STRICT_PTX=1 python3 -m unittest discover -s tests -p \"${test_file}\" -v
+  ARENA_STRICT_PTX=1 python3 -m unittest discover -s tests -p \"${test_file}\" -v
 '"

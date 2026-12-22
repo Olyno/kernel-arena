@@ -8,7 +8,7 @@
 #define __shared__
 #endif
 
-// ROCm Champion extracted from engine/backend/hip_kernels.hip (rmsnorm_hyper_down_fused_kernel).
+// ROCm Champion (RMSNorm + hyper-down fused).
 __global__ void rmsnorm_hyper_down_fused_hip(
     const float* __restrict__ hidden,
     const float* __restrict__ norm_w,

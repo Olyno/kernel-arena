@@ -4,9 +4,6 @@
   "title": "Certified INT8 LM Head (CS-Pruned Argmax + Gumbel-Max)",
   "priority": "sm121_priority",
   "summary": "Per-row symmetric INT8 LM head with FP64 Cauchy-Schwarz/Higham upper-bound screening and inline Philox4x32 Gumbel-Max: provably certifies the same token as an exhaustive FP64 scan for T=0 greedy and T>0 sampled decoding while streaming 1 B/weight.",
-  "engine_sources": [
-    "engine/cuda/nie_sampler_common.cuh"
-  ],
   "shapes": {
     "target": {
       "rows": 4,

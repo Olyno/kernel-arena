@@ -2,8 +2,7 @@
 #include <stdint.h>
 #include <math.h>
 
-// CUDA Champion extracted from engine/cuda/nie_sampler_fused.cu:
-// Ordered bit-key warp Top-K & temperature-scaled probability reduction.
+// CUDA Champion: ordered bit-key warp Top-K & temperature-scaled probability reduction.
 __global__ void __launch_bounds__(256) fused_sampler_cuda_kernel(
     int rows, int vocab, int top_k, float temp,
     const float* __restrict__ logits,

@@ -2,7 +2,7 @@
 #include <math.h>
 #include <stdint.h>
 
-/* C99 Champion: Speculative hidden-state RMS + parent cosine probe (ref: engine/backend/cpu_backend.c). */
+/* C99 Champion: Speculative hidden-state RMS + parent cosine probe. */
 void dflash2_dspine_run(
     int rows,
     int dim,

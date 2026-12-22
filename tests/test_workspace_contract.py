@@ -14,7 +14,7 @@ declare in ``c_abi.workspace``:
 Everything hardware-facing runs on a real SM121 device and goes through bench.py's public
 API (``generate_cuda_runner_source`` / ``compile_cuda_shared_runner`` /
 ``execute_cuda_runner`` / ``execute_cuda_parity`` / ``execute_cuda_launch_ws``) with the
-arena's own nvcc flags and ``NIE_STRICT_PTX`` enforcement. No mocks and no tolerance-only
+arena's own nvcc flags and ``ARENA_STRICT_PTX`` enforcement. No mocks and no tolerance-only
 comparisons: cross-ownership parity is asserted bit-for-bit on identical inputs.
 """
 
@@ -39,7 +39,7 @@ if str(SCRIPTS) not in sys.path:
 import bench  # noqa: E402
 
 REMOTE_PREFIX = "arena_ws_contract"
-NIE_STRICT = os.environ.get("NIE_STRICT_PTX", "0") == "1"
+ARENA_STRICT = os.environ.get("ARENA_STRICT_PTX", "0") == "1"
 CASE_NAMES = (
     "stateless", "zero", "arena_owned", "growth", "capture",
     "insufficient", "two_streams", "release_order", "violations", "alloc_failure",
@@ -331,7 +331,7 @@ _FIXTURES = {
 _DRIVER = r'''
 """Runs the workspace-contract cases against bench.py's public API on this CUDA host.
 
-Everything here plays the part of an engine caller: it owns streams, workspaces and device
+Everything here plays the part of a runtime caller: it owns streams, workspaces and device
 buffers through the CUDA runtime, and reaches the challenger only through bench.py.
 """
 
@@ -795,7 +795,7 @@ def _still_poisoned(out_ptr, n):
 
 
 def _refusal(so, spec, shape, ws_addr, ws_bytes):
-    """One caller-side attempt against poisoned buffers, exactly as an engine would make it."""
+    """One caller-side attempt against poisoned buffers, exactly as a runtime caller would make it."""
     n = shape["n"]
     in_ptr, out_ptr = _h2d(_ramp(n, 977, 0.001, -2.0)), _alloc((n + 1) * 4)
     _check(RT.cudaMemset(out_ptr, 0x5A, ctypes.c_size_t((n + 1) * 4)), "poison-out")
@@ -965,10 +965,10 @@ class TestWorkspaceContractSM121(unittest.TestCase):
         if not cls.host and not cls.local_cuda:
             message = (
                 "no CUDA host available: set ARENA_GPU_HOST or run on a host with nvcc"
-                if NIE_STRICT
+                if ARENA_STRICT
                 else "Set ARENA_GPU_HOST (or run on a CUDA host) for the SM121 workspace cases"
             )
-            if NIE_STRICT:
+            if ARENA_STRICT:
                 raise cls.failureException(message)
             raise unittest.SkipTest(message)
         cls.scratch = Path(tempfile.mkdtemp(prefix="arena_ws_contract_"))
@@ -996,7 +996,7 @@ class TestWorkspaceContractSM121(unittest.TestCase):
 
     @classmethod
     def _run_driver(cls) -> dict[str, dict[str, Any]]:
-        env = dict(os.environ, NIE_STRICT_PTX="1")
+        env = dict(os.environ, ARENA_STRICT_PTX="1")
         if cls.local_cuda:
             cmd = [sys.executable, str(cls.scratch / "ws_driver.py")]
             proc = subprocess.run(
@@ -1012,7 +1012,7 @@ class TestWorkspaceContractSM121(unittest.TestCase):
             inner = (
                 f"cd {remote} && PATH=/usr/local/cuda/bin:$PATH "
                 f"LD_LIBRARY_PATH=/usr/local/cuda/lib64:${{LD_LIBRARY_PATH:-}} "
-                f"NIE_STRICT_PTX=1 python3 ws_driver.py"
+                f"ARENA_STRICT_PTX=1 python3 ws_driver.py"
             )
             try:
                 proc = subprocess.run(
@@ -1037,7 +1037,7 @@ class TestWorkspaceContractSM121(unittest.TestCase):
     def test_stateless_challenger_keeps_the_old_abi(self) -> None:
         f = self._facts("stateless")
         self.assertTrue(f["compiled"], msg=f.get("reason"))
-        self.assertEqual(f["spills"], 0, msg="NIE_STRICT_PTX: stateless fixture spilled")
+        self.assertEqual(f["spills"], 0, msg="ARENA_STRICT_PTX: stateless fixture spilled")
         self.assertTrue(f["ok"], msg=str(f))
         self.assertFalse(f["launch_ws_exported"], msg="a stateless challenger must not export a workspace entry")
         self.assertEqual(f["diag"], -1.0, msg="a stateless challenger must not receive scratch")
@@ -1046,7 +1046,7 @@ class TestWorkspaceContractSM121(unittest.TestCase):
         stateless = self._facts("stateless")
         f = self._facts("zero")
         self.assertTrue(f["compiled"], msg=f.get("reason"))
-        self.assertEqual(f["spills"], 0, msg="NIE_STRICT_PTX: zero-workspace fixture spilled")
+        self.assertEqual(f["spills"], 0, msg="ARENA_STRICT_PTX: zero-workspace fixture spilled")
         self.assertTrue(f["ok"], msg=str(f))
         self.assertEqual(f["required"], 0)
         self.assertTrue(f["launch_ws_exported"], msg="a declaring challenger must export the launch contract")
@@ -1059,7 +1059,7 @@ class TestWorkspaceContractSM121(unittest.TestCase):
     def test_arena_owned_scratch_matches_caller_owned_bits(self) -> None:
         f = self._facts("arena_owned")
         self.assertTrue(f["compiled"], msg=f.get("reason"))
-        self.assertEqual(f["spills"], 0, msg="NIE_STRICT_PTX: workspace challenger spilled")
+        self.assertEqual(f["spills"], 0, msg="ARENA_STRICT_PTX: workspace challenger spilled")
         self.assertTrue(f["ok"], msg=str(f))
         self.assertEqual(f["diag"], 0.0, msg="arena-owned scratch is not alignment-conformant")
         self.assertEqual(f["caller_rc"], 0, msg=f"caller-owned launch rejected: {f.get('caller_rc')}")

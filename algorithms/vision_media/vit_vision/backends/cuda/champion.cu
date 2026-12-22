@@ -1,7 +1,7 @@
 #include <cuda_runtime.h>
 #include <math.h>
 
-// CUDA Champion extracted from engine/cuda/nie_vision.cu (nie_vision_linear_f32_kernel).
+// CUDA Champion (fused linear + GELU).
 static constexpr int VIS_BM = 32;
 static constexpr int VIS_BN = 32;
 static constexpr int VIS_BK = 16;

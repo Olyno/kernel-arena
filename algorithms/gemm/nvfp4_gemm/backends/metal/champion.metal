@@ -1,7 +1,7 @@
 #include <metal_stdlib>
 using namespace metal;
 
-// Metal Champion extracted from engine/backend/metal_kernels.metal (uzu_w4a8_asym_g32_gemm).
+// Metal Champion (W4A8 asymmetric GEMM, group-32 scales).
 struct Nvfp4GemmParams {
     uint m;
     uint n;

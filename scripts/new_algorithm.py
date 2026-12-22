@@ -101,7 +101,7 @@ kernel void {aid}_metal_kernel(
 #pragma once
 #if defined(SYCL_LANGUAGE_VERSION) || defined(__SYCL_DEVICE_ONLY__)
 #include <sycl/sycl.hpp>
-namespace nie_arena {{
+namespace arena_sycl {{
 inline void launch_{aid}_sycl(sycl::queue& q, int total, const float* x, float* out) {{
     q.parallel_for(sycl::range<1>(static_cast<size_t>(total)), [=](sycl::id<1> idx) {{
         const int i = static_cast<int>(idx[0]);
@@ -130,7 +130,6 @@ def scaffold_algorithm(
     summary: str = "",
     metric_unit: str = "GB/s",
     backends: list[str] | None = None,
-    engine_sources: list[str] | None = None,
     arena_root: Path = ARENA_ROOT,
     route: str | None = None,
     register: bool = True,
@@ -171,7 +170,6 @@ def scaffold_algorithm(
         "title": title,
         "priority": priority,
         "summary": summary_text,
-        "engine_sources": engine_sources or [],
         "shapes": {
             "target": {"batch": 64, "N": 4096},
             "verify": {"batch": 4, "N": 256},
@@ -241,12 +239,6 @@ def main(argv: list[str] | None = None) -> int:
         help="Kernel backends to scaffold alongside cpu (e.g. cuda_sm121 rocm metal)",
     )
     parser.add_argument(
-        "--engine-sources",
-        nargs="*",
-        default=[],
-        help="Optional engine/ source file paths mapped to this algorithm",
-    )
-    parser.add_argument(
         "--route",
         default=None,
         help="Optional canonical route (<category>/<primary_id>) for grouping variants",
@@ -267,7 +259,6 @@ def main(argv: list[str] | None = None) -> int:
         summary=args.summary,
         metric_unit=args.metric_unit,
         backends=args.backends,
-        engine_sources=args.engine_sources,
         arena_root=args.root,
         route=args.route,
         register=not args.no_register,

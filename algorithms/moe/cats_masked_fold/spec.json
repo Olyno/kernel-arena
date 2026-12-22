@@ -4,7 +4,6 @@
   "title": "CATS Closed-Gate SwiGLU Static-Mean Bias Fold",
   "priority": "sm121_priority",
   "summary": "INT8 routed SwiGLU MoE GEMV that always evaluates the W1 gate projection, then skips every W3/W2 DRAM load for slots whose max gate response stays at or below the closed-gate threshold, adding the offline-folded static-mean bias vector instead.",
-  "engine_sources": [],
   "shapes": {
     "target": {
       "tokens": 4,

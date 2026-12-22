@@ -8,7 +8,7 @@
 #define __shared__
 #endif
 
-// ROCm Champion extracted from engine/backend/hip_kernels.hip (hipkittens_gemm_mxfp4_kernel).
+// ROCm Champion (MXFP4 tensor-core GEMM).
 __device__ inline float hip_mxfp4_e2m1(uint8_t nib) {
     static const float kLut[16] = {
         0.0f,  0.5f,  1.0f,  1.5f,  2.0f,  3.0f,  4.0f,  6.0f,
@@ -18,7 +18,7 @@ __device__ inline float hip_mxfp4_e2m1(uint8_t nib) {
 }
 
 template <int TILE_M, int TILE_N, int TILE_K>
-__global__ void hipkittens_gemm_nvfp4_kernel(
+__global__ void nvfp4_gemm_hip_kernel(
     const float* __restrict__ a,
     const uint8_t* __restrict__ b_packed,
     const float* __restrict__ scales,

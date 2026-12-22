@@ -5,7 +5,6 @@
   "priority": "sm121_priority",
   "summary": "Dense INT8 row-scaled gated SwiGLU MLP GEMV that evaluates every gate row first, skips the W_up rows and W_down fold-tile chunks whose max gate magnitude stays at or below the closed-gate threshold, and folds the offline static closed-gate mean bias into the output.",
   "roofline_target": "Gate rows always streamed; open tiles touch only their own W_up rows and W_down chunks; closed tiles add one folded static-mean bias vector and zero weight bytes, cutting 30-50% of W_up/W_down DRAM tile loads.",
-  "engine_sources": [],
   "shapes": {
     "target": {
       "tokens": 4,

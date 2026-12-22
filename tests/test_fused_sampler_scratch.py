@@ -19,7 +19,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 BACKEND = ROOT / "algorithms" / "sampling" / "fused_sampler" / "backends" / "cuda_sm121"
 CPU_SRC = ROOT / "algorithms" / "sampling" / "fused_sampler" / "backends" / "cpu" / "champion.c"
-STRICT_PTX = os.environ.get("NIE_STRICT_PTX", "0") == "1"
+STRICT_PTX = os.environ.get("ARENA_STRICT_PTX", "0") == "1"
 NVCC = shutil.which("nvcc")
 K_SPLITS, K_MAX_K, ROW_CAP, ALIGN = 24, 64, 64, 256
 TARGET, VERIFY, FALLBACK = (64, 196608), (16, 4096), [(65, 4096), (1, 252), (8, 196612), (4, 4095)]

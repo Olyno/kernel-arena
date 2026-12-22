@@ -21,9 +21,8 @@ TOL = SPEC["tolerances"]
 NVCC_FLAGS = ["-O3", "--use_fast_math", "-arch=sm_121a"]
 F32P = ctypes.POINTER(ctypes.c_float)
 
-# Spelled via literal concatenation so the guard file stays free of the tokens.
 _FORBIDDEN = [
-    ("U30" "L34", re.I), ("w" "241", re.I), ("SP" "-", re.I),
+    (r"\bU\d{2,}L\d+", re.I), (r"\bW\d+(?:-\d+)?\b", re.I), ("SP-", re.I),
     ("gx" "10", re.I), (r"\b" + "m" "si" + r"\b", re.I),
 ]
 
@@ -345,7 +344,7 @@ class AttentionKvLayoutSm121Parity(unittest.TestCase):
             ["nvidia-smi", "-L"], capture_output=True, text=True
         ).returncode != 0:
             self.skipTest("no CUDA device visible")
-        strict = os.environ.get("NIE_STRICT_PTX", "0") == "1"
+        strict = os.environ.get("ARENA_STRICT_PTX", "0") == "1"
         with tempfile.TemporaryDirectory() as tmp:
             tmp_p = Path(tmp)
             obj = tmp_p / "chal.o"
@@ -354,7 +353,7 @@ class AttentionKvLayoutSm121Parity(unittest.TestCase):
                 capture_output=True, text=True,
             )
             if ptx.returncode != 0 and not strict and "sm_121" in (ptx.stderr + ptx.stdout).lower():
-                self.skipTest("toolchain predates the SM121 target and NIE_STRICT_PTX is unset")
+                self.skipTest("toolchain predates the SM121 target and ARENA_STRICT_PTX is unset")
             self.assertEqual(ptx.returncode, 0, ptx.stderr)
             for line in ptx.stderr.splitlines():
                 for pat in (r"(\d+) bytes stack frame", r"(\d+) bytes spill stores",

@@ -338,7 +338,7 @@ class TestSm121StreamIsolation(unittest.TestCase):
         if cls.build is not None and getattr(cls, "tmpdir", None): cls.tmpdir.cleanup()
     def test_zero_ptx_spills_on_strict_target(self):
         total = sum(int(v) for pat in (r"(\d+) bytes spill stores", r"(\d+) bytes spill loads") for v in re.findall(pat, self.build[0].stderr))
-        if os.environ.get("NIE_STRICT_PTX") == "1": self.assertEqual(total, 0, "NIE_STRICT_PTX=1 forbids PTX register spills")
+        if os.environ.get("ARENA_STRICT_PTX") == "1": self.assertEqual(total, 0, "ARENA_STRICT_PTX=1 forbids PTX register spills")
     def test_multi_stream_isolation_and_graph(self):
         proc = subprocess.run([str(self.build[1])], capture_output=True, text=True, timeout=600)
         sys.stdout.write(proc.stdout)

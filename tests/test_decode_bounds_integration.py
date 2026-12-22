@@ -22,7 +22,7 @@ reference - and adds what the sibling test does not check:
   assumed.
 * **No silent skips.** The matrix size, the device identity (SM121 / compute 12.1), the
   ptxas spill report and the Compute Sanitizer summary are all asserted; under
-  ``NIE_STRICT_PTX=1`` a missing CUDA host is a failure, never a skip.
+  ``ARENA_STRICT_PTX=1`` a missing CUDA host is a failure, never a skip.
 * **Carried state.** Every case is launched twice back-to-back into a freshly
   sentinel-filled output; identical bits across the two launches prove the device-side
   ``g_dec_done`` / ``g_dec_m`` / ``g_dec_l`` / ``g_dec_o`` combine state is fully reset
@@ -474,11 +474,11 @@ class TestDecodeBoundsIntegration(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls) -> None:
-        if os.environ.get("NIE_STRICT_PTX", "0") == "1":
+        if os.environ.get("ARENA_STRICT_PTX", "0") == "1":
             local_cuda = bool(shutil.which("nvcc") and shutil.which("compute-sanitizer"))
             if not local_cuda and not os.environ.get("ARENA_GPU_HOST", "").strip():
                 raise cls.failureException(
-                    "NIE_STRICT_PTX=1 forbids skipping GPU cases: no local nvcc/"
+                    "ARENA_STRICT_PTX=1 forbids skipping GPU cases: no local nvcc/"
                     "compute-sanitizer and no ARENA_GPU_HOST configured."
                 )
         frozen_kernel = _git_blob(FROZEN_REV, KERNEL_REL)

@@ -4,16 +4,6 @@
   "title": "Grouped MoE FP4 SwiGLU FFN",
   "priority": "sm121_priority",
   "summary": "Fused NVFP4 grouped Mixture-of-Experts Gate+Up SwiGLU and weighted Down projection across top-K active experts.",
-  "engine_sources": [
-    "engine/cuda/nie_cuda_mma.cu",
-    "engine/cuda/nie_pws_moe_fp4.cu",
-    "engine/cuda/nie_pws_moe_fp4_m16.cu",
-    "engine/cuda/nie_monomoe.cu",
-    "engine/cuda/nie_cuda_group.cu",
-    "engine/cuda/nie_cuda_group_kernels.cu",
-    "engine/backend/hip_kernels.hip",
-    "engine/backend/metal_kernels.metal"
-  ],
   "shapes": {
     "target": {
       "tokens": 8,

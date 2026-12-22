@@ -4,13 +4,6 @@
   "title": "NVFP4 Tensor-Core GEMM",
   "priority": "sm121_priority",
   "summary": "Prefill/multi-token NVFP4 E2M1 matrix multiplication with group-16 scales and PTX mma.sync.aligned.m16n8k16 tensor-core tiling.",
-  "engine_sources": [
-    "engine/cuda/nie_nvfp4_gemm.cu",
-    "engine/cuda/nie_decode_fp4_gemm.cu",
-    "engine/cuda/nie_pws_dense_fp4.cu",
-    "engine/backend/hip_kernels.hip",
-    "engine/backend/metal_kernels.metal"
-  ],
   "shapes": {
     "target": {
       "M": 64,

@@ -4,9 +4,6 @@
   "title": "DeepSeek-V4.1 SqrtSoftplus NoAux-TC Coal4 Router",
   "priority": "sm121_priority",
   "summary": "Fused sqrt(softplus(logit)) + bias-assisted NoAux-TC top-6 selection among 384 experts with unbiased weight renormalization.",
-  "engine_sources": [
-    "engine/cuda/nie_deepseek_v41.cu"
-  ],
   "shapes": {
     "target": {
       "num_tokens": 16,

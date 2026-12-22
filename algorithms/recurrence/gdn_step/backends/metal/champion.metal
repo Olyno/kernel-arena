@@ -1,7 +1,7 @@
 #include <metal_stdlib>
 using namespace metal;
 
-// Metal Champion extracted from engine/backend/metal_kernels.metal (flashqla_gdn_fused_step).
+// Metal Champion (fused flash-QLA GDN step).
 struct GdnStepParams {
     uint B;
     uint H;

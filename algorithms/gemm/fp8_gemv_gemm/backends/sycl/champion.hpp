@@ -6,8 +6,8 @@
 #include <sycl/ext/oneapi/matrix/matrix.hpp>
 #endif
 
-// SYCL Champion extracted from engine/backend/sycl_xmx_kernels.hpp (XMX DPAS FP8 GEMM).
-namespace nie_arena {
+// SYCL Champion (XMX DPAS FP8 GEMM).
+namespace arena_sycl {
 inline float decode_fp8_e4m3(uint8_t v) {
     const int sign = (v & 0x80u) ? -1 : 1;
     const int exp = (v >> 3) & 0x0Fu;

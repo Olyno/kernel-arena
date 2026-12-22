@@ -4,9 +4,6 @@
   "title": "Conditional ZipServ TCA-TBE Exponent/Mantissa Bitplane GEMV",
   "priority": "sm121_priority",
   "summary": "Tile-Compressed Exponent + Mantissa Bitplane BF16 GEMV: per-tile base exponent + control byte (zero-skip + 2/3-bit code width) + tile-local 3-bit exponent-delta bitplanes with raw-escape fallback + sign+mantissa byte. Runtime gating takes zero/near-zero exponent tiles on a fast-skip path that never unpacks the mantissa bitplanes; the packed stream is 1.375 B/weight (-31.25% DRAM vs BF16) and 0-ULP for tiles whose exponent span fits the active code range.",
-  "engine_sources": [
-    "engine/cuda/nie_gemv_bf16.cu"
-  ],
   "shapes": {
     "target": {
       "rows": 129280,

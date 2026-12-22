@@ -1,7 +1,7 @@
 #include <metal_stdlib>
 using namespace metal;
 
-// Metal Champion extracted from engine/backend/metal_kernels.metal.
+// Metal Champion: E4M3-decoded GEMM.
 struct Fp8GemmParams {
     uint m;
     uint n;

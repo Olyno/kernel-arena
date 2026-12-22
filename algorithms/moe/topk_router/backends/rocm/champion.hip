@@ -8,7 +8,7 @@
 #define __shared__
 #endif
 
-// ROCm Champion extracted from engine/backend/hip_kernels.hip (router selection path).
+// ROCm Champion (router selection path).
 __global__ void hip_topk_router_kernel(
     const float* __restrict__ logits,
     float* __restrict__ out,

@@ -4,9 +4,6 @@
   "title": "DeepSeek-V4.1 CSA2 Sparse Attention + Inverse RoPE",
   "priority": "sm121_priority",
   "summary": "Online-softmax sparse gather attention over sliding-window and Two-Level Indexer KV slots with attn_sink and inverse RoPE tail rotation.",
-  "engine_sources": [
-    "engine/cuda/nie_deepseek_v41.cu"
-  ],
   "shapes": {
     "target": {
       "q_tokens": 4,

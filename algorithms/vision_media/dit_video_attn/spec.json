@@ -4,10 +4,6 @@
   "title": "ZenAttention Mixed 4/8-bit Video DiT Attention",
   "priority": "sm121_priority",
   "summary": "Mixed 4/8-bit streaming tiled video DiT attention with online softmax and per-tile precision gating.",
-  "engine_sources": [
-    "engine/cuda/nie_vision.cu",
-    "engine/backend/metal_kernels.metal"
-  ],
   "shapes": {
     "target": {
       "seq_len": 2048,

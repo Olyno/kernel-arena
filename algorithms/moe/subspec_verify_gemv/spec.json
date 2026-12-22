@@ -4,7 +4,6 @@
   "title": "Batched Speculative Native MXFP4 Expert Verify GEMV",
   "priority": "sm121_priority",
   "summary": "Native MXFP4 (E2M1 nibble + per-32 UE8M0 scale) MoE GEMV that loads each weight block exactly once and folds the dot products of up to 12 speculative tokens through one decode pass with register-resident accumulators, while a per-row verify mask skips every weight load for experts already verified exact in RAM or inactive.",
-  "engine_sources": [],
   "shapes": {
     "target": {
       "N": 2304,

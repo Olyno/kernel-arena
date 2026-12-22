@@ -8,7 +8,7 @@
 #define __shared__
 #endif
 
-// ROCm Champion extracted from engine/backend/hip_kernels.hip.
+// ROCm Champion: fused RMSNorm + partial RoPE.
 __global__ void hip_rmsnorm_rope_kernel(
     const float* __restrict__ x,
     const float* __restrict__ weight,

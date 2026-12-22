@@ -1,4 +1,4 @@
-"""Unit tests for Kernel Arena (Arena-First Kernel Policy, 20 engine algos, bench.py, new_algorithm.py, ci_bot.py)."""
+"""Unit tests for Kernel Arena (Arena-First Kernel Policy, arena algorithm inventory, bench.py, new_algorithm.py, ci_bot.py)."""
 
 from __future__ import annotations
 
@@ -18,7 +18,6 @@ from pathlib import Path
 from unittest import mock
 
 ARENA_ROOT = Path(__file__).resolve().parent.parent
-REPO_ROOT = ARENA_ROOT.parent
 sys.path.insert(0, str(ARENA_ROOT / "scripts"))
 
 import bench  # noqa: E402
@@ -92,12 +91,16 @@ FORBIDDEN_INTERNAL_TOKENS = re.compile(
     + "".join(["PL", "AN", r"\.md"])
     + "|"
     + "".join(["LED", "GER", r"\.md"])
+    + "|"
+    + "".join(["st", "ream", "forge"])
+    + r"|\b"
+    + "".join(["ni", "e_"])
 )
 
 
 class TestArenaPolicyAndSync(unittest.TestCase):
-    def test_sync_check_passes_for_all_20_engine_algorithms(self) -> None:
-        report = bench.run_sync_check(ARENA_ROOT, REPO_ROOT)
+    def test_sync_check_passes_for_all_arena_algorithms(self) -> None:
+        report = bench.run_sync_check(ARENA_ROOT)
         self.assertTrue(report["ok"], f"sync-check errors: {report['errors']}")
         self.assertGreaterEqual(report["algorithm_count"], len(EXPECTED_ALGORITHMS))
 
@@ -107,11 +110,10 @@ class TestArenaPolicyAndSync(unittest.TestCase):
         self.assertEqual(py_in_algos, [], f"Disallowed .py files in algorithms/: {py_in_algos}")
         self.assertEqual(py_in_subs, [], f"Disallowed .py files in submissions/: {py_in_subs}")
 
-    def test_discovery_matches_expected_20_algorithms_and_engine_sources(self) -> None:
+    def test_discovery_matches_expected_algorithms_and_champions(self) -> None:
         discovered = bench.discover_algorithms(ARENA_ROOT)
         algo_map = {entry["algo"]: entry for entry in discovered}
         self.assertGreaterEqual(len(algo_map), len(EXPECTED_ALGORITHMS))
-        engine_tree_present = (REPO_ROOT / "engine").is_dir()
 
         for algo_path, expected_priority in EXPECTED_ALGORITHMS:
             with self.subTest(algo=algo_path):
@@ -122,9 +124,6 @@ class TestArenaPolicyAndSync(unittest.TestCase):
             with self.subTest(algo=algo_path):
                 spec = entry["spec"]
                 self.assertIn(spec["priority"], ("sm121_priority", "general"))
-                if engine_tree_present:
-                    for rel in spec.get("engine_sources", []):
-                        self.assertTrue((REPO_ROOT / rel).exists(), f"{algo_path}: missing {rel}")
                 self.assertIn("cpu", spec["target_backends"])
                 for b in spec["target_backends"]:
                     champ_file = bench.BACKEND_CHAMPION_FILE[b]
@@ -775,7 +774,7 @@ class TestCudaRunnerAndSpillPolicy(unittest.TestCase):
             return "/usr/bin/nvcc" if cmd == "nvcc" else orig_which(cmd)
 
         with mock.patch("bench.shutil.which", side_effect=fake_which_nvcc), mock.patch.dict(
-            os.environ, {"NIE_STRICT_PTX": "1"}
+            os.environ, {"ARENA_STRICT_PTX": "1"}
         ):
             with mock.patch("bench.subprocess.run", side_effect=fake_nvcc_with_spill):
                 res_spill = bench.run_benchmark(
@@ -788,9 +787,9 @@ class TestCudaRunnerAndSpillPolicy(unittest.TestCase):
                 )
                 self.assertFalse(res_spill["passed"])
                 self.assertEqual(res_spill["verdict"], "REJECTED")
-                self.assertIn("NIE_STRICT_PTX=1", res_spill["reason"])
+                self.assertIn("ARENA_STRICT_PTX=1", res_spill["reason"])
 
-            # Verify champion spill is also enforced under NIE_STRICT_PTX=1
+            # Verify champion spill is also enforced under ARENA_STRICT_PTX=1
             call_count = {"n": 0}
 
             def fake_nvcc_champ_spill(cmd: list[str], **kwargs: object) -> subprocess.CompletedProcess[str]:
@@ -819,7 +818,7 @@ class TestCudaRunnerAndSpillPolicy(unittest.TestCase):
                 self.assertFalse(res_champ_spill["passed"])
                 self.assertEqual(res_champ_spill["verdict"], "REJECTED")
                 self.assertIn("Champion check failed", res_champ_spill["reason"])
-                self.assertIn("NIE_STRICT_PTX=1", res_champ_spill["reason"])
+                self.assertIn("ARENA_STRICT_PTX=1", res_champ_spill["reason"])
 
         # Verify real GPU timing & throughput & NEW_CHAMPION (>= 1.001x zero-con free-gain) logic
         spec = json.loads((ARENA_ROOT / "algorithms" / "quantization" / "wht_hadamard" / "spec.json").read_text())
@@ -1030,14 +1029,14 @@ class TestBenchCacheAndBatchMode(unittest.TestCase):
                 return "/usr/bin/nvcc" if cmd == "nvcc" else orig_which(cmd)
 
             with mock.patch("bench.shutil.which", side_effect=fake_nvcc), mock.patch.dict(
-                os.environ, {"NIE_STRICT_PTX": "1"}
+                os.environ, {"ARENA_STRICT_PTX": "1"}
             ), mock.patch("bench._get_tool_version", return_value=""):
                 res = bench.compile_cuda_shared_runner(
                     "kv_quant_pack", spec, "cuda_sm121", sub_cu, Path(tmp), "t", cache_dir=cache_dir
                 )
             self.assertFalse(res["compiled"])
             self.assertTrue(res.get("ptx_spill_rejected"))
-            self.assertIn("NIE_STRICT_PTX=1", res["reason"])
+            self.assertIn("ARENA_STRICT_PTX=1", res["reason"])
 
     def test_remote_sync_uses_ssh_mux_and_targeted_files(self) -> None:
         sub_rel = "algorithms/norms/rmsnorm_rope/backends/cuda_sm121/champion.cu"

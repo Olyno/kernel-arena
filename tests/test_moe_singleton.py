@@ -362,8 +362,8 @@ class MoeSingletonGpu(unittest.TestCase):
         self.assertTrue(np.array_equal(self._read(c, eager).view(np.uint8), self._read(c, replay).view(np.uint8)))
 
     def test_strict_ptx_spill_free(self) -> None:
-        if os.environ.get("NIE_STRICT_PTX", "0") != "1":
-            self.skipTest("NIE_STRICT_PTX=1 not set")
+        if os.environ.get("ARENA_STRICT_PTX", "0") != "1":
+            self.skipTest("ARENA_STRICT_PTX=1 not set")
         lines = [ln for ln in self.chall_stderr.splitlines() if "spill stores" in ln]
         self.assertTrue(lines, "no ptxas spill report lines")
         for ln in lines:

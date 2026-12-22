@@ -9,7 +9,7 @@ certify a promotion.
 Offline classes drive ``run_benchmark`` through a fake runner library faithful to the
 generated ``arena_run_*`` ABI. The SM121 hardware class (requires ``ARENA_GPU_HOST``)
 runs the same gate end-to-end on the device host through ``scripts/bench.py --remote``
-with ``NIE_STRICT_PTX=1``, covering D32/128 attention, multi-chunk GDN, the split/ILP
+with ``ARENA_STRICT_PTX=1``, covering D32/128 attention, multi-chunk GDN, the split/ILP
 GEMV reduction path, and the MoE routing tail, each with a faithful clone (must pass)
 and a timed-shape-only poison mutant (must be rejected).
 """
@@ -424,7 +424,7 @@ class TestDispatchParityOffline(_GateFixture):
 
 
 # ---------------------------------------------------------------------------
-# SM121 hardware coverage: same gate, real kernels, real device, NIE_STRICT_PTX=1.
+# SM121 hardware coverage: same gate, real kernels, real device, ARENA_STRICT_PTX=1.
 # ---------------------------------------------------------------------------
 
 POISON_KERNEL = """
@@ -550,7 +550,7 @@ class TestDispatchParitySM121(unittest.TestCase):
     def _remote_run(self, algo: str, submission: Path) -> dict[str, Any]:
         assert submission.is_absolute()
         rel = submission.relative_to(ARENA_ROOT).as_posix()
-        env = dict(os.environ, NIE_STRICT_PTX="1")
+        env = dict(os.environ, ARENA_STRICT_PTX="1")
         proc = subprocess.run(
             [
                 sys.executable, str(SCRIPTS / "bench.py"),
@@ -575,9 +575,9 @@ class TestDispatchParitySM121(unittest.TestCase):
         return json.loads(text[text.index("{"):])
 
     def _assert_zero_spills(self, result: dict[str, Any]) -> None:
-        self.assertEqual(result["compile"].get("spills_bytes"), 0, "NIE_STRICT_PTX: challenger spills")
+        self.assertEqual(result["compile"].get("spills_bytes"), 0, "ARENA_STRICT_PTX: challenger spills")
         champ = result.get("champion_compile") or {}
-        self.assertEqual(champ.get("spills_bytes"), 0, "NIE_STRICT_PTX: champion spills")
+        self.assertEqual(champ.get("spills_bytes"), 0, "ARENA_STRICT_PTX: champion spills")
 
     def test_faithful_clone_passes_bitwise_gate_on_timed_shape(self) -> None:
         assert self.work_dir is not None

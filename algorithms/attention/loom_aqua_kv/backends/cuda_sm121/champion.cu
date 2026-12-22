@@ -3,7 +3,7 @@
 // - loom_aqua_kv_decode_cuda_launch: one warp per (b, h) head; online causal softmax
 //   over selected pages only with group-16 asymmetric 4-bit K/V dequantization and
 //   optional per-(page, kv_head) latent residual broadcast.
-// - jet_qsparse_page_select_cuda_launch: deterministic Cauchy-Schwarz upper-bound
+// - loom_aqua_kv_page_select_cuda_launch: deterministic Cauchy-Schwarz upper-bound
 //   scoring and strict (score desc, page asc) top-K selection with -1 padding.
 #include <cuda_runtime.h>
 #include <math.h>
@@ -205,7 +205,7 @@ __global__ void __launch_bounds__(128) loom_aqua_kv_decode_generic_kernel(
 
 // One block per batch item b: computes page scores in dynamic shared memory
 // (P floats), then performs deterministic strict (score desc, page asc) top-K.
-__global__ void __launch_bounds__(128) jet_qsparse_page_select_kernel(
+__global__ void __launch_bounds__(128) loom_aqua_kv_page_select_kernel(
     int H_q, int H_kv, int D, int P, int K_sel,
     const float* __restrict__ q,
     const float* __restrict__ page_mean,
@@ -301,7 +301,7 @@ extern "C" void loom_aqua_kv_decode_cuda_launch(
     }
 }
 
-extern "C" void jet_qsparse_page_select_cuda_launch(
+extern "C" void loom_aqua_kv_page_select_cuda_launch(
     int B, int H_q, int H_kv, int D, int P, int K_sel,
     const float* q, const float* page_mean, const float* page_radius,
     int32_t* selected_pages,
@@ -310,6 +310,6 @@ extern "C" void jet_qsparse_page_select_cuda_launch(
     if (B <= 0 || H_q <= 0 || H_kv <= 0 || D <= 0 || K_sel <= 0) return;
     const size_t smem = static_cast<size_t>(P > 0 ? P : 1) * sizeof(float);
     if (smem > 48u * 1024u) return;
-    jet_qsparse_page_select_kernel<<<B, 128, smem, stream>>>(
+    loom_aqua_kv_page_select_kernel<<<B, 128, smem, stream>>>(
         H_q, H_kv, D, P, K_sel, q, page_mean, page_radius, selected_pages);
 }

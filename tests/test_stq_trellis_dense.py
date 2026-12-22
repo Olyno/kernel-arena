@@ -188,7 +188,7 @@ class StqTrellisContract(unittest.TestCase):
             self.assertEqual(proc.returncode, 0, f"C++ syntax check failed:\n{proc.stderr}")
 
     def test_registered_in_catalog_and_sync_check_ok(self) -> None:
-        report = bench.run_sync_check(ARENA_ROOT, ARENA_ROOT.parent)
+        report = bench.run_sync_check(ARENA_ROOT)
         self.assertTrue(report["ok"], f"sync-check errors: {report['errors']}")
 
     def test_new_source_files_within_loc_budget(self) -> None:

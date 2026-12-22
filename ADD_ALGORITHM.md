@@ -74,6 +74,6 @@ editing `spec.json`, and `python3 scripts/arena.py doctor` to verify layout, cat
 sync, and SM121 baseline coverage. `scripts/new_algorithm.py` remains available and
 also auto-registers by default (`--no-register` opts out).
 
-`engine_sources` in `spec.json` is optional bookkeeping metadata pointing at files in a
-downstream project; the arena never syncs from it, and standalone clones skip its path
-resolution entirely.
+Everything the arena scores lives inside this repository: a scaffolded algorithm gets a CPU
+oracle plus one champion file per requested backend under `backends/<backend>/`, and sync,
+verification, and scoring never read anything outside the checkout.

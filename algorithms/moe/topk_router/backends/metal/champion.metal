@@ -1,7 +1,7 @@
 #include <metal_stdlib>
 using namespace metal;
 
-// Metal Champion extracted from engine/backend/metal_kernels.metal (router top-k).
+// Metal Champion (router top-k).
 struct TopkRouterParams {
     uint num_tokens;
     uint num_experts;

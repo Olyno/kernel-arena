@@ -1,7 +1,7 @@
 #include <metal_stdlib>
 using namespace metal;
 
-// Metal Champion extracted from engine/backend/metal_kernels.metal (ink2_conv_sum_state_strip).
+// Metal Champion (conv + sum-state strip).
 struct ShortConvParams {
     uint rows;
     uint C;

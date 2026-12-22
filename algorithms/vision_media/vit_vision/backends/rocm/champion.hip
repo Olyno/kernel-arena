@@ -8,7 +8,7 @@
 #define __shared__
 #endif
 
-// ROCm Champion extracted from engine/backend/hip_kernels.hip (vision linear GELU).
+// ROCm Champion (vision linear GELU).
 __global__ void hip_vit_vision_linear_gelu_kernel(
     const float* __restrict__ a,
     const float* __restrict__ w,

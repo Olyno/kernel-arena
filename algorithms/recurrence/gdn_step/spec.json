@@ -4,15 +4,6 @@
   "title": "Gated DeltaNet Recurrence Step",
   "priority": "sm121_priority",
   "summary": "Register-tiled single-pass Gated DeltaNet recurrence S_t = alpha * S_{t-1} + beta * k_t (v_t - alpha * S_{t-1} k_t).",
-  "engine_sources": [
-    "engine/cuda/nie_gdn_step.cu",
-    "engine/cuda/nie_gdn_bf16.cu",
-    "engine/cuda/nie_gdn_bf16_kernels.cu",
-    "engine/cuda/nie_gdn_flashqla.cu",
-    "engine/cuda/nie_gdn_arena.cu",
-    "engine/backend/hip_kernels.hip",
-    "engine/backend/metal_kernels.metal"
-  ],
   "shapes": {
     "target": {
       "B": 1,

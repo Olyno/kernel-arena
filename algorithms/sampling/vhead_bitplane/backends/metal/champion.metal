@@ -1,4 +1,3 @@
-// Metal Champion for sampling/vhead_bitplane (informed by ds41-metal & inkling-metal4):
 // Ordered float->uint32 bitplane argmax reduction over LM-head vocabulary projections.
 #include <metal_stdlib>
 using namespace metal;

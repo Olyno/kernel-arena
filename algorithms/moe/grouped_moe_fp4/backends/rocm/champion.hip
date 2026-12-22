@@ -8,8 +8,8 @@
 #define __shared__
 #endif
 
-// ROCm Champion extracted from engine/backend/hip_kernels.hip (hip_monomoe_ffn_fused_kernel).
-__global__ void hip_monomoe_ffn_kernel(
+// ROCm Champion (fused MoE FFN).
+__global__ void grouped_moe_fp4_hip_kernel(
     const float* __restrict__ x,
     const int32_t* __restrict__ expert_ids,
     const float* __restrict__ expert_weights,

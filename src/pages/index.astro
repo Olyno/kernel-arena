@@ -10,38 +10,15 @@ import history from "../data/history.json";
 import contextSweeps from "../data/context_sweeps.json";
 import { buildRouteGroups, enrichSubmissions, formatSpeed } from "../lib/arena";
 
-interface EngineCtxRow {
-  target: string;
-  target_tokens: number;
-  status: string;
-  prompt_tokens?: number;
-  completion_tokens?: number;
-  cold_ttft_s?: number;
-  prefill_tok_s?: number;
-  decode_tok_s?: number;
-  error?: string;
-}
-
-interface DraftingRow {
-  label: string;
-  passed: number;
-  total: number;
-  mean_decode_tok_s: number;
-  mean_ttft_ms: number;
-}
-
 interface SweepMetadata {
   hardware?: string;
-  model_note?: string;
 }
 
 const sweeps = contextSweeps as {
-  engine_ctx_sweep?: EngineCtxRow[];
-  drafting_ab?: DraftingRow[];
+  algo_sweeps?: Record<string, unknown[]>;
   metadata?: SweepMetadata;
 };
-const engineCtxRows: EngineCtxRow[] = sweeps.engine_ctx_sweep ?? [];
-const draftingRows: DraftingRow[] = sweeps.drafting_ab ?? [];
+const algoSweepCount = Object.keys(sweeps.algo_sweeps ?? {}).length;
 const sweepMeta: SweepMetadata = sweeps.metadata ?? {};
 
 const metricsById = enrichSubmissions(submissions);
@@ -188,97 +165,22 @@ const jsonLd = [
   )}
 
   <BenchmarkCharts challenges={challenges} submissions={submissions} history={history} />
-  {(engineCtxRows.length > 0 || draftingRows.length > 0) && (
+  {algoSweepCount > 0 && (
     <section id="scaling" class="section-band">
       <div class="container">
         <div class="section-head">
           <div>
-            <h2 class="section-title">End-to-End Context Scaling (64 &rarr; 256K) &amp; Drafting A/B</h2>
+            <h2 class="section-title">Kernel Context Scaling (64 &rarr; 256K)</h2>
             <p class="section-subtitle">
-              Live cold prefill TTFT, kernel scaling sweeps, and decode throughput on NVIDIA GB10 (DGX Spark) alongside CUDA-graphed speculative drafter comparison.
+              Per-kernel SM121 scaling sweeps across context length, measured by the arena harness on NVIDIA GB10 (DGX Spark).
             </p>
             <div class="sweep-meta-badges">
               {sweepMeta.hardware && <span class="tag-history tnum">HW: {sweepMeta.hardware}</span>}
-              {sweepMeta.model_note && <span class="tag-history tnum">{sweepMeta.model_note}</span>}
             </div>
           </div>
         </div>
 
         <ScalingCharts contextSweeps={contextSweeps} />
-
-        <div class="subpage-two-col" style="margin-top: 1.25rem;">
-          {engineCtxRows.length > 0 && (
-            <div class="aa-panel table-shell">
-              <div class="table-meta-bar">
-                <strong class="tnum">Cold Context Sweep (C=1, cold cache)</strong>
-                <span class="tnum">prefix reuse = 0</span>
-              </div>
-              <div class="table-scroll">
-                <table class="aa-table">
-                  <thead>
-                    <tr>
-                      <th>Context</th>
-                      <th class="num-col">Prompt Tok</th>
-                      <th class="num-col">Cold TTFT</th>
-                      <th class="num-col">Prefill</th>
-                      <th class="num-col">Decode</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {engineCtxRows.map((r) => (
-                      <tr>
-                        <td class="tnum"><strong>{r.target}</strong></td>
-                        <td class="num-col tnum">{r.prompt_tokens ? r.prompt_tokens.toLocaleString() : "-"}</td>
-                        <td class="num-col tnum">{r.cold_ttft_s !== undefined ? `${r.cold_ttft_s.toFixed(3)}s` : r.status}</td>
-                        <td class="num-col tnum">{r.prefill_tok_s !== undefined ? `${r.prefill_tok_s.toFixed(0)} tok/s` : "-"}</td>
-                        <td class="num-col tnum">
-                          <strong>
-                            {r.completion_tokens !== undefined && r.completion_tokens < 8
-                              ? `early stop (${r.completion_tokens} tok)`
-                              : r.decode_tok_s !== undefined
-                                ? `${r.decode_tok_s.toFixed(2)} tok/s`
-                                : (r.error ? r.status : "-")}
-                          </strong>
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            </div>
-          )}
-
-          {draftingRows.length > 0 && (
-            <div class="aa-panel table-shell">
-              <div class="table-meta-bar">
-                <strong class="tnum">Live C=1 Drafting Comparison (GB10)</strong>
-                <span class="tnum">temperature = 0.0</span>
-              </div>
-              <div class="table-scroll">
-                <table class="aa-table">
-                  <thead>
-                    <tr>
-                      <th>Drafter Mode</th>
-                      <th class="num-col">Pass</th>
-                      <th class="num-col">Mean TTFT</th>
-                      <th class="num-col">Mean Decode</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {draftingRows.map((d) => (
-                      <tr>
-                        <td><strong>{d.label}</strong></td>
-                        <td class="num-col tnum">{d.passed}/{d.total}</td>
-                        <td class="num-col tnum">{d.mean_ttft_ms.toFixed(1)} ms</td>
-                        <td class="num-col tnum"><strong>{d.mean_decode_tok_s.toFixed(2)} tok/s</strong></td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            </div>
-          )}
-        </div>
       </div>
     </section>
   )}

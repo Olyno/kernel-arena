@@ -1,7 +1,7 @@
 #include <metal_stdlib>
 using namespace metal;
 
-// Metal Champion extracted from engine/backend/metal_kernels.metal (jet_qsparse_sparse_pv).
+// Metal Champion (sparse PV projection).
 struct QsaSparseParams {
     uint q_tokens;
     uint Q_heads;

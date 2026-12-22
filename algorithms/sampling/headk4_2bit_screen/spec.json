@@ -4,9 +4,6 @@
   "title": "DeepSeek-V4.1 HeadK4 2-Bit Screening + Exact LM-Head Argmax",
   "priority": "sm121_priority",
   "summary": "High-bandwidth LM-head argmax over 129,280 vocab x 5120 dim using SMEM activation sharing, streaming __ldcs loads, and packed atomicMax finalize.",
-  "engine_sources": [
-    "engine/cuda/nie_deepseek_v41.cu"
-  ],
   "shapes": {
     "target": {
       "rows": 4,

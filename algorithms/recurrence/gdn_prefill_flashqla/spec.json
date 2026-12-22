@@ -4,12 +4,6 @@
   "title": "Chunked WY FlashQLA GDN Prefill",
   "priority": "sm121_priority",
   "summary": "Multi-token FlashQLA Gated DeltaNet prefill over chunked WY recurrence state propagation.",
-  "engine_sources": [
-    "engine/cuda/nie_prefill_gdn_flashqla.cu",
-    "engine/cuda/nie_prefill_gdn_wy1.cu",
-    "engine/cuda/nie_prefill_gdn_wy2.cu",
-    "engine/cuda/nie_prefill_gdn_wy3.cu"
-  ],
   "shapes": {
     "target": {
       "seq_len": 1024,

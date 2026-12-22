@@ -234,7 +234,7 @@ class TestGpuSM121(unittest.TestCase):
         lib_path = Path(tempfile.mkdtemp(prefix="qsa_gpu_")) / "champion.so"
         cmd = ["nvcc", "-std=c++17", "-shared", "-Xcompiler", "-fPIC", "-cudart", "shared", "-O3", "--use_fast_math",
                "-arch=sm_121a", str(BACKEND / "champion.cu"), "-o", str(lib_path)]
-        strict = os.environ.get("NIE_STRICT_PTX", "") == "1"
+        strict = os.environ.get("ARENA_STRICT_PTX", "") == "1"
         if strict:
             cmd[-3:-3] = ["-Xptxas", "-v"]
         res = subprocess.run(cmd, capture_output=True, text=True, cwd=str(BACKEND))

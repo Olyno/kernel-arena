@@ -4,11 +4,6 @@
   "title": "Causal GQA FlashAttention-2 Prefill",
   "priority": "sm121_priority",
   "summary": "Causal grouped-query FlashAttention-2 prefill using online softmax and shared-memory KV tile reuse.",
-  "engine_sources": [
-    "engine/cuda/nie_qsa_prefill_fa2.cu",
-    "engine/cuda/inkling2_fa2.cu",
-    "engine/backend/metal_kernels.metal"
-  ],
   "shapes": {
     "target": {
       "seq_len": 2048,

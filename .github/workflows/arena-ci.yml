@@ -34,7 +34,7 @@ jobs:
       - name: Install Python test dependencies
         run: python3 -m pip install --upgrade pip numpy
 
-      - name: Verify Engine Sync & No Python Submissions
+      - name: Verify Catalog Sync & No Python Submissions
         run: python3 scripts/bench.py --sync-check
 
       - name: Run Arena Unit Tests

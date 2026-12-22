@@ -42,7 +42,6 @@ except ImportError:  # pragma: no cover
     _np = None  # type: ignore[assignment]
 
 ARENA_ROOT = Path(__file__).resolve().parent.parent
-REPO_ROOT = ARENA_ROOT.parent
 
 ALLOWED_KERNEL_EXTENSIONS = {
     ".cu",
@@ -1757,18 +1756,18 @@ def _summarize_ptxas_records(records: list[dict[str, Any]]) -> dict[str, int | N
 
 
 def _strict_ptx_refusal(spills_bytes: int | None) -> str | None:
-    """Refusal reason of the NIE_STRICT_PTX=1 zero-spill gate; None certifies.
+    """Refusal reason of the ARENA_STRICT_PTX=1 zero-spill gate; None certifies.
 
     A nonzero spill is rejected as always; a missing resource report cannot be
     certified because an unknown is not zero.
     """
     if spills_bytes is None:
         return (
-            "NIE_STRICT_PTX=1 cannot certify kernel: no ptxas resource report was "
+            "ARENA_STRICT_PTX=1 cannot certify kernel: no ptxas resource report was "
             "parsed and missing diagnostics are not zero spills"
         )
     if spills_bytes > 0:
-        return f"NIE_STRICT_PTX=1 rejected kernel with {spills_bytes} spill bytes"
+        return f"ARENA_STRICT_PTX=1 rejected kernel with {spills_bytes} spill bytes"
     return None
 
 
@@ -1811,7 +1810,7 @@ def compile_cuda_shared_runner(
 
     arch_flags = ["-arch=sm_121a"] if backend == "cuda_sm121" else []
     nvcc_ver = _get_tool_version(nvcc)
-    strict_ptx = os.environ.get("NIE_STRICT_PTX", "0") == "1"
+    strict_ptx = os.environ.get("ARENA_STRICT_PTX", "0") == "1"
     env = os.environ.copy()
     env.setdefault("CCACHE_DISABLE", "1")
 
@@ -2479,7 +2478,7 @@ def compile_gpu_kernel(
         entries = parse_ptxas_resource_report(proc.stderr)
         resources = _summarize_ptxas_records(entries)
         spills = resources["spills_bytes"]
-        strict_ptx = os.environ.get("NIE_STRICT_PTX", "0") == "1"
+        strict_ptx = os.environ.get("ARENA_STRICT_PTX", "0") == "1"
         refusal = _strict_ptx_refusal(spills) if strict_ptx else None
         if refusal is not None:
             return {
@@ -4959,10 +4958,10 @@ def run_benchmark(
     return result
 
 
-def run_sync_check(arena_root: Path = ARENA_ROOT, repo_root: Path = REPO_ROOT) -> dict[str, Any]:
+def run_sync_check(arena_root: Path = ARENA_ROOT) -> dict[str, Any]:
+    """Verify the checkout stands on its own: only files inside ``arena_root`` are consulted."""
     algos = discover_algorithms(arena_root)
     errors: list[str] = []
-    engine_tree_present = (repo_root / "engine").is_dir()
 
     for sub_dir in (arena_root / "algorithms", arena_root / "submissions"):
         if not sub_dir.exists():
@@ -4975,13 +4974,6 @@ def run_sync_check(arena_root: Path = ARENA_ROOT, repo_root: Path = REPO_ROOT) -
         algo_name = entry["algo"]
         spec = entry["spec"]
         algo_dir: Path = entry["dir"]
-
-        # engine_sources is optional metadata; its paths only resolve next to a full
-        # workspace clone, so standalone clones skip the existence check entirely.
-        if engine_tree_present:
-            for rel in spec.get("engine_sources", []):
-                if not (repo_root / rel).exists():
-                    errors.append(f"{algo_name}: missing engine_source '{rel}'")
 
         for backend in spec.get("target_backends", []):
             champ_name = BACKEND_CHAMPION_FILE.get(backend)
@@ -5255,9 +5247,9 @@ def _run_remote_benchmark(
         except OSError:
             pass
 
-    strict_val = os.environ.get("NIE_STRICT_PTX", "1")
+    strict_val = os.environ.get("ARENA_STRICT_PTX", "1")
     quoted = " ".join(shlex.quote(a) for a in argv_forward)
-    inner = f"cd {remote_dir} && NIE_STRICT_PTX={strict_val} python3 scripts/bench.py {quoted}"
+    inner = f"cd {remote_dir} && ARENA_STRICT_PTX={strict_val} python3 scripts/bench.py {quoted}"
     remote_cmd = f"flock -x {shlex.quote(remote_lock)} bash -lc {shlex.quote(inner)}" if remote_lock else f"bash -lc {shlex.quote(inner)}"
     proc_run = subprocess.run(["ssh", *mux_args, host, remote_cmd], check=False)
     return proc_run.returncode
@@ -5279,7 +5271,7 @@ def main(argv: list[str] | None = None) -> int:
         return _energy_driver_main(raw_argv[1:])
     parser = argparse.ArgumentParser(description="Kernel Arena head-to-head benchmark & verifier")
     parser.add_argument("--list", action="store_true", help="List all registered arena algorithms and backends")
-    parser.add_argument("--sync-check", action="store_true", help="Verify champion files exist (engine_sources checked only next to an engine tree)")
+    parser.add_argument("--sync-check", action="store_true", help="Verify every declared champion file exists inside this checkout")
     parser.add_argument(
         "--algo",
         "--challenge",
@@ -5404,7 +5396,6 @@ def main(argv: list[str] | None = None) -> int:
                 "algo": e["algo"],
                 "priority": e["priority"],
                 "backends": e["spec"].get("target_backends", []),
-                "engine_sources": e["spec"].get("engine_sources", []),
             }
             for e in discover_algorithms(ARENA_ROOT)
         ]
@@ -5412,7 +5403,7 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     if args.sync_check:
-        report = run_sync_check(ARENA_ROOT, REPO_ROOT)
+        report = run_sync_check(ARENA_ROOT)
         print(json.dumps(report, indent=2))
         return 0 if report["ok"] else 1
 

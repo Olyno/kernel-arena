@@ -16,8 +16,8 @@
 #define CERT_PHILOX_SEED 0x9E3779B97F4A7C15ull
 #define CERT_GUMBEL_SALT 0x474D424Cu /* GMBL */
 
-/* Philox4x32-10 round structure shared verbatim with the engine sampler and the CUDA
- * champion (nie_sampler_common.cuh layout): 32-bit multipliers 0xD2511F53 / 0xCD9E8D57,
+/* Philox4x32-10 round structure shared verbatim with the CUDA champion of this
+ * algorithm: 32-bit multipliers 0xD2511F53 / 0xCD9E8D57,
  * key schedule +0x9E3779B9 / +0xBB67AE85, outputs are lanes c0, c1. */
 static void cert_philox_4x32_10(
     uint32_t c0, uint32_t c1, uint32_t c2, uint32_t c3, uint64_t seed, uint32_t* out0,

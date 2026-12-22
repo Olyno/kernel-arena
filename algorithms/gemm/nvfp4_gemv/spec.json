@@ -4,12 +4,6 @@
   "title": "NVFP4 Group-Quantized GEMV",
   "priority": "sm121_priority",
   "summary": "Decode-bound NVFP4 (E2M1) matrix-vector product with group-16 micro-scaling and dp4a/uint4 vectorized nibble decode.",
-  "engine_sources": [
-    "engine/cuda/nie_nvfp4_gemv.cu",
-    "engine/backend/hip_kernels.hip",
-    "engine/backend/metal_kernels.metal",
-    "engine/backend/cpu_backend.c"
-  ],
   "shapes": {
     "target": {
       "M": 1,

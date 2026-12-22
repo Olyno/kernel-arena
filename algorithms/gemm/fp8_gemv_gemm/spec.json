@@ -4,15 +4,6 @@
   "title": "FP8 E4M3 / MXFP8 GEMV & GEMM",
   "priority": "sm121_priority",
   "summary": "FP8 E4M3FN matrix-vector & tiled matrix multiplication with block-scaled micro-exponents and SMEM scale staging.",
-  "engine_sources": [
-    "engine/cuda/nie_fp8_gemv.cu",
-    "engine/cuda/nie_fp8_gemm.cu",
-    "engine/cuda/nie_mxfp8.cu",
-    "engine/cuda/nie_mxfp8_tc.cu",
-    "engine/backend/hip_kernels.hip",
-    "engine/backend/metal_kernels.metal",
-    "engine/backend/sycl_xmx_kernels.hpp"
-  ],
   "shapes": {
     "target": {
       "M": 16,

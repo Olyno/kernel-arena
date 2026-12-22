@@ -8,7 +8,7 @@
 #define __shared__
 #endif
 
-// ROCm Champion extracted from engine/backend/hip_kernels.hip.
+// ROCm Champion: BF16 GEMV/GEMM over wavefront tiles.
 #include <string.h>
 
 __device__ inline float hip_round_bf16(float v) {

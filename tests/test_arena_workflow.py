@@ -51,7 +51,7 @@ class TestArenaWorkflow(unittest.TestCase):
                 route="gemm/demo_base",
                 arena_root=root,
             )
-            sync_rep = bench.run_sync_check(root, root.parent)
+            sync_rep = bench.run_sync_check(root)
             self.assertTrue(sync_rep["ok"], f"sync failed: {sync_rep['errors']}")
 
             challenges = json.loads((root / "src/data/challenges.json").read_text(encoding="utf-8"))

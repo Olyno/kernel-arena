@@ -107,7 +107,7 @@ def sweep_context_lengths(
                         "gbps": None,
                         "logical_gbps": None,
                         "physical_dram_gbps": None,
-                        "note": "Engine switches to Sparse QSA above 64K; dense O(N^2) benchmark capped at 32K.",
+                        "note": "Dense O(N^2) prefill benchmark is capped at 32K context.",
                     })
                     continue
 

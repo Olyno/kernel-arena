@@ -4,7 +4,6 @@
   "title": "W4A16 NVFP4 Block-16 Speculative Drafter Kernel Trio",
   "priority": "sm121_priority",
   "summary": "Geometry-generic W4A16 ModelOpt NVFP4 (E2M1 nibble + E4M3FN group-16 scale + FP32 global scale) block-diffusion drafter trio: a packed-weight-register-reuse GEMM for token batches up to 16, a causal grouped dynamic convolution with optional previous-chunk history rows, and a sparse candidate-set NVFP4 vocabulary dot with optional logit softcap.",
-  "engine_sources": [],
   "shapes": {
     "target": {
       "B": 16,

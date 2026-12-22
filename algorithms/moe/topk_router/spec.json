@@ -4,12 +4,6 @@
   "title": "Fused Softmax + Top-K Expert Router",
   "priority": "general",
   "summary": "Register-resident single-warp softmax + Top-K expert selection and weight renormalization with zero SMEM spills.",
-  "engine_sources": [
-    "engine/cuda/nie_act_router.cu",
-    "engine/backend/hip_kernels.hip",
-    "engine/backend/metal_kernels.metal",
-    "engine/backend/cpu_backend.c"
-  ],
   "shapes": {
     "target": {
       "num_tokens": 128,

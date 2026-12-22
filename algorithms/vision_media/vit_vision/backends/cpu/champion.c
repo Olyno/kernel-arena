@@ -1,7 +1,7 @@
 #include <stddef.h>
 #include <math.h>
 
-/* C99 Champion: ViT fused Linear + bias + exact erf GELU (ref: engine/cuda/nie_vision.cu). */
+/* C99 Champion: ViT fused Linear + bias + exact erf GELU. */
 void vit_vision_run(
     int m,
     int n,

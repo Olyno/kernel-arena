@@ -186,7 +186,7 @@ def main():
     if args.output.resolve().is_relative_to(bench.ARENA_ROOT.resolve()):
         parser.error('Choose an output directory outside the Arena checkout')
     if args.run:
-        os.environ['NIE_STRICT_PTX'] = '1'
+        os.environ['ARENA_STRICT_PTX'] = '1'
         os.environ['OMP_NUM_THREADS'] = '1'
         os.nice(10)
     print(json.dumps(search(args.algo, args.backend, args.output, int(args.run)), indent=2))

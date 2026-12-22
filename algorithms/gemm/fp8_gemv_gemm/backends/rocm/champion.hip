@@ -8,7 +8,7 @@
 #define __shared__
 #endif
 
-// ROCm Champion extracted from engine/backend/hip_kernels.hip (hipkittens_gemm_fp8_kernel).
+// ROCm Champion: E4M3-decoded GEMV/GEMM.
 __device__ inline float hip_fp8_e4m3(uint8_t v) {
     const int sign = (v & 0x80u) ? -1 : 1;
     const int exp = (v >> 3) & 0x0Fu;
@@ -20,7 +20,7 @@ __device__ inline float hip_fp8_e4m3(uint8_t v) {
 }
 
 template <int TILE_M, int TILE_N, int TILE_K>
-__global__ void hipkittens_gemm_fp8_kernel(
+__global__ void fp8_gemv_gemm_hip_kernel(
     const float* __restrict__ a,
     const uint8_t* __restrict__ b_fp8,
     const float* __restrict__ scales,

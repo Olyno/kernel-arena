@@ -26,7 +26,6 @@ interface ChallengeProp {
   roofline_target: string;
   geometry: Record<string, string | number>;
   tolerances: { max_abs_err: number; rel_l2: number };
-  engine_sources?: string[];
   baselines: Record<string, { hardware: string; latency_us: number; throughput: string; champion_file?: string }>;
 }
 

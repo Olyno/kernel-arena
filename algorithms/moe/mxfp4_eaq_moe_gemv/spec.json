@@ -4,9 +4,6 @@
   "title": "DeepSeek-V4.1 MXFP4 / EAQ Routed MoE SwiGLU",
   "priority": "sm121_priority",
   "summary": "Fused native MXFP4 (E2M1 + UE8M0 block-32) SwiGLU gate/up/down routed MoE decode kernel with swiglu_limit=10.0 clamping.",
-  "engine_sources": [
-    "engine/cuda/nie_deepseek_v41.cu"
-  ],
   "shapes": {
     "target": {
       "num_tokens": 4,

@@ -221,10 +221,10 @@ class TestGpuSM121(unittest.TestCase):
         lib_path = Path(tempfile.mkdtemp(prefix="qd_gpu_")) / "champion.so"
         cmd = ["nvcc", "-std=c++17", "-shared", "-Xcompiler", "-fPIC", "-cudart", "shared", "-O3",
                "--use_fast_math", "-arch=sm_121a", str(BACKEND / "champion.cu"), "-o", str(lib_path)]
-        if os.environ.get("NIE_STRICT_PTX", "") == "1":
+        if os.environ.get("ARENA_STRICT_PTX", "") == "1":
             cmd[-3:-3] = ["-Xptxas", "-v"]
         res = subprocess.run(cmd, capture_output=True, text=True, cwd=str(BACKEND))
-        if os.environ.get("NIE_STRICT_PTX", "") == "1":
+        if os.environ.get("ARENA_STRICT_PTX", "") == "1":
             spill = re.findall(r"([1-9]\d*) bytes spill (?:stores|loads)", res.stderr)
             assert not spill, f"PTX spills under strict compile: {spill}"
         res.check_returncode()

@@ -4,11 +4,6 @@
   "title": "4-Tap Causal Depthwise Short Conv + SiLU",
   "priority": "general",
   "summary": "Causal 4-tap depthwise temporal convolution over rolling 3-row state and SiLU activation.",
-  "engine_sources": [
-    "engine/cuda/inkling2_short_conv.cu",
-    "engine/cuda/inkling2_loop_conv.cu",
-    "engine/backend/metal_kernels.metal"
-  ],
   "shapes": {
     "target": {
       "rows": 64,

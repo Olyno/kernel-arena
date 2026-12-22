@@ -4,10 +4,6 @@
   "title": "Flagship MicroLoop + Dreamer DA",
   "priority": "sm121_priority",
   "summary": "Fused single-row MicroLoop SwiGLU + Dreamer OASIS softmax1 cross-loop Depth Attention step for stateless speculative drafting.",
-  "engine_sources": [
-    "engine/cuda/nie_flagship.cu",
-    "engine/mtp/flagship.v"
-  ],
   "shapes": {
     "target": {
       "H": 2048,

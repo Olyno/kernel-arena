@@ -1,4 +1,3 @@
-// Metal Champion for quantization/kv_quant_pack (informed by ZenQSA-Metal & uzu):
 // 1 simdgroup (32 lanes) per 64-element group using simd_max symmetric INT8 quant+pack.
 #include <metal_stdlib>
 using namespace metal;

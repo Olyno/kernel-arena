@@ -4,13 +4,6 @@
   "title": "Fused Hyper-Connection Norm + Down Mix",
   "priority": "sm121_priority",
   "summary": "Single-pass GemmaRMSNorm (1 + w) per stream fused with hyper-connection down projection and scaled SiLU.",
-  "engine_sources": [
-    "engine/cuda/nie_act_hc.cu",
-    "engine/cuda/nie_prefill_hyper.cu",
-    "engine/cuda/nie_act_arena.cu",
-    "engine/backend/hip_kernels.hip",
-    "engine/backend/metal_kernels.metal"
-  ],
   "shapes": {
     "target": {
       "rows": 32,

@@ -11,14 +11,14 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Callable, Iterator
 
-REG_WARN_THRESHOLD = int(os.environ.get("NIE_PTX_REG_WARN", "192"))
+REG_WARN_THRESHOLD = int(os.environ.get("ARENA_PTX_REG_WARN", "192"))
 _SPILL_RE = re.compile(r"(\d+)\s+bytes\s+spill\s+stores,\s+(\d+)\s+bytes\s+spill\s+loads")
 _REG_RE = re.compile(r"Used\s+(\d+)\s+registers")
 _FN_RE = re.compile(r"Function properties for\s+(\S+)")
 
 
 def find_nvcc() -> str | None:
-    env_nvcc = os.environ.get("NIE_NVCC")
+    env_nvcc = os.environ.get("ARENA_NVCC")
     if env_nvcc and Path(env_nvcc).is_file():
         return env_nvcc
     found = shutil.which("nvcc")
@@ -115,7 +115,7 @@ def compile_shared_so(
     nvcc = find_nvcc()
     if nvcc is None:
         raise RuntimeError("nvcc not available")
-    enforce = (os.environ.get("NIE_STRICT_PTX") == "1") if strict_ptx is None else strict_ptx
+    enforce = (os.environ.get("ARENA_STRICT_PTX") == "1") if strict_ptx is None else strict_ptx
     cmd = [
         nvcc,
         "-O3",

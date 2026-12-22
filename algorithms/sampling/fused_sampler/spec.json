@@ -4,11 +4,6 @@
   "title": "Fused Temperature + Top-K + Top-P Sampler",
   "priority": "general",
   "summary": "Single-pass fused temperature scaling, Top-K softmax renormalization, and top-1 token selection.",
-  "engine_sources": [
-    "engine/cuda/nie_sampler_fused.cu",
-    "engine/cuda/nie_sampler_kernels.cu",
-    "engine/backend/cpu_backend.c"
-  ],
   "shapes": {
     "target": {
       "rows": 8,

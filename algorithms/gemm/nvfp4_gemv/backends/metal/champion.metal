@@ -1,7 +1,7 @@
 #include <metal_stdlib>
 using namespace metal;
 
-// Metal Champion extracted from engine/backend/metal_kernels.metal (simdgroup NVFP4 GEMV).
+// Metal Champion (simdgroup NVFP4 GEMV).
 struct Nvfp4GemvParams {
     uint rows;
     uint cols;

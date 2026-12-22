@@ -4,10 +4,6 @@
   "title": "Bitplane-Exact Vocab Head Argmax",
   "priority": "sm121_priority",
   "summary": "Two-stage bitplane-pruned vocabulary head projection & exact argmax avoiding full logit materialization.",
-  "engine_sources": [
-    "engine/cuda/nie_vhead_bitplane_argmax.cu",
-    "engine/cuda/nie_vhead_bitplane_topk.cu"
-  ],
   "shapes": {
     "target": {
       "rows": 4,

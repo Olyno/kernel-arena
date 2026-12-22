@@ -19,11 +19,10 @@
     "rel_l2": 0.00125,
     "is_champion": true,
     "badges": [
-      "CHAMPION",
-      "ENGINE-SYNC"
+      "CHAMPION"
     ],
     "date": "2026-12-13",
-    "notes": "Standalone champion.hip extracted from engine/cuda/nie_nvfp4_gemv.cu",
+    "notes": "Standalone champion.hip ported from this algorithm's CUDA champion",
     "origin": "internal",
     "owner": "Olyno",
     "model": "Neon"
@@ -48,11 +47,10 @@
     "rel_l2": 0.00125,
     "is_champion": true,
     "badges": [
-      "CHAMPION",
-      "ENGINE-SYNC"
+      "CHAMPION"
     ],
     "date": "2026-12-13",
-    "notes": "Standalone champion.c extracted from engine/cuda/nie_nvfp4_gemv.cu",
+    "notes": "Standalone champion.c ported from this algorithm's CUDA champion",
     "origin": "internal",
     "owner": "Olyno",
     "model": "Neon"
@@ -77,11 +75,10 @@
     "rel_l2": 0.00125,
     "is_champion": true,
     "badges": [
-      "CHAMPION",
-      "ENGINE-SYNC"
+      "CHAMPION"
     ],
     "date": "2026-12-13",
-    "notes": "Standalone champion.hip extracted from engine/cuda/nie_nvfp4_gemm.cu",
+    "notes": "Standalone champion.hip ported from this algorithm's CUDA champion",
     "origin": "internal",
     "owner": "Olyno",
     "model": "Neon"
@@ -106,11 +103,10 @@
     "rel_l2": 0.00125,
     "is_champion": true,
     "badges": [
-      "CHAMPION",
-      "ENGINE-SYNC"
+      "CHAMPION"
     ],
     "date": "2026-12-13",
-    "notes": "Standalone champion.c extracted from engine/cuda/nie_nvfp4_gemm.cu",
+    "notes": "Standalone champion.c ported from this algorithm's CUDA champion",
     "origin": "internal",
     "owner": "Olyno",
     "model": "Neon"
@@ -135,11 +131,10 @@
     "rel_l2": 0.00125,
     "is_champion": true,
     "badges": [
-      "CHAMPION",
-      "ENGINE-SYNC"
+      "CHAMPION"
     ],
     "date": "2026-12-13",
-    "notes": "Standalone champion.hip extracted from engine/cuda/nie_fp8_gemv.cu",
+    "notes": "Standalone champion.hip ported from this algorithm's CUDA champion",
     "origin": "internal",
     "owner": "Olyno",
     "model": "Neon"
@@ -164,11 +159,10 @@
     "rel_l2": 0.00125,
     "is_champion": true,
     "badges": [
-      "CHAMPION",
-      "ENGINE-SYNC"
+      "CHAMPION"
     ],
     "date": "2026-12-13",
-    "notes": "Standalone champion.c extracted from engine/cuda/nie_fp8_gemv.cu",
+    "notes": "Standalone champion.c ported from this algorithm's CUDA champion",
     "origin": "internal",
     "owner": "Olyno",
     "model": "Neon"
@@ -193,11 +187,10 @@
     "rel_l2": 0.00125,
     "is_champion": true,
     "badges": [
-      "CHAMPION",
-      "ENGINE-SYNC"
+      "CHAMPION"
     ],
     "date": "2026-12-13",
-    "notes": "Standalone champion.hip extracted from engine/cuda/nie_gemv_bf16.cu",
+    "notes": "Standalone champion.hip ported from this algorithm's CUDA champion",
     "origin": "internal",
     "owner": "Olyno",
     "model": "Neon"
@@ -222,11 +215,10 @@
     "rel_l2": 0.00125,
     "is_champion": true,
     "badges": [
-      "CHAMPION",
-      "ENGINE-SYNC"
+      "CHAMPION"
     ],
     "date": "2026-12-13",
-    "notes": "Standalone champion.c extracted from engine/cuda/nie_gemv_bf16.cu",
+    "notes": "Standalone champion.c ported from this algorithm's CUDA champion",
     "origin": "internal",
     "owner": "Olyno",
     "model": "Neon"
@@ -251,11 +243,10 @@
     "rel_l2": 0.00125,
     "is_champion": true,
     "badges": [
-      "CHAMPION",
-      "ENGINE-SYNC"
+      "CHAMPION"
     ],
     "date": "2026-12-13",
-    "notes": "Standalone champion.hip extracted from engine/cuda/nie_cuda_mma.cu",
+    "notes": "Standalone champion.hip ported from this algorithm's CUDA champion",
     "origin": "internal",
     "owner": "Olyno",
     "model": "Neon"
@@ -280,11 +271,10 @@
     "rel_l2": 0.00125,
     "is_champion": true,
     "badges": [
-      "CHAMPION",
-      "ENGINE-SYNC"
+      "CHAMPION"
     ],
     "date": "2026-12-13",
-    "notes": "Standalone champion.c extracted from engine/cuda/nie_cuda_mma.cu",
+    "notes": "Standalone champion.c ported from this algorithm's CUDA champion",
     "origin": "internal",
     "owner": "Olyno",
     "model": "Neon"
@@ -309,11 +299,10 @@
     "rel_l2": 2.5e-05,
     "is_champion": true,
     "badges": [
-      "CHAMPION",
-      "ENGINE-SYNC"
+      "CHAMPION"
     ],
     "date": "2026-12-13",
-    "notes": "Standalone champion.hip extracted from engine/cuda/nie_act_router.cu",
+    "notes": "Standalone champion.hip ported from this algorithm's CUDA champion",
     "origin": "internal",
     "owner": "Olyno",
     "model": "Neon"
@@ -338,11 +327,10 @@
     "rel_l2": 2.5e-05,
     "is_champion": true,
     "badges": [
-      "CHAMPION",
-      "ENGINE-SYNC"
+      "CHAMPION"
     ],
     "date": "2026-12-13",
-    "notes": "Standalone champion.c extracted from engine/cuda/nie_act_router.cu",
+    "notes": "Standalone champion.c ported from this algorithm's CUDA champion",
     "origin": "internal",
     "owner": "Olyno",
     "model": "Neon"
@@ -367,11 +355,10 @@
     "rel_l2": 0.000125,
     "is_champion": true,
     "badges": [
-      "CHAMPION",
-      "ENGINE-SYNC"
+      "CHAMPION"
     ],
     "date": "2026-12-13",
-    "notes": "Standalone champion.hip extracted from engine/cuda/nie_qsa_decode.cu",
+    "notes": "Standalone champion.hip ported from this algorithm's CUDA champion",
     "origin": "internal",
     "owner": "Olyno",
     "model": "Neon"
@@ -396,11 +383,10 @@
     "rel_l2": 0.000125,
     "is_champion": true,
     "badges": [
-      "CHAMPION",
-      "ENGINE-SYNC"
+      "CHAMPION"
     ],
     "date": "2026-12-13",
-    "notes": "Standalone champion.c extracted from engine/cuda/nie_qsa_decode.cu",
+    "notes": "Standalone champion.c ported from this algorithm's CUDA champion",
     "origin": "internal",
     "owner": "Olyno",
     "model": "Neon"
@@ -426,11 +412,10 @@
     "is_champion": true,
     "badges": [
       "CHAMPION",
-      "ENGINE-SYNC",
       "ZERO-SPILL"
     ],
     "date": "2026-12-13",
-    "notes": "Standalone champion.cu extracted from engine/cuda/nie_qsa_prefill_fa2.cu",
+    "notes": "Standalone champion.cu ported from this algorithm's CUDA champion",
     "origin": "internal",
     "owner": "Olyno",
     "model": "Neon"
@@ -455,11 +440,10 @@
     "rel_l2": 0.000125,
     "is_champion": true,
     "badges": [
-      "CHAMPION",
-      "ENGINE-SYNC"
+      "CHAMPION"
     ],
     "date": "2026-12-13",
-    "notes": "Standalone champion.c extracted from engine/cuda/nie_qsa_prefill_fa2.cu",
+    "notes": "Standalone champion.c ported from this algorithm's CUDA champion",
     "origin": "internal",
     "owner": "Olyno",
     "model": "Neon"
@@ -484,11 +468,10 @@
     "rel_l2": 0.000125,
     "is_champion": true,
     "badges": [
-      "CHAMPION",
-      "ENGINE-SYNC"
+      "CHAMPION"
     ],
     "date": "2026-12-13",
-    "notes": "Standalone champion.hip extracted from engine/cuda/nie_qsa_verify_kernels.cu",
+    "notes": "Standalone champion.hip ported from this algorithm's CUDA champion",
     "origin": "internal",
     "owner": "Olyno",
     "model": "Neon"
@@ -513,11 +496,10 @@
     "rel_l2": 0.000125,
     "is_champion": true,
     "badges": [
-      "CHAMPION",
-      "ENGINE-SYNC"
+      "CHAMPION"
     ],
     "date": "2026-12-13",
-    "notes": "Standalone champion.c extracted from engine/cuda/nie_qsa_verify_kernels.cu",
+    "notes": "Standalone champion.c ported from this algorithm's CUDA champion",
     "origin": "internal",
     "owner": "Olyno",
     "model": "Neon"
@@ -542,11 +524,10 @@
     "rel_l2": 0.000125,
     "is_champion": true,
     "badges": [
-      "CHAMPION",
-      "ENGINE-SYNC"
+      "CHAMPION"
     ],
     "date": "2026-12-13",
-    "notes": "Standalone champion.hip extracted from engine/cuda/nie_gdn_step.cu",
+    "notes": "Standalone champion.hip ported from this algorithm's CUDA champion",
     "origin": "internal",
     "owner": "Olyno",
     "model": "Neon"
@@ -571,11 +552,10 @@
     "rel_l2": 0.000125,
     "is_champion": true,
     "badges": [
-      "CHAMPION",
-      "ENGINE-SYNC"
+      "CHAMPION"
     ],
     "date": "2026-12-13",
-    "notes": "Standalone champion.c extracted from engine/cuda/nie_gdn_step.cu",
+    "notes": "Standalone champion.c ported from this algorithm's CUDA champion",
     "origin": "internal",
     "owner": "Olyno",
     "model": "Neon"
@@ -600,11 +580,10 @@
     "rel_l2": 0.000125,
     "is_champion": true,
     "badges": [
-      "CHAMPION",
-      "ENGINE-SYNC"
+      "CHAMPION"
     ],
     "date": "2026-12-13",
-    "notes": "Standalone champion.c extracted from engine/cuda/nie_prefill_gdn_flashqla.cu",
+    "notes": "Standalone champion.c ported from this algorithm's CUDA champion",
     "origin": "internal",
     "owner": "Olyno",
     "model": "Neon"
@@ -630,11 +609,10 @@
     "is_champion": true,
     "badges": [
       "CHAMPION",
-      "ENGINE-SYNC",
       "ZERO-SPILL"
     ],
     "date": "2026-12-13",
-    "notes": "Standalone champion.cu extracted from engine/cuda/inkling2_short_conv.cu",
+    "notes": "Standalone champion.cu ported from this algorithm's CUDA champion",
     "origin": "internal",
     "owner": "Olyno",
     "model": "Neon"
@@ -659,11 +637,10 @@
     "rel_l2": 2.5e-05,
     "is_champion": true,
     "badges": [
-      "CHAMPION",
-      "ENGINE-SYNC"
+      "CHAMPION"
     ],
     "date": "2026-12-13",
-    "notes": "Standalone champion.metal extracted from engine/cuda/inkling2_short_conv.cu",
+    "notes": "Standalone champion.metal ported from this algorithm's CUDA champion",
     "origin": "internal",
     "owner": "Olyno",
     "model": "Neon"
@@ -688,11 +665,10 @@
     "rel_l2": 2.5e-05,
     "is_champion": true,
     "badges": [
-      "CHAMPION",
-      "ENGINE-SYNC"
+      "CHAMPION"
     ],
     "date": "2026-12-13",
-    "notes": "Standalone champion.c extracted from engine/cuda/inkling2_short_conv.cu",
+    "notes": "Standalone champion.c ported from this algorithm's CUDA champion",
     "origin": "internal",
     "owner": "Olyno",
     "model": "Neon"
@@ -717,11 +693,10 @@
     "rel_l2": 2.5e-05,
     "is_champion": true,
     "badges": [
-      "CHAMPION",
-      "ENGINE-SYNC"
+      "CHAMPION"
     ],
     "date": "2026-12-13",
-    "notes": "Standalone champion.hip extracted from engine/cuda/nie_act_norms.cu",
+    "notes": "Standalone champion.hip ported from this algorithm's CUDA champion",
     "origin": "internal",
     "owner": "Olyno",
     "model": "Neon"
@@ -746,11 +721,10 @@
     "rel_l2": 2.5e-05,
     "is_champion": true,
     "badges": [
-      "CHAMPION",
-      "ENGINE-SYNC"
+      "CHAMPION"
     ],
     "date": "2026-12-13",
-    "notes": "Standalone champion.c extracted from engine/cuda/nie_act_norms.cu",
+    "notes": "Standalone champion.c ported from this algorithm's CUDA champion",
     "origin": "internal",
     "owner": "Olyno",
     "model": "Neon"
@@ -775,11 +749,10 @@
     "rel_l2": 5e-05,
     "is_champion": true,
     "badges": [
-      "CHAMPION",
-      "ENGINE-SYNC"
+      "CHAMPION"
     ],
     "date": "2026-12-13",
-    "notes": "Standalone champion.hip extracted from engine/cuda/nie_act_hc.cu",
+    "notes": "Standalone champion.hip ported from this algorithm's CUDA champion",
     "origin": "internal",
     "owner": "Olyno",
     "model": "Neon"
@@ -804,11 +777,10 @@
     "rel_l2": 5e-05,
     "is_champion": true,
     "badges": [
-      "CHAMPION",
-      "ENGINE-SYNC"
+      "CHAMPION"
     ],
     "date": "2026-12-13",
-    "notes": "Standalone champion.c extracted from engine/cuda/nie_act_hc.cu",
+    "notes": "Standalone champion.c ported from this algorithm's CUDA champion",
     "origin": "internal",
     "owner": "Olyno",
     "model": "Neon"
@@ -833,11 +805,10 @@
     "rel_l2": 0.000125,
     "is_champion": true,
     "badges": [
-      "CHAMPION",
-      "ENGINE-SYNC"
+      "CHAMPION"
     ],
     "date": "2026-12-13",
-    "notes": "Standalone champion.c extracted from engine/cuda/nie_vhead_bitplane_argmax.cu",
+    "notes": "Standalone champion.c ported from this algorithm's CUDA champion",
     "origin": "internal",
     "owner": "Olyno",
     "model": "Neon"
@@ -863,11 +834,10 @@
     "is_champion": true,
     "badges": [
       "CHAMPION",
-      "ENGINE-SYNC",
       "ZERO-SPILL"
     ],
     "date": "2026-12-13",
-    "notes": "Standalone champion.cu extracted from engine/cuda/nie_sampler_fused.cu",
+    "notes": "Standalone champion.cu ported from this algorithm's CUDA champion",
     "origin": "internal",
     "owner": "Olyno",
     "model": "Neon"
@@ -892,11 +862,10 @@
     "rel_l2": 2.5e-05,
     "is_champion": true,
     "badges": [
-      "CHAMPION",
-      "ENGINE-SYNC"
+      "CHAMPION"
     ],
     "date": "2026-12-13",
-    "notes": "Standalone champion.c extracted from engine/cuda/nie_sampler_fused.cu",
+    "notes": "Standalone champion.c ported from this algorithm's CUDA champion",
     "origin": "internal",
     "owner": "Olyno",
     "model": "Neon"
@@ -921,11 +890,10 @@
     "rel_l2": 2.5e-05,
     "is_champion": true,
     "badges": [
-      "CHAMPION",
-      "ENGINE-SYNC"
+      "CHAMPION"
     ],
     "date": "2026-12-13",
-    "notes": "Standalone champion.c extracted from engine/cuda/nie_qsa_kv_tier.cu",
+    "notes": "Standalone champion.c ported from this algorithm's CUDA champion",
     "origin": "internal",
     "owner": "Olyno",
     "model": "Neon"
@@ -950,11 +918,10 @@
     "rel_l2": 2.5e-05,
     "is_champion": true,
     "badges": [
-      "CHAMPION",
-      "ENGINE-SYNC"
+      "CHAMPION"
     ],
     "date": "2026-12-13",
-    "notes": "Standalone champion.c extracted from engine/cuda/nie_qsa_common.cuh",
+    "notes": "Standalone champion.c ported from this algorithm's CUDA champion",
     "origin": "internal",
     "owner": "Olyno",
     "model": "Neon"
@@ -979,11 +946,10 @@
     "rel_l2": 2.5e-05,
     "is_champion": true,
     "badges": [
-      "CHAMPION",
-      "ENGINE-SYNC"
+      "CHAMPION"
     ],
     "date": "2026-12-13",
-    "notes": "Standalone champion.hip extracted from engine/cuda/nie_dflash2.cu",
+    "notes": "Standalone champion.hip ported from this algorithm's CUDA champion",
     "origin": "internal",
     "owner": "Olyno",
     "model": "Neon"
@@ -1008,11 +974,10 @@
     "rel_l2": 2.5e-05,
     "is_champion": true,
     "badges": [
-      "CHAMPION",
-      "ENGINE-SYNC"
+      "CHAMPION"
     ],
     "date": "2026-12-13",
-    "notes": "Standalone champion.c extracted from engine/cuda/nie_dflash2.cu",
+    "notes": "Standalone champion.c ported from this algorithm's CUDA champion",
     "origin": "internal",
     "owner": "Olyno",
     "model": "Neon"
@@ -1038,11 +1003,10 @@
     "is_champion": true,
     "badges": [
       "CHAMPION",
-      "ENGINE-SYNC",
       "ZERO-SPILL"
     ],
     "date": "2026-12-13",
-    "notes": "Standalone champion.cu extracted from engine/cuda/nie_vision.cu",
+    "notes": "Standalone champion.cu ported from this algorithm's CUDA champion",
     "origin": "internal",
     "owner": "Olyno",
     "model": "Neon"
@@ -1067,11 +1031,10 @@
     "rel_l2": 2.5e-05,
     "is_champion": true,
     "badges": [
-      "CHAMPION",
-      "ENGINE-SYNC"
+      "CHAMPION"
     ],
     "date": "2026-12-13",
-    "notes": "Standalone champion.hip extracted from engine/cuda/nie_vision.cu",
+    "notes": "Standalone champion.hip ported from this algorithm's CUDA champion",
     "origin": "internal",
     "owner": "Olyno",
     "model": "Neon"
@@ -1096,11 +1059,10 @@
     "rel_l2": 2.5e-05,
     "is_champion": true,
     "badges": [
-      "CHAMPION",
-      "ENGINE-SYNC"
+      "CHAMPION"
     ],
     "date": "2026-12-13",
-    "notes": "Standalone champion.c extracted from engine/cuda/nie_vision.cu",
+    "notes": "Standalone champion.c ported from this algorithm's CUDA champion",
     "origin": "internal",
     "owner": "Olyno",
     "model": "Neon"
@@ -2035,7 +1997,6 @@
     "rel_l2": 2e-08,
     "is_champion": false,
     "badges": [
-      "ENGINE-SYNC",
       "SM121-PRIORITY",
       "ZERO-SPILL"
     ],
@@ -2065,8 +2026,7 @@
     "rel_l2": 0.0,
     "is_champion": true,
     "badges": [
-      "CHAMPION",
-      "ENGINE-SYNC"
+      "CHAMPION"
     ],
     "date": "2026-12-14",
     "notes": "Native C oracle-verified champion on Ryzen 7 7840U AVX-512 (verify shape H=64 I=64 P=3)",
@@ -2093,9 +2053,7 @@
     "max_abs_err": 0.0,
     "rel_l2": 0.0,
     "is_champion": false,
-    "badges": [
-      "ENGINE-SYNC"
-    ],
+    "badges": [],
     "date": "2026-12-14",
     "notes": "Native C oracle-verified run on ARM Cortex-X925 (verify shape H=64 I=64 P=3)",
     "origin": "internal",
@@ -2122,7 +2080,6 @@
     "rel_l2": 1e-08,
     "is_champion": false,
     "badges": [
-      "ENGINE-SYNC",
       "SM121-PRIORITY",
       "ZERO-SPILL"
     ],
@@ -2152,7 +2109,6 @@
     "rel_l2": 0.00028548,
     "is_champion": false,
     "badges": [
-      "ENGINE-SYNC",
       "SM121-PRIORITY",
       "ZERO-SPILL"
     ],

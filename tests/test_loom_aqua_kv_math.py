@@ -119,7 +119,7 @@ class LoomAquaKvMath(unittest.TestCase):
             ctypes.c_int, ctypes.c_int, ctypes.c_int,
             fp, u8p, fp, fp, u8p, fp, fp, fp, i32p, fp,
         ]
-        cls._lib.jet_qsparse_page_select_run.argtypes = [
+        cls._lib.loom_aqua_kv_page_select_run.argtypes = [
             ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int,
             fp, fp, fp, i32p,
         ]
@@ -169,7 +169,7 @@ class LoomAquaKvMath(unittest.TestCase):
         out = np.zeros((B, K), dtype=np.int32)
         fp = ctypes.POINTER(ctypes.c_float)
         i32p = ctypes.POINTER(ctypes.c_int32)
-        self._lib.jet_qsparse_page_select_run(
+        self._lib.loom_aqua_kv_page_select_run(
             B, H_q, H_kv, D, P, K,
             q.ctypes.data_as(fp), mean.ctypes.data_as(fp), radius.ctypes.data_as(fp),
             out.ctypes.data_as(i32p),
@@ -182,7 +182,7 @@ class LoomAquaKvMath(unittest.TestCase):
 class LoomAquaKvCudaContract(unittest.TestCase):
     def test_cuda_launch_symbols(self) -> None:
         txt = KERNEL_CU.read_text(encoding="utf-8")
-        for sym in ("loom_aqua_kv_decode_cuda_launch", "jet_qsparse_page_select_cuda_launch"):
+        for sym in ("loom_aqua_kv_decode_cuda_launch", "loom_aqua_kv_page_select_cuda_launch"):
             self.assertRegex(txt, r'extern\s+"C"\s+void\s+' + sym + r"\s*\(")
         self.assertNotRegex(txt, r"atomicAdd|atomicExch|atomicCAS|atomicMin|atomicMax")
 

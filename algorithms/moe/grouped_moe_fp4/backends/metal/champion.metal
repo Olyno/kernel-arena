@@ -1,15 +1,15 @@
 #include <metal_stdlib>
 using namespace metal;
 
-// Metal Champion extracted from engine/backend/metal_kernels.metal (monomoe_ffn_fused).
-struct MonoMoeParams {
+// Metal Champion (fused MoE FFN).
+struct GroupedMoeParams {
     uint tokens;
     uint hidden;
     uint inter;
     uint top_k;
 };
 
-kernel void monomoe_ffn_metal(
+kernel void grouped_moe_fp4_metal(
     device const float* x              [[buffer(0)]],
     device const int*   expert_ids     [[buffer(1)]],
     device const float* expert_weights [[buffer(2)]],
@@ -17,7 +17,7 @@ kernel void monomoe_ffn_metal(
     device const float* e_up_w         [[buffer(4)]],
     device const float* e_down_w       [[buffer(5)]],
     device float*       out            [[buffer(6)]],
-    constant MonoMoeParams& p          [[buffer(7)]],
+    constant GroupedMoeParams& p          [[buffer(7)]],
     uint row                           [[threadgroup_position_in_grid]],
     uint tid                           [[thread_index_in_threadgroup]],
     uint tpg                           [[threads_per_threadgroup]]

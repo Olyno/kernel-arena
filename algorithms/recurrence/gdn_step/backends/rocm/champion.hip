@@ -8,7 +8,7 @@
 #define __shared__
 #endif
 
-// ROCm Champion extracted from engine/backend/hip_kernels.hip (nie_hip_gdn_flashqla_fused_kernel).
+// ROCm Champion (fused flash-QLA GDN step).
 __global__ void hip_gdn_step_kernel(
     const float* __restrict__ state,
     const float* __restrict__ q,

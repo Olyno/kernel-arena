@@ -4,14 +4,6 @@
   "title": "Quantized Sparse-KV Decode Attn",
   "priority": "sm121_priority",
   "summary": "Split-KV GQA 8:1 decode attention over per-token quantized INT8 KV caches with online softmax.",
-  "engine_sources": [
-    "engine/cuda/nie_qsa_decode.cu",
-    "engine/cuda/nie_qsa_lanes_dpos.cu",
-    "engine/cuda/nie_qsa_tc_helpers.cuh",
-    "engine/backend/hip_kernels.hip",
-    "engine/backend/metal_kernels.metal",
-    "engine/backend/cpu_backend.c"
-  ],
   "shapes": {
     "target": {
       "B": 1,

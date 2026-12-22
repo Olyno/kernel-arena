@@ -21,12 +21,6 @@
     },
     "roofline_target": "92% DRAM Bandwidth",
     "accent": "vermilion",
-    "engine_sources": [
-      "engine/cuda/nie_nvfp4_gemv.cu",
-      "engine/backend/hip_kernels.hip",
-      "engine/backend/metal_kernels.metal",
-      "engine/backend/cpu_backend.c"
-    ],
     "champion_files": {
       "cuda_sm121": "champion.cu",
       "rocm": "champion.hip",
@@ -82,13 +76,6 @@
     },
     "roofline_target": "Blackwell FP4 MMA",
     "accent": "cyan",
-    "engine_sources": [
-      "engine/cuda/nie_nvfp4_gemm.cu",
-      "engine/cuda/nie_decode_fp4_gemm.cu",
-      "engine/cuda/nie_pws_dense_fp4.cu",
-      "engine/backend/hip_kernels.hip",
-      "engine/backend/metal_kernels.metal"
-    ],
     "champion_files": {
       "cuda_sm121": "champion.cu",
       "rocm": "champion.hip",
@@ -144,15 +131,6 @@
     },
     "roofline_target": "90% DRAM + E4M3",
     "accent": "yellow",
-    "engine_sources": [
-      "engine/cuda/nie_fp8_gemv.cu",
-      "engine/cuda/nie_fp8_gemm.cu",
-      "engine/cuda/nie_mxfp8.cu",
-      "engine/cuda/nie_mxfp8_tc.cu",
-      "engine/backend/hip_kernels.hip",
-      "engine/backend/metal_kernels.metal",
-      "engine/backend/sycl_xmx_kernels.hpp"
-    ],
     "champion_files": {
       "cuda_sm121": "champion.cu",
       "rocm": "champion.hip",
@@ -214,13 +192,6 @@
     },
     "roofline_target": "Batch-Reuse Bus Peak",
     "accent": "vermilion",
-    "engine_sources": [
-      "engine/cuda/nie_gemv_bf16.cu",
-      "engine/cuda/nie_prefill_gemm_bf16.cu",
-      "engine/cuda/nie_prefill_gemm_w4a16.cu",
-      "engine/backend/hip_kernels.hip",
-      "engine/backend/sycl_xmx_kernels.hpp"
-    ],
     "champion_files": {
       "cuda_sm121": "champion.cu",
       "rocm": "champion.hip",
@@ -276,18 +247,8 @@
       "max_abs_err": 0.03,
       "rel_l2": 0.005
     },
-    "roofline_target": "Fused MonoMoE SMEM",
+    "roofline_target": "Fused grouped MoE shared memory",
     "accent": "cyan",
-    "engine_sources": [
-      "engine/cuda/nie_cuda_mma.cu",
-      "engine/cuda/nie_pws_moe_fp4.cu",
-      "engine/cuda/nie_pws_moe_fp4_m16.cu",
-      "engine/cuda/nie_monomoe.cu",
-      "engine/cuda/nie_cuda_group.cu",
-      "engine/cuda/nie_cuda_group_kernels.cu",
-      "engine/backend/hip_kernels.hip",
-      "engine/backend/metal_kernels.metal"
-    ],
     "champion_files": {
       "cuda_sm121": "champion.cu",
       "rocm": "champion.hip",
@@ -342,12 +303,6 @@
     },
     "roofline_target": "Zero-Spill Warp Select",
     "accent": "yellow",
-    "engine_sources": [
-      "engine/cuda/nie_act_router.cu",
-      "engine/backend/hip_kernels.hip",
-      "engine/backend/metal_kernels.metal",
-      "engine/backend/cpu_backend.c"
-    ],
     "champion_files": {
       "cuda_sm121": "champion.cu",
       "rocm": "champion.hip",
@@ -404,14 +359,6 @@
     },
     "roofline_target": "88% KV Read Efficiency",
     "accent": "vermilion",
-    "engine_sources": [
-      "engine/cuda/nie_qsa_decode.cu",
-      "engine/cuda/nie_qsa_lanes_dpos.cu",
-      "engine/cuda/nie_qsa_tc_helpers.cuh",
-      "engine/backend/hip_kernels.hip",
-      "engine/backend/metal_kernels.metal",
-      "engine/backend/cpu_backend.c"
-    ],
     "champion_files": {
       "cuda_sm121": "champion.cu",
       "rocm": "champion.hip",
@@ -467,11 +414,6 @@
     },
     "roofline_target": "FlashAttention-2 Tile",
     "accent": "cyan",
-    "engine_sources": [
-      "engine/cuda/nie_qsa_prefill_fa2.cu",
-      "engine/cuda/inkling2_fa2.cu",
-      "engine/backend/metal_kernels.metal"
-    ],
     "champion_files": {
       "cuda_sm121": "champion.cu",
       "cuda": "champion.cu",
@@ -530,17 +472,6 @@
     },
     "roofline_target": "70%+ Block Sparsity",
     "accent": "yellow",
-    "engine_sources": [
-      "engine/cuda/nie_qsa_verify_kernels.cu",
-      "engine/cuda/nie_qsa_sparse_attn.cu",
-      "engine/cuda/nie_qsa_sparse_verify.cu",
-      "engine/cuda/nie_qsa_indexer_kernels.cu",
-      "engine/cuda/nie_qsa_ark.cu",
-      "engine/cuda/nie_jet_qsparse.cu",
-      "engine/cuda/nie_qsa_mola_loom.cu",
-      "engine/backend/hip_kernels.hip",
-      "engine/backend/metal_kernels.metal"
-    ],
     "champion_files": {
       "cuda_sm121": "champion.cu",
       "rocm": "champion.hip",
@@ -595,15 +526,6 @@
     },
     "roofline_target": "Register State Tile",
     "accent": "vermilion",
-    "engine_sources": [
-      "engine/cuda/nie_gdn_step.cu",
-      "engine/cuda/nie_gdn_bf16.cu",
-      "engine/cuda/nie_gdn_bf16_kernels.cu",
-      "engine/cuda/nie_gdn_flashqla.cu",
-      "engine/cuda/nie_gdn_arena.cu",
-      "engine/backend/hip_kernels.hip",
-      "engine/backend/metal_kernels.metal"
-    ],
     "champion_files": {
       "cuda_sm121": "champion.cu",
       "rocm": "champion.hip",
@@ -658,12 +580,6 @@
     },
     "roofline_target": "Chunked WY Recurrence",
     "accent": "cyan",
-    "engine_sources": [
-      "engine/cuda/nie_prefill_gdn_flashqla.cu",
-      "engine/cuda/nie_prefill_gdn_wy1.cu",
-      "engine/cuda/nie_prefill_gdn_wy2.cu",
-      "engine/cuda/nie_prefill_gdn_wy3.cu"
-    ],
     "champion_files": {
       "cuda_sm121": "champion.cu",
       "cpu": "champion.c",
@@ -705,11 +621,6 @@
     },
     "roofline_target": "Vec8 Rolling State",
     "accent": "yellow",
-    "engine_sources": [
-      "engine/cuda/inkling2_short_conv.cu",
-      "engine/cuda/inkling2_loop_conv.cu",
-      "engine/backend/metal_kernels.metal"
-    ],
     "champion_files": {
       "cuda": "champion.cu",
       "metal": "champion.metal",
@@ -766,13 +677,6 @@
     },
     "roofline_target": "1-Kernel Launch",
     "accent": "vermilion",
-    "engine_sources": [
-      "engine/cuda/nie_act_norms.cu",
-      "engine/backend/hip_kernels.hip",
-      "engine/backend/metal_kernels.metal",
-      "engine/backend/sycl_xmx_kernels.hpp",
-      "engine/backend/cpu_backend.c"
-    ],
     "champion_files": {
       "cuda_sm121": "champion.cu",
       "rocm": "champion.hip",
@@ -836,13 +740,6 @@
     },
     "roofline_target": "Fused Norm + Down Mix",
     "accent": "cyan",
-    "engine_sources": [
-      "engine/cuda/nie_act_hc.cu",
-      "engine/cuda/nie_prefill_hyper.cu",
-      "engine/cuda/nie_act_arena.cu",
-      "engine/backend/hip_kernels.hip",
-      "engine/backend/metal_kernels.metal"
-    ],
     "champion_files": {
       "cuda_sm121": "champion.cu",
       "rocm": "champion.hip",
@@ -897,10 +794,6 @@
     },
     "roofline_target": "Exact Bitplane Prune",
     "accent": "yellow",
-    "engine_sources": [
-      "engine/cuda/nie_vhead_bitplane_argmax.cu",
-      "engine/cuda/nie_vhead_bitplane_topk.cu"
-    ],
     "champion_files": {
       "cuda_sm121": "champion.cu",
       "cpu": "champion.c",
@@ -944,11 +837,6 @@
     },
     "roofline_target": "Single-Pass Top-K/P",
     "accent": "vermilion",
-    "engine_sources": [
-      "engine/cuda/nie_sampler_fused.cu",
-      "engine/cuda/nie_sampler_kernels.cu",
-      "engine/backend/cpu_backend.c"
-    ],
     "champion_files": {
       "cuda": "champion.cu",
       "cpu": "champion.c",
@@ -997,11 +885,6 @@
     },
     "roofline_target": "Warp INT8 Group Pack",
     "accent": "cyan",
-    "engine_sources": [
-      "engine/cuda/nie_qsa_kv_tier.cu",
-      "engine/cuda/nie_qsa_pages.cu",
-      "engine/cuda/nie_qsa_common.cuh"
-    ],
     "champion_files": {
       "cuda_sm121": "champion.cu",
       "cpu": "champion.c",
@@ -1043,10 +926,6 @@
     },
     "roofline_target": "0-SMEM Shuffle FWHT",
     "accent": "yellow",
-    "engine_sources": [
-      "engine/cuda/nie_qsa_common.cuh",
-      "engine/cuda/nie_qsa_tc_helpers.cuh"
-    ],
     "champion_files": {
       "cuda_sm121": "champion.cu",
       "cpu": "champion.c"
@@ -1086,18 +965,6 @@
     },
     "roofline_target": "Early-Abort Tree Probe",
     "accent": "vermilion",
-    "engine_sources": [
-      "engine/cuda/nie_dflash2.cu",
-      "engine/cuda/dspine_gpu.cu",
-      "engine/cuda/nie_mtp_draft.cu",
-      "engine/cuda/nie_mtp_kernels_head.cu",
-      "engine/cuda/nie_mtp_kernels_moe1.cu",
-      "engine/cuda/nie_mtp_kernels_qsa.cu",
-      "engine/cuda/nie_early_abort.cu",
-      "engine/cuda/nie_pingpong.cu",
-      "engine/backend/hip_kernels.hip",
-      "engine/backend/metal_kernels.metal"
-    ],
     "champion_files": {
       "cuda_sm121": "champion.cu",
       "rocm": "champion.hip",
@@ -1152,11 +1019,6 @@
     },
     "roofline_target": "SMEM Tiled GELU",
     "accent": "cyan",
-    "engine_sources": [
-      "engine/cuda/nie_vision.cu",
-      "engine/cuda/inkling2_vision.cu",
-      "engine/backend/hip_kernels.hip"
-    ],
     "champion_files": {
       "cuda": "champion.cu",
       "rocm": "champion.hip",
@@ -1212,10 +1074,6 @@
     },
     "roofline_target": "Tiled Streaming Online Softmax",
     "accent": "vermilion",
-    "engine_sources": [
-      "engine/cuda/nie_vision.cu",
-      "engine/backend/metal_kernels.metal"
-    ],
     "champion_files": {
       "cuda_sm121": "champion.cu",
       "rocm": "champion.hip",
@@ -1271,10 +1129,6 @@
     },
     "roofline_target": "Fused MicroLoop + OASIS Depth Attention",
     "accent": "vermilion",
-    "engine_sources": [
-      "engine/cuda/nie_flagship.cu",
-      "engine/mtp/flagship.v"
-    ],
     "champion_files": {
       "cuda_sm121": "champion.cu",
       "cpu": "champion.c"
@@ -1318,9 +1172,6 @@
     },
     "roofline_target": "Vectorized uint32 E2M1 x UE8M0 fused Gate+Up+SwiGLU (limit 10.0) and Down MoE GEMV.",
     "accent": "crimson",
-    "engine_sources": [
-      "engine/cuda/nie_deepseek_v41.cu"
-    ],
     "champion_files": {
       "cuda_sm121": "champion.cu",
       "cpu": "champion.c"
@@ -1357,9 +1208,6 @@
     },
     "roofline_target": "Fused sqrt(softplus(logit)) + bias-assisted NoAux-TC top-6 selection over 384 experts.",
     "accent": "emerald",
-    "engine_sources": [
-      "engine/cuda/nie_deepseek_v41.cu"
-    ],
     "champion_files": {
       "cuda_sm121": "champion.cu",
       "cpu": "champion.c"
@@ -1398,9 +1246,6 @@
     },
     "roofline_target": "Hyper-Connections (hc_mult=4) Sinkhorn-20 mixing + pre-collapse RMSNorm(1e-20).",
     "accent": "cobalt",
-    "engine_sources": [
-      "engine/cuda/nie_deepseek_v41.cu"
-    ],
     "champion_files": {
       "cuda_sm121": "champion.cu",
       "cpu": "champion.c"
@@ -1440,9 +1285,6 @@
     },
     "roofline_target": "Online-softmax sparse gather attention with attn_sink and trailing inverse RoPE.",
     "accent": "amber",
-    "engine_sources": [
-      "engine/cuda/nie_deepseek_v41.cu"
-    ],
     "champion_files": {
       "cuda_sm121": "champion.cu",
       "cpu": "champion.c"
@@ -1478,9 +1320,6 @@
     },
     "roofline_target": "SMEM-staged 129,280-vocab streaming LM-head argmax with atomicMax finalization.",
     "accent": "violet",
-    "engine_sources": [
-      "engine/cuda/nie_deepseek_v41.cu"
-    ],
     "champion_files": {
       "cuda_sm121": "champion.cu",
       "cpu": "champion.c"
@@ -2299,7 +2138,6 @@
     },
     "roofline_target": "85% Peak Bandwidth",
     "accent": "vermilion",
-    "engine_sources": [],
     "champion_files": {
       "cuda_sm121": "champion.cu",
       "cpu": "champion.c"
@@ -2329,7 +2167,6 @@
     },
     "roofline_target": "Gate rows always streamed; open tiles touch only their own W_up rows and W_down chunks; closed tiles add one folded static-mean bias vector and zero weight bytes, cutting 30-50% of W_up/W_down DRAM tile loads.",
     "accent": "vermilion",
-    "engine_sources": [],
     "champion_files": {
       "cuda_sm121": "champion.cu",
       "cpu": "champion.c"
@@ -2357,7 +2194,6 @@
     },
     "roofline_target": "85% Peak Bandwidth",
     "accent": "vermilion",
-    "engine_sources": [],
     "champion_files": {
       "cuda_sm121": "champion.cu",
       "cpu": "champion.c"
@@ -2388,7 +2224,6 @@
     },
     "roofline_target": "85% Peak Bandwidth",
     "accent": "vermilion",
-    "engine_sources": [],
     "champion_files": {
       "cuda_sm121": "champion.cu",
       "cpu": "champion.c"

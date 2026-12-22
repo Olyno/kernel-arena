@@ -69,7 +69,6 @@ def _build_challenge_entry(entry: dict[str, Any], issue: str) -> dict[str, Any]:
         "tolerances": dict(spec.get("tolerances", {})),
         "roofline_target": spec.get("roofline_target", "85% Peak Bandwidth"),
         "accent": accent,
-        "engine_sources": list(spec.get("engine_sources", [])),
         "champion_files": _champion_files_for(spec),
         "baselines": {},
     }
@@ -147,7 +146,7 @@ def sync_catalog(arena_root: Path = ARENA_ROOT, *, check_only: bool = False) -> 
 
 def _normalize_owner(owner: str | None, contributor: str) -> str:
     raw = (owner if owner is not None else contributor).strip()
-    if raw in ("", "@engine-champion", "@Olyno", "Olyno"):
+    if raw in ("", "@arena-champion", "@Olyno", "Olyno"):
         return "Olyno"
     return raw.lstrip("@") or "Olyno"
 
@@ -475,7 +474,6 @@ def _cmd_add(args: argparse.Namespace) -> int:
         summary=args.summary,
         metric_unit=args.metric_unit,
         backends=args.backends,
-        engine_sources=args.engine_sources,
         arena_root=ARENA_ROOT,
         route=args.route,
         register=not args.no_register,
@@ -609,7 +607,7 @@ def _cmd_compare(args: argparse.Namespace) -> int:
 
 
 def _cmd_doctor(_args: argparse.Namespace) -> int:
-    sync_rep = bench.run_sync_check(ARENA_ROOT, ARENA_ROOT.parent)
+    sync_rep = bench.run_sync_check(ARENA_ROOT)
     cat_rep = sync_catalog(ARENA_ROOT, check_only=True)
     submissions = json.loads((ARENA_ROOT / "src" / "data" / "submissions.json").read_text(encoding="utf-8"))
     algos = bench.discover_algorithms(ARENA_ROOT)
@@ -651,7 +649,6 @@ def main(argv: list[str] | None = None) -> int:
     p_add.add_argument("--summary", default="")
     p_add.add_argument("--metric-unit", default="GB/s")
     p_add.add_argument("--backends", nargs="+", default=["cuda_sm121"])
-    p_add.add_argument("--engine-sources", nargs="*", default=[])
     p_add.add_argument("--no-register", action="store_true")
     p_add.set_defaults(func=_cmd_add)
 

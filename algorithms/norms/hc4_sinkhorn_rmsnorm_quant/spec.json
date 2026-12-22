@@ -4,9 +4,6 @@
   "title": "DeepSeek-V4.1 HC-4 Sinkhorn-20 + RMSNorm + Block-32 Scale",
   "priority": "sm121_priority",
   "summary": "Hyper-Connections (hc_mult=4) Sinkhorn-20 doubly stochastic mixing, pre-collapse RMSNorm (eps=1e-20), and block-32 dynamic scale preparation.",
-  "engine_sources": [
-    "engine/cuda/nie_deepseek_v41.cu"
-  ],
   "shapes": {
     "target": {
       "rows": 4,

@@ -264,7 +264,7 @@ class GroupedMoeScratchGpu(unittest.TestCase):
         if proc.returncode != 0:
             raise unittest.SkipTest(f"sm_121a build failed: {proc.stderr[-300:]}")
         cls.ptx_stderr = proc.stderr
-        cls.strict_ptx = os.environ.get("NIE_STRICT_PTX", "0") == "1"
+        cls.strict_ptx = os.environ.get("ARENA_STRICT_PTX", "0") == "1"
         try:
             cls.cuda = _Cuda()
             cls.launcher = _Launcher(so)
@@ -310,7 +310,7 @@ class GroupedMoeScratchGpu(unittest.TestCase):
 
     def test_strict_ptx_spill_free(self) -> None:
         if not self.strict_ptx:
-            self.skipTest("NIE_STRICT_PTX=1 not set")
+            self.skipTest("ARENA_STRICT_PTX=1 not set")
         lines = [ln for ln in self.ptx_stderr.splitlines() if "spill stores" in ln]
         self.assertTrue(lines, "no ptxas spill report lines")
         for ln in lines:

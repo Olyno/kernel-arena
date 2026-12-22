@@ -4,17 +4,6 @@
   "title": "Sparse Block-Indexed QSA Verify Attn",
   "priority": "sm121_priority",
   "summary": "Speculative multi-token sparse paged-KV verification attention over selected block indices.",
-  "engine_sources": [
-    "engine/cuda/nie_qsa_verify_kernels.cu",
-    "engine/cuda/nie_qsa_sparse_attn.cu",
-    "engine/cuda/nie_qsa_sparse_verify.cu",
-    "engine/cuda/nie_qsa_indexer_kernels.cu",
-    "engine/cuda/nie_qsa_ark.cu",
-    "engine/cuda/nie_jet_qsparse.cu",
-    "engine/cuda/nie_qsa_mola_loom.cu",
-    "engine/backend/hip_kernels.hip",
-    "engine/backend/metal_kernels.metal"
-  ],
   "shapes": {
     "target": {
       "q_tokens": 8,

@@ -4,10 +4,6 @@
   "title": "Fast Walsh-Hadamard Transform (Block-64)",
   "priority": "sm121_priority",
   "summary": "Orthonormal 64-point Fast Walsh-Hadamard Transform (FWHT) for incoherent outlier rotation prior to FP4/KV quantization.",
-  "engine_sources": [
-    "engine/cuda/nie_qsa_common.cuh",
-    "engine/cuda/nie_qsa_tc_helpers.cuh"
-  ],
   "shapes": {
     "target": {
       "num_vectors": 4096,

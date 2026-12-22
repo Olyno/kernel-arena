@@ -4,9 +4,6 @@
   "title": "Fused Centered Sandwich RMSNorm + Residual + BF16 Pack (PDL)",
   "priority": "sm121_priority",
   "summary": "One-launch sandwich normalization: post-sublayer centered RMSNorm (1 + w) on y fused with in-place residual update of x, next-sublayer pre-RMSNorm (1 + w) on the updated residual, and round-to-nearest-even BF16 bit packing (plus optional FP32 view). A second entrypoint carries an independent final-layer offset flag so the output norm may apply plain w while the post norm keeps 1 + w. CUDA kernel prefetches both weight vectors into registers ahead of the Programmatic Dependent Launch grid-dependency sync.",
-  "engine_sources": [
-    "engine/cuda/nie_act_norms.cu"
-  ],
   "shapes": {
     "target": {
       "B": 16,

@@ -25,7 +25,7 @@ PRIORITY_LABELS = {
 
 def _normalize_owner(owner: str | None, contributor: str) -> str:
     raw = (owner if owner is not None else contributor).strip()
-    if raw in ("", "@engine-champion", "@Olyno", "Olyno"):
+    if raw in ("", "@arena-champion", "@Olyno", "Olyno"):
         return "Olyno"
     return raw.lstrip("@") or "Olyno"
 
