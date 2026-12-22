@@ -1,0 +1,126 @@
+---
+import BaseLayout from "../layouts/BaseLayout.astro";
+import ParetoLeaderboard from "../components/ParetoLeaderboard.astro";
+import type { ParetoGroup } from "../components/ParetoLeaderboard.astro";
+import challenges from "../data/challenges.json";
+import pareto from "../data/pareto.json";
+import paretoDemo from "../data/pareto_demo.json";
+
+interface ParetoReport {
+  schema: string;
+  synthetic?: boolean;
+  synthetic_note?: string;
+  groups: ParetoGroup[];
+  excluded: Array<{ id: string; reason: string }>;
+  stats: {
+    submissions_scanned: number;
+    certified: number;
+    comparable_groups: number;
+    frontier_members: number;
+    dominated: number;
+    excluded: number;
+  };
+}
+
+const live = pareto as ParetoReport;
+const demo = paretoDemo as ParetoReport;
+const titleByChallenge = Object.fromEntries(challenges.map((c) => [c.id, c.title]));
+
+const pageTitle = "Lossless Pareto Leaderboard - Kernel Arena";
+const pageDescription =
+  "Nondominated verified kernel results by latency, peak memory and measured energy, compared only under identical workload parity.";
+
+const navItems = [
+  { href: "/#overview", label: "Overview" },
+  { href: "/#scaling", label: "Scaling" },
+  { href: "/#benchmarks", label: "Leaderboard" },
+  { href: "/pareto/", label: "Pareto" },
+  { href: "/#contribute", label: "Contribute" },
+];
+
+const jsonLd = [
+  {
+    "@context": "https://schema.org",
+    "@type": "Dataset",
+    name: "Kernel Arena Lossless Pareto Frontier",
+    description:
+      "Nondominated verified kernel results per workload-parity class, with raw latency, peak memory and measured energy values.",
+    variableMeasured: ["Latency (µs)", "Peak memory (bytes)", "Energy per op (J)"],
+    creator: { "@type": "Organization", "name": "Kernel Arena contributors" },
+  },
+];
+---
+
+<BaseLayout
+  title={pageTitle}
+  description={pageDescription}
+  canonicalPath="/pareto/"
+  jsonLd={jsonLd}
+  navItems={navItems}
+  brandSub="v0.5"
+>
+  <section class="hero-section pareto-hero">
+    <div class="container">
+      <div class="hero-copy">
+        <span class="eyebrow">LOSSLESS PARETO FRONTIER</span>
+        <h1 class="hero-title">
+          Nondominated Results, <span class="title-accent">Nothing Estimated.</span>
+        </h1>
+        <p class="hero-lead">
+          The frontier lists verified submissions that no other verified submission beats on every measured
+          cost axis at once: latency, peak memory, and available energy measurements. It annotates the
+          arena; it never replaces the ordinary latency champions of the main leaderboard.
+        </p>
+      </div>
+      <div class="aa-panel pareto-rules">
+        <h2 class="pareto-rules-title">When two results may be compared</h2>
+        <ul class="pareto-rules-list">
+          <li>Identical algorithm, data contract, geometry, hardware and explicitly recorded correctness tier.</li>
+          <li>Identical set of measured axes; energy from different counters (device vs system scope) is never mixed.</li>
+          <li>A measurement that was not taken stays absent — it is never inferred as a zero cost.</li>
+          <li>Missing, skipped, failed or approximate results are never certified lossless, and certification is never applied retroactively.</li>
+          <li>Raw measured values, provenance and the ordinary latency champion are always kept.</li>
+        </ul>
+      </div>
+    </div>
+  </section>
+
+
+  <ParetoLeaderboard
+    id="frontier"
+    heading="Certified Lossless Frontier"
+    subheading={`Generated from ${live.stats.submissions_scanned} verified leaderboard submissions: ${live.stats.comparable_groups} comparability ${live.stats.comparable_groups === 1 ? "class" : "classes"}, ${live.stats.frontier_members} frontier ${live.stats.frontier_members === 1 ? "entry" : "entries"}, ${live.stats.dominated} dominated.`}
+    groups={live.groups}
+    excluded={live.excluded}
+    titleByChallenge={titleByChallenge}
+    emptyText="No live submission carries an explicit lossless correctness tier together with full workload-parity records (data contract + geometry) yet. The frontier certifies nothing retroactively; certified entries appear here as verified submissions land with their measurement records."
+  />
+
+  <ParetoLeaderboard
+    id="example-frontier"
+    heading="Example Frontier (Synthetic Fixture)"
+    subheading="The same renderer on a synthetic dataset, showing the frontier in both states: a comparability class without optional metrics (latency only), one with peak memory and device-scope energy, and one where system-scope energy makes the joules incomparable."
+    groups={demo.groups}
+    excluded={demo.excluded}
+    synthetic={true}
+    titleByChallenge={titleByChallenge}
+  />
+</BaseLayout>
+
+<style>
+  .pareto-rules {
+    margin-top: 1.25rem;
+    padding: 1rem 1.25rem;
+  }
+  .pareto-rules-title {
+    margin: 0 0 0.5rem;
+    font-size: 0.95rem;
+  }
+  .pareto-rules-list {
+    margin: 0;
+    padding-left: 1.15rem;
+    display: grid;
+    gap: 0.3rem;
+    font-size: 0.88rem;
+  }
+</style>

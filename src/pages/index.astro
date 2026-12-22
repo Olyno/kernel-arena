@@ -63,6 +63,13 @@ const recentPromotions = [...submissions]
 const pageTitle = "Kernel Arena - Hardware Kernel Benchmarks & SM121 Leaderboard";
 const pageDescription =
   "Open, deterministic benchmark for native GPU and CPU inference kernels across SM121 (DGX Spark), CUDA, ROCm, Metal, and CPU.";
+const navItems = [
+  { href: "/#overview", label: "Overview" },
+  { href: "/#scaling", label: "Scaling" },
+  { href: "/#benchmarks", label: "Leaderboard" },
+  { href: "/pareto/", label: "Pareto" },
+  { href: "/#contribute", label: "Contribute" },
+];
 const site = Astro.site ?? new URL("https://olyno.github.io");
 
 const jsonLd = [
@@ -93,6 +100,7 @@ const jsonLd = [
   description={pageDescription}
   canonicalPath="/"
   jsonLd={jsonLd}
+  navItems={navItems}
   brandSub="v0.5"
 >
   <section class="hero-section">

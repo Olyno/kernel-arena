@@ -12,6 +12,7 @@ export function GET(context: APIContext) {
 
   const urls = [
     "/",
+    "/pareto/",
     ...groups.map((g) => `/algo/${g.route}/`),
     ...contributors.map((user) => `/contributor/${user}/`),
   ];

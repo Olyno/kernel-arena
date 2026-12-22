@@ -1,0 +1,686 @@
+{
+  "schema": "arena-pareto-v1",
+  "groups": [],
+  "excluded": [
+    {
+      "id": "sub-002",
+      "reason": "no explicit correctness tier recorded (no retroactive certification)"
+    },
+    {
+      "id": "sub-003",
+      "reason": "no explicit correctness tier recorded (no retroactive certification)"
+    },
+    {
+      "id": "sub-005",
+      "reason": "no explicit correctness tier recorded (no retroactive certification)"
+    },
+    {
+      "id": "sub-006",
+      "reason": "no explicit correctness tier recorded (no retroactive certification)"
+    },
+    {
+      "id": "sub-008",
+      "reason": "no explicit correctness tier recorded (no retroactive certification)"
+    },
+    {
+      "id": "sub-009",
+      "reason": "no explicit correctness tier recorded (no retroactive certification)"
+    },
+    {
+      "id": "sub-011",
+      "reason": "no explicit correctness tier recorded (no retroactive certification)"
+    },
+    {
+      "id": "sub-012",
+      "reason": "no explicit correctness tier recorded (no retroactive certification)"
+    },
+    {
+      "id": "sub-014",
+      "reason": "no explicit correctness tier recorded (no retroactive certification)"
+    },
+    {
+      "id": "sub-015",
+      "reason": "no explicit correctness tier recorded (no retroactive certification)"
+    },
+    {
+      "id": "sub-017",
+      "reason": "no explicit correctness tier recorded (no retroactive certification)"
+    },
+    {
+      "id": "sub-018",
+      "reason": "no explicit correctness tier recorded (no retroactive certification)"
+    },
+    {
+      "id": "sub-020",
+      "reason": "no explicit correctness tier recorded (no retroactive certification)"
+    },
+    {
+      "id": "sub-021",
+      "reason": "no explicit correctness tier recorded (no retroactive certification)"
+    },
+    {
+      "id": "sub-023",
+      "reason": "no explicit correctness tier recorded (no retroactive certification)"
+    },
+    {
+      "id": "sub-024",
+      "reason": "no explicit correctness tier recorded (no retroactive certification)"
+    },
+    {
+      "id": "sub-026",
+      "reason": "no explicit correctness tier recorded (no retroactive certification)"
+    },
+    {
+      "id": "sub-027",
+      "reason": "no explicit correctness tier recorded (no retroactive certification)"
+    },
+    {
+      "id": "sub-029",
+      "reason": "no explicit correctness tier recorded (no retroactive certification)"
+    },
+    {
+      "id": "sub-030",
+      "reason": "no explicit correctness tier recorded (no retroactive certification)"
+    },
+    {
+      "id": "sub-032",
+      "reason": "no explicit correctness tier recorded (no retroactive certification)"
+    },
+    {
+      "id": "sub-033",
+      "reason": "no explicit correctness tier recorded (no retroactive certification)"
+    },
+    {
+      "id": "sub-034",
+      "reason": "no explicit correctness tier recorded (no retroactive certification)"
+    },
+    {
+      "id": "sub-035",
+      "reason": "no explicit correctness tier recorded (no retroactive certification)"
+    },
+    {
+      "id": "sub-037",
+      "reason": "no explicit correctness tier recorded (no retroactive certification)"
+    },
+    {
+      "id": "sub-038",
+      "reason": "no explicit correctness tier recorded (no retroactive certification)"
+    },
+    {
+      "id": "sub-040",
+      "reason": "no explicit correctness tier recorded (no retroactive certification)"
+    },
+    {
+      "id": "sub-041",
+      "reason": "no explicit correctness tier recorded (no retroactive certification)"
+    },
+    {
+      "id": "sub-043",
+      "reason": "no explicit correctness tier recorded (no retroactive certification)"
+    },
+    {
+      "id": "sub-044",
+      "reason": "no explicit correctness tier recorded (no retroactive certification)"
+    },
+    {
+      "id": "sub-045",
+      "reason": "no explicit correctness tier recorded (no retroactive certification)"
+    },
+    {
+      "id": "sub-047",
+      "reason": "no explicit correctness tier recorded (no retroactive certification)"
+    },
+    {
+      "id": "sub-049",
+      "reason": "no explicit correctness tier recorded (no retroactive certification)"
+    },
+    {
+      "id": "sub-051",
+      "reason": "no explicit correctness tier recorded (no retroactive certification)"
+    },
+    {
+      "id": "sub-052",
+      "reason": "no explicit correctness tier recorded (no retroactive certification)"
+    },
+    {
+      "id": "sub-053",
+      "reason": "no explicit correctness tier recorded (no retroactive certification)"
+    },
+    {
+      "id": "sub-054",
+      "reason": "no explicit correctness tier recorded (no retroactive certification)"
+    },
+    {
+      "id": "sub-055",
+      "reason": "no explicit correctness tier recorded (no retroactive certification)"
+    },
+    {
+      "id": "sub-056",
+      "reason": "no explicit correctness tier recorded (no retroactive certification)"
+    },
+    {
+      "id": "sub-057",
+      "reason": "no explicit correctness tier recorded (no retroactive certification)"
+    },
+    {
+      "id": "sub-058",
+      "reason": "no explicit correctness tier recorded (no retroactive certification)"
+    },
+    {
+      "id": "sub-059",
+      "reason": "no explicit correctness tier recorded (no retroactive certification)"
+    },
+    {
+      "id": "sub-060",
+      "reason": "no explicit correctness tier recorded (no retroactive certification)"
+    },
+    {
+      "id": "sub-061",
+      "reason": "no explicit correctness tier recorded (no retroactive certification)"
+    },
+    {
+      "id": "sub-062",
+      "reason": "no explicit correctness tier recorded (no retroactive certification)"
+    },
+    {
+      "id": "sub-063",
+      "reason": "no explicit correctness tier recorded (no retroactive certification)"
+    },
+    {
+      "id": "sub-064",
+      "reason": "no explicit correctness tier recorded (no retroactive certification)"
+    },
+    {
+      "id": "sub-065",
+      "reason": "no explicit correctness tier recorded (no retroactive certification)"
+    },
+    {
+      "id": "sub-066",
+      "reason": "no explicit correctness tier recorded (no retroactive certification)"
+    },
+    {
+      "id": "sub-067",
+      "reason": "no explicit correctness tier recorded (no retroactive certification)"
+    },
+    {
+      "id": "sub-068",
+      "reason": "no explicit correctness tier recorded (no retroactive certification)"
+    },
+    {
+      "id": "sub-069",
+      "reason": "no explicit correctness tier recorded (no retroactive certification)"
+    },
+    {
+      "id": "sub-070",
+      "reason": "no explicit correctness tier recorded (no retroactive certification)"
+    },
+    {
+      "id": "sub-071",
+      "reason": "no explicit correctness tier recorded (no retroactive certification)"
+    },
+    {
+      "id": "sub-072",
+      "reason": "no explicit correctness tier recorded (no retroactive certification)"
+    },
+    {
+      "id": "sub-073",
+      "reason": "no explicit correctness tier recorded (no retroactive certification)"
+    },
+    {
+      "id": "sub-074",
+      "reason": "no explicit correctness tier recorded (no retroactive certification)"
+    },
+    {
+      "id": "sub-075",
+      "reason": "no explicit correctness tier recorded (no retroactive certification)"
+    },
+    {
+      "id": "sub-076",
+      "reason": "no explicit correctness tier recorded (no retroactive certification)"
+    },
+    {
+      "id": "sub-077",
+      "reason": "no explicit correctness tier recorded (no retroactive certification)"
+    },
+    {
+      "id": "sub-078",
+      "reason": "no explicit correctness tier recorded (no retroactive certification)"
+    },
+    {
+      "id": "sub-079",
+      "reason": "no explicit correctness tier recorded (no retroactive certification)"
+    },
+    {
+      "id": "sub-080",
+      "reason": "no explicit correctness tier recorded (no retroactive certification)"
+    },
+    {
+      "id": "sub-081",
+      "reason": "no explicit correctness tier recorded (no retroactive certification)"
+    },
+    {
+      "id": "sub-082",
+      "reason": "no explicit correctness tier recorded (no retroactive certification)"
+    },
+    {
+      "id": "sub-083",
+      "reason": "no explicit correctness tier recorded (no retroactive certification)"
+    },
+    {
+      "id": "sub-084",
+      "reason": "no explicit correctness tier recorded (no retroactive certification)"
+    },
+    {
+      "id": "sub-085",
+      "reason": "no explicit correctness tier recorded (no retroactive certification)"
+    },
+    {
+      "id": "sub-086",
+      "reason": "no explicit correctness tier recorded (no retroactive certification)"
+    },
+    {
+      "id": "sub-087",
+      "reason": "no explicit correctness tier recorded (no retroactive certification)"
+    },
+    {
+      "id": "sub-088",
+      "reason": "no explicit correctness tier recorded (no retroactive certification)"
+    },
+    {
+      "id": "sub-089",
+      "reason": "no explicit correctness tier recorded (no retroactive certification)"
+    },
+    {
+      "id": "sub-090",
+      "reason": "no explicit correctness tier recorded (no retroactive certification)"
+    },
+    {
+      "id": "sub-091",
+      "reason": "no explicit correctness tier recorded (no retroactive certification)"
+    },
+    {
+      "id": "sub-092",
+      "reason": "no explicit correctness tier recorded (no retroactive certification)"
+    },
+    {
+      "id": "sub-093",
+      "reason": "no explicit correctness tier recorded (no retroactive certification)"
+    },
+    {
+      "id": "sub-094",
+      "reason": "no explicit correctness tier recorded (no retroactive certification)"
+    },
+    {
+      "id": "sub-095",
+      "reason": "no explicit correctness tier recorded (no retroactive certification)"
+    },
+    {
+      "id": "sub-096",
+      "reason": "no explicit correctness tier recorded (no retroactive certification)"
+    },
+    {
+      "id": "sub-097",
+      "reason": "no explicit correctness tier recorded (no retroactive certification)"
+    },
+    {
+      "id": "sub-098",
+      "reason": "no explicit correctness tier recorded (no retroactive certification)"
+    },
+    {
+      "id": "sub-099",
+      "reason": "no explicit correctness tier recorded (no retroactive certification)"
+    },
+    {
+      "id": "sub-100",
+      "reason": "no explicit correctness tier recorded (no retroactive certification)"
+    },
+    {
+      "id": "sub-101",
+      "reason": "no explicit correctness tier recorded (no retroactive certification)"
+    },
+    {
+      "id": "sub-102",
+      "reason": "no explicit correctness tier recorded (no retroactive certification)"
+    },
+    {
+      "id": "sub-103",
+      "reason": "no explicit correctness tier recorded (no retroactive certification)"
+    },
+    {
+      "id": "sub-104",
+      "reason": "no explicit correctness tier recorded (no retroactive certification)"
+    },
+    {
+      "id": "sub-105",
+      "reason": "no explicit correctness tier recorded (no retroactive certification)"
+    },
+    {
+      "id": "sub-106",
+      "reason": "no explicit correctness tier recorded (no retroactive certification)"
+    },
+    {
+      "id": "sub-107",
+      "reason": "no explicit correctness tier recorded (no retroactive certification)"
+    },
+    {
+      "id": "sub-108",
+      "reason": "no explicit correctness tier recorded (no retroactive certification)"
+    },
+    {
+      "id": "sub-109",
+      "reason": "no explicit correctness tier recorded (no retroactive certification)"
+    },
+    {
+      "id": "sub-110",
+      "reason": "no explicit correctness tier recorded (no retroactive certification)"
+    },
+    {
+      "id": "sub-111",
+      "reason": "no explicit correctness tier recorded (no retroactive certification)"
+    },
+    {
+      "id": "sub-112",
+      "reason": "no explicit correctness tier recorded (no retroactive certification)"
+    },
+    {
+      "id": "sub-113",
+      "reason": "no explicit correctness tier recorded (no retroactive certification)"
+    },
+    {
+      "id": "sub-114",
+      "reason": "no explicit correctness tier recorded (no retroactive certification)"
+    },
+    {
+      "id": "sub-115",
+      "reason": "no explicit correctness tier recorded (no retroactive certification)"
+    },
+    {
+      "id": "sub-116",
+      "reason": "no explicit correctness tier recorded (no retroactive certification)"
+    },
+    {
+      "id": "sub-117",
+      "reason": "no explicit correctness tier recorded (no retroactive certification)"
+    },
+    {
+      "id": "sub-118",
+      "reason": "no explicit correctness tier recorded (no retroactive certification)"
+    },
+    {
+      "id": "sub-119",
+      "reason": "no explicit correctness tier recorded (no retroactive certification)"
+    },
+    {
+      "id": "sub-120",
+      "reason": "no explicit correctness tier recorded (no retroactive certification)"
+    },
+    {
+      "id": "sub-121",
+      "reason": "no explicit correctness tier recorded (no retroactive certification)"
+    },
+    {
+      "id": "sub-122",
+      "reason": "no explicit correctness tier recorded (no retroactive certification)"
+    },
+    {
+      "id": "sub-123",
+      "reason": "no explicit correctness tier recorded (no retroactive certification)"
+    },
+    {
+      "id": "sub-124",
+      "reason": "no explicit correctness tier recorded (no retroactive certification)"
+    },
+    {
+      "id": "sub-125",
+      "reason": "no explicit correctness tier recorded (no retroactive certification)"
+    },
+    {
+      "id": "sub-126",
+      "reason": "no explicit correctness tier recorded (no retroactive certification)"
+    },
+    {
+      "id": "sub-127",
+      "reason": "no explicit correctness tier recorded (no retroactive certification)"
+    },
+    {
+      "id": "sub-128",
+      "reason": "no explicit correctness tier recorded (no retroactive certification)"
+    },
+    {
+      "id": "sub-129",
+      "reason": "no explicit correctness tier recorded (no retroactive certification)"
+    },
+    {
+      "id": "sub-130",
+      "reason": "no explicit correctness tier recorded (no retroactive certification)"
+    },
+    {
+      "id": "sub-131",
+      "reason": "no explicit correctness tier recorded (no retroactive certification)"
+    },
+    {
+      "id": "sub-132",
+      "reason": "no explicit correctness tier recorded (no retroactive certification)"
+    },
+    {
+      "id": "sub-133",
+      "reason": "no explicit correctness tier recorded (no retroactive certification)"
+    },
+    {
+      "id": "sub-134",
+      "reason": "no explicit correctness tier recorded (no retroactive certification)"
+    },
+    {
+      "id": "sub-135",
+      "reason": "no explicit correctness tier recorded (no retroactive certification)"
+    },
+    {
+      "id": "sub-135",
+      "reason": "no explicit correctness tier recorded (no retroactive certification)"
+    },
+    {
+      "id": "sub-136",
+      "reason": "no explicit correctness tier recorded (no retroactive certification)"
+    },
+    {
+      "id": "sub-136",
+      "reason": "no explicit correctness tier recorded (no retroactive certification)"
+    },
+    {
+      "id": "sub-137",
+      "reason": "no explicit correctness tier recorded (no retroactive certification)"
+    },
+    {
+      "id": "sub-137",
+      "reason": "no explicit correctness tier recorded (no retroactive certification)"
+    },
+    {
+      "id": "sub-138",
+      "reason": "no explicit correctness tier recorded (no retroactive certification)"
+    },
+    {
+      "id": "sub-138",
+      "reason": "no explicit correctness tier recorded (no retroactive certification)"
+    },
+    {
+      "id": "sub-139",
+      "reason": "no explicit correctness tier recorded (no retroactive certification)"
+    },
+    {
+      "id": "sub-139",
+      "reason": "no explicit correctness tier recorded (no retroactive certification)"
+    },
+    {
+      "id": "sub-140",
+      "reason": "no explicit correctness tier recorded (no retroactive certification)"
+    },
+    {
+      "id": "sub-140",
+      "reason": "no explicit correctness tier recorded (no retroactive certification)"
+    },
+    {
+      "id": "sub-141",
+      "reason": "no explicit correctness tier recorded (no retroactive certification)"
+    },
+    {
+      "id": "sub-141",
+      "reason": "no explicit correctness tier recorded (no retroactive certification)"
+    },
+    {
+      "id": "sub-142",
+      "reason": "no explicit correctness tier recorded (no retroactive certification)"
+    },
+    {
+      "id": "sub-142",
+      "reason": "no explicit correctness tier recorded (no retroactive certification)"
+    },
+    {
+      "id": "sub-143",
+      "reason": "no explicit correctness tier recorded (no retroactive certification)"
+    },
+    {
+      "id": "sub-143",
+      "reason": "no explicit correctness tier recorded (no retroactive certification)"
+    },
+    {
+      "id": "sub-144",
+      "reason": "no explicit correctness tier recorded (no retroactive certification)"
+    },
+    {
+      "id": "sub-144",
+      "reason": "no explicit correctness tier recorded (no retroactive certification)"
+    },
+    {
+      "id": "sub-145",
+      "reason": "no explicit correctness tier recorded (no retroactive certification)"
+    },
+    {
+      "id": "sub-145",
+      "reason": "no explicit correctness tier recorded (no retroactive certification)"
+    },
+    {
+      "id": "sub-146",
+      "reason": "no explicit correctness tier recorded (no retroactive certification)"
+    },
+    {
+      "id": "sub-146",
+      "reason": "no explicit correctness tier recorded (no retroactive certification)"
+    },
+    {
+      "id": "sub-147",
+      "reason": "no explicit correctness tier recorded (no retroactive certification)"
+    },
+    {
+      "id": "sub-147",
+      "reason": "no explicit correctness tier recorded (no retroactive certification)"
+    },
+    {
+      "id": "sub-148",
+      "reason": "no explicit correctness tier recorded (no retroactive certification)"
+    },
+    {
+      "id": "sub-148",
+      "reason": "no explicit correctness tier recorded (no retroactive certification)"
+    },
+    {
+      "id": "sub-149",
+      "reason": "no explicit correctness tier recorded (no retroactive certification)"
+    },
+    {
+      "id": "sub-149",
+      "reason": "no explicit correctness tier recorded (no retroactive certification)"
+    },
+    {
+      "id": "sub-150",
+      "reason": "no explicit correctness tier recorded (no retroactive certification)"
+    },
+    {
+      "id": "sub-150",
+      "reason": "no explicit correctness tier recorded (no retroactive certification)"
+    },
+    {
+      "id": "sub-151",
+      "reason": "no explicit correctness tier recorded (no retroactive certification)"
+    },
+    {
+      "id": "sub-151",
+      "reason": "no explicit correctness tier recorded (no retroactive certification)"
+    },
+    {
+      "id": "sub-152",
+      "reason": "no explicit correctness tier recorded (no retroactive certification)"
+    },
+    {
+      "id": "sub-153",
+      "reason": "no explicit correctness tier recorded (no retroactive certification)"
+    },
+    {
+      "id": "sub-154",
+      "reason": "no explicit correctness tier recorded (no retroactive certification)"
+    },
+    {
+      "id": "sub-155",
+      "reason": "no explicit correctness tier recorded (no retroactive certification)"
+    },
+    {
+      "id": "sub-156",
+      "reason": "no explicit correctness tier recorded (no retroactive certification)"
+    },
+    {
+      "id": "sub-157",
+      "reason": "no explicit correctness tier recorded (no retroactive certification)"
+    },
+    {
+      "id": "sub-158",
+      "reason": "no explicit correctness tier recorded (no retroactive certification)"
+    },
+    {
+      "id": "sub-159",
+      "reason": "no explicit correctness tier recorded (no retroactive certification)"
+    },
+    {
+      "id": "sub-160",
+      "reason": "no explicit correctness tier recorded (no retroactive certification)"
+    },
+    {
+      "id": "sub-161",
+      "reason": "no explicit correctness tier recorded (no retroactive certification)"
+    },
+    {
+      "id": "sub-162",
+      "reason": "no explicit correctness tier recorded (no retroactive certification)"
+    },
+    {
+      "id": "sub-163",
+      "reason": "no explicit correctness tier recorded (no retroactive certification)"
+    },
+    {
+      "id": "sub-164",
+      "reason": "no explicit correctness tier recorded (no retroactive certification)"
+    },
+    {
+      "id": "sub-165",
+      "reason": "no explicit correctness tier recorded (no retroactive certification)"
+    },
+    {
+      "id": "sub-166",
+      "reason": "no explicit correctness tier recorded (no retroactive certification)"
+    },
+    {
+      "id": "sub-167",
+      "reason": "no explicit correctness tier recorded (no retroactive certification)"
+    },
+    {
+      "id": "sub-168",
+      "reason": "no explicit correctness tier recorded (no retroactive certification)"
+    }
+  ],
+  "stats": {
+    "submissions_scanned": 168,
+    "certified": 0,
+    "comparable_groups": 0,
+    "frontier_members": 0,
+    "dominated": 0,
+    "excluded": 168
+  }
+}

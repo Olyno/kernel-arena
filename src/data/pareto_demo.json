@@ -1,0 +1,200 @@
+{
+  "schema": "arena-pareto-v1",
+  "synthetic": true,
+  "synthetic_note": "Illustrative fixture with synthetic values. Not certified benchmarks; included to demonstrate the frontier UI in both measured-metric states.",
+  "groups": [
+    {
+      "group_id": "gemm/demo_gemv | {\"K\":4096,\"M\":1,\"N\":14336,\"group_size\":16} | SM121 (DGX Spark GB10) | lossless | latency_us",
+      "algo": "gemm/demo_gemv",
+      "challenge": "demo_gemv",
+      "data_contract": "nvfp4/group16/rowmajor-v1",
+      "geometry": {
+        "M": 1,
+        "K": 4096,
+        "N": 14336,
+        "group_size": 16
+      },
+      "hardware": "SM121 (DGX Spark GB10)",
+      "correctness_tier": "lossless",
+      "axes": [
+        "latency_us"
+      ],
+      "members": [
+        {
+          "id": "syn-fast-tie-a",
+          "algo": "gemm/demo_gemv",
+          "challenge": "demo_gemv",
+          "backend": "cuda_sm121",
+          "hardware": "SM121 (DGX Spark GB10)",
+          "contributor": "@synthetic",
+          "owner": "synthetic",
+          "model": "synthetic",
+          "date": "1970-01-01",
+          "pr_url": "https://github.com/Olyno/kernel-arena#synthetic-fixture",
+          "is_champion": true,
+          "latency_us": 38.4,
+          "correctness_tier": "lossless",
+          "is_latency_best": true
+        },
+        {
+          "id": "syn-fast-tie-b",
+          "algo": "gemm/demo_gemv",
+          "challenge": "demo_gemv",
+          "backend": "cuda_sm121",
+          "hardware": "SM121 (DGX Spark GB10)",
+          "contributor": "@synthetic",
+          "owner": "synthetic",
+          "model": "synthetic",
+          "date": "1970-01-01",
+          "pr_url": "https://github.com/Olyno/kernel-arena#synthetic-fixture",
+          "latency_us": 38.4,
+          "correctness_tier": "lossless",
+          "is_latency_best": true
+        }
+      ],
+      "dominated_ids": [
+        "syn-slower"
+      ]
+    },
+    {
+      "group_id": "gemm/demo_gemv | {\"K\":4096,\"M\":1,\"N\":14336,\"group_size\":16} | SM121 (DGX Spark GB10) | lossless | latency_us|peak_memory_bytes|energy_joules_per_op[device]",
+      "algo": "gemm/demo_gemv",
+      "challenge": "demo_gemv",
+      "data_contract": "nvfp4/group16/rowmajor-v1",
+      "geometry": {
+        "M": 1,
+        "K": 4096,
+        "N": 14336,
+        "group_size": 16
+      },
+      "hardware": "SM121 (DGX Spark GB10)",
+      "correctness_tier": "lossless",
+      "axes": [
+        "latency_us",
+        "peak_memory_bytes",
+        "energy_joules_per_op[device]"
+      ],
+      "members": [
+        {
+          "id": "syn-fast-heavy",
+          "algo": "gemm/demo_gemv",
+          "challenge": "demo_gemv",
+          "backend": "cuda_sm121",
+          "hardware": "SM121 (DGX Spark GB10)",
+          "contributor": "@synthetic",
+          "owner": "synthetic",
+          "model": "synthetic",
+          "date": "1970-01-01",
+          "pr_url": "https://github.com/Olyno/kernel-arena#synthetic-fixture",
+          "latency_us": 39.1,
+          "peak_memory_bytes": 68157440,
+          "energy_joules_per_op": 0.0019,
+          "energy_scope": "device",
+          "correctness_tier": "lossless",
+          "is_latency_best": true
+        },
+        {
+          "id": "syn-balanced",
+          "algo": "gemm/demo_gemv",
+          "challenge": "demo_gemv",
+          "backend": "cuda_sm121",
+          "hardware": "SM121 (DGX Spark GB10)",
+          "contributor": "@synthetic",
+          "owner": "synthetic",
+          "model": "synthetic",
+          "date": "1970-01-01",
+          "pr_url": "https://github.com/Olyno/kernel-arena#synthetic-fixture",
+          "latency_us": 44.7,
+          "peak_memory_bytes": 45219840,
+          "energy_joules_per_op": 0.0011,
+          "energy_scope": "device",
+          "correctness_tier": "lossless",
+          "is_latency_best": false
+        },
+        {
+          "id": "syn-light-green",
+          "algo": "gemm/demo_gemv",
+          "challenge": "demo_gemv",
+          "backend": "cuda_sm121",
+          "hardware": "SM121 (DGX Spark GB10)",
+          "contributor": "@synthetic",
+          "owner": "synthetic",
+          "model": "synthetic",
+          "date": "1970-01-01",
+          "pr_url": "https://github.com/Olyno/kernel-arena#synthetic-fixture",
+          "latency_us": 51.3,
+          "peak_memory_bytes": 30408960,
+          "energy_joules_per_op": 0.0009,
+          "energy_scope": "device",
+          "correctness_tier": "lossless",
+          "is_latency_best": false
+        }
+      ],
+      "dominated_ids": [
+        "syn-dominated"
+      ]
+    },
+    {
+      "group_id": "gemm/demo_gemv | {\"K\":4096,\"M\":1,\"N\":14336,\"group_size\":16} | SM121 (DGX Spark GB10) | lossless | latency_us|peak_memory_bytes|energy_joules_per_op[system]",
+      "algo": "gemm/demo_gemv",
+      "challenge": "demo_gemv",
+      "data_contract": "nvfp4/group16/rowmajor-v1",
+      "geometry": {
+        "M": 1,
+        "K": 4096,
+        "N": 14336,
+        "group_size": 16
+      },
+      "hardware": "SM121 (DGX Spark GB10)",
+      "correctness_tier": "lossless",
+      "axes": [
+        "latency_us",
+        "peak_memory_bytes",
+        "energy_joules_per_op[system]"
+      ],
+      "members": [
+        {
+          "id": "syn-system-scope",
+          "algo": "gemm/demo_gemv",
+          "challenge": "demo_gemv",
+          "backend": "cuda_sm121",
+          "hardware": "SM121 (DGX Spark GB10)",
+          "contributor": "@synthetic",
+          "owner": "synthetic",
+          "model": "synthetic",
+          "date": "1970-01-01",
+          "pr_url": "https://github.com/Olyno/kernel-arena#synthetic-fixture",
+          "latency_us": 43.0,
+          "peak_memory_bytes": 45219840,
+          "energy_joules_per_op": 0.034,
+          "energy_scope": "system",
+          "correctness_tier": "lossless",
+          "is_latency_best": true
+        }
+      ],
+      "dominated_ids": []
+    }
+  ],
+  "excluded": [
+    {
+      "id": "syn-approx",
+      "reason": "correctness tier 'approximate' is not a lossless tier"
+    },
+    {
+      "id": "syn-failed",
+      "reason": "failed or skipped result is never certified"
+    },
+    {
+      "id": "syn-no-tier",
+      "reason": "no explicit correctness tier recorded (no retroactive certification)"
+    }
+  ],
+  "stats": {
+    "submissions_scanned": 11,
+    "certified": 8,
+    "comparable_groups": 3,
+    "frontier_members": 6,
+    "dominated": 2,
+    "excluded": 3
+  }
+}

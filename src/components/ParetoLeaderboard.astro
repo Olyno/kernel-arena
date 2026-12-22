@@ -1,0 +1,271 @@
+---
+// Lossless Pareto leaderboard: nondominated, verified results grouped by full
+// workload parity. Static, server-rendered, intentionally un-animated (dense
+// data index). Raw measured values and provenance are always shown; a missing
+// measurement renders as "not measured", never as a cost of zero.
+import { BACKEND_INFO } from "../lib/arena";
+
+export interface ParetoMember {
+  id: string;
+  algo: string;
+  challenge?: string;
+  backend?: string;
+  hardware?: string;
+  contributor?: string;
+  owner?: string;
+  model?: string;
+  date?: string;
+  pr_url?: string;
+  is_champion?: boolean;
+  latency_us: number;
+  peak_memory_bytes?: number;
+  energy_joules_per_op?: number;
+  energy_joules_total?: number;
+  energy_scope?: string;
+  correctness_tier?: string;
+  is_latency_best?: boolean;
+}
+
+export interface ParetoGroup {
+  group_id: string;
+  algo: string;
+  challenge: string;
+  data_contract: unknown;
+  geometry?: Record<string, unknown>;
+  bench_shape?: Record<string, unknown>;
+  hardware: string;
+  correctness_tier: string;
+  axes: string[];
+  members: ParetoMember[];
+  dominated_ids: string[];
+}
+
+interface Props {
+  id?: string;
+  heading: string;
+  subheading?: string;
+  groups: ParetoGroup[];
+  synthetic?: boolean;
+  emptyText?: string;
+  excluded?: Array<{ id: string; reason: string }>;
+  titleByChallenge?: Record<string, string>;
+}
+
+const {
+  id,
+  heading,
+  subheading,
+  groups,
+  synthetic = false,
+  emptyText = "No certified nondominated results yet.",
+  excluded = [],
+  titleByChallenge = {},
+} = Astro.props;
+
+const hasMemory = (g: ParetoGroup) => g.axes.includes("peak_memory_bytes");
+const energyAxis = (g: ParetoGroup) =>
+  g.axes.find((ax) => ax.startsWith("energy_joules_per_op")) ??
+  g.axes.find((ax) => ax.startsWith("energy_joules_total"));
+const axisScope = (axis?: string) => {
+  const match = /\[([^\]]+)\]/.exec(axis ?? "");
+  return match ? match[1] : "counter scope unspecified";
+};
+const axisLabel = (ax: string) => {
+  const base = ax.split("[", 1)[0];
+  if (base === "latency_us") return "Latency";
+  if (base === "peak_memory_bytes") return "Peak memory";
+  if (base === "energy_joules_per_op") return `Energy/op (${axisScope(ax)})`;
+  if (base === "energy_joules_total") return `Energy total (${axisScope(ax)})`;
+  return base;
+};
+const rawNumber = (v: number) => String(v);
+const rawBytes = (v: number) => v.toLocaleString("en-US");
+const humanBytes = (v: number) => {
+  const mib = 1024 * 1024;
+  if (v >= 1024 * mib) return `${(v / (1024 * mib)).toFixed(2)} GiB`;
+  if (v >= mib) return `${(v / mib).toFixed(1)} MiB`;
+  return `${(v / 1024).toFixed(1)} KiB`;
+};
+const workloadOf = (g: ParetoGroup) => (g.geometry ?? g.bench_shape ?? {});
+const backendOf = (m: ParetoMember) => BACKEND_INFO[(m.backend ?? "").toLowerCase()];
+---
+
+<section id={id} class:list={["section-band", { "pareto-synthetic": synthetic }]}>
+  <div class="container">
+    <div class="section-head">
+      <div>
+        <h2 class="section-title">{heading}</h2>
+        {subheading && <p class="section-subtitle">{subheading}</p>}
+      </div>
+      <span class="pareto-scope-pill tnum">{groups.length} comparability {groups.length === 1 ? "class" : "classes"}</span>
+    </div>
+
+    {synthetic && (
+      <p class="pareto-synthetic-banner" role="note">
+        Synthetic fixture — illustrative values only, not certified benchmarks.
+      </p>
+    )}
+
+    {groups.length === 0 && <div class="chart-empty pareto-empty">{emptyText}</div>}
+
+    {groups.map((group) => (
+      <div class="aa-panel pareto-group">
+        <div class="pareto-group-head">
+          <div class="pareto-group-title">
+            <h3>{titleByChallenge[group.challenge] ?? group.algo}</h3>
+            <code class="pareto-algo">{group.algo}</code>
+          </div>
+          <div class="pareto-axis-chips" aria-label="Measured axes for this comparability class">
+            <span class="pareto-chip pareto-chip-hw">{group.hardware}</span>
+            {group.axes.map((ax) => (
+              <span class="pareto-chip" data-axis={ax.split("[", 1)[0]}>{axisLabel(ax)}</span>
+            ))}
+            <span class="pareto-chip pareto-chip-tier" title="Explicitly recorded correctness tier">
+              {group.correctness_tier}
+            </span>
+          </div>
+        </div>
+
+        <details class="pareto-parity">
+          <summary>Workload parity (identical for every entry in this class)</summary>
+          <div class="pareto-parity-body">
+            <div>
+              <span class="pareto-parity-label">data contract</span>
+              <code>{typeof group.data_contract === "string" ? group.data_contract : JSON.stringify(group.data_contract)}</code>
+            </div>
+            <div>
+              <span class="pareto-parity-label">geometry</span>
+              <code>{JSON.stringify(workloadOf(group))}</code>
+            </div>
+            <div>
+              <span class="pareto-parity-label">hardware</span>
+              <code>{group.hardware}</code>
+            </div>
+          </div>
+        </details>
+
+        <div class="table-scroll">
+          <table class="aa-table pareto-table">
+            <thead>
+              <tr>
+                <th class="col-rank">#</th>
+                <th>Kernel / Backend</th>
+                <th>Owner</th>
+                <th class="num">Latency (µs)</th>
+                {hasMemory(group) && <th class="num">Peak memory</th>}
+                {energyAxis(group) && <th class="num">{axisLabel(energyAxis(group))}</th>}
+                <th>Provenance</th>
+              </tr>
+            </thead>
+            <tbody>
+              {group.members.map((m, idx) => (
+                <tr>
+                  <td class="col-rank tnum">{idx + 1}</td>
+                  <td>
+                    <span class="pareto-kernel">
+                      <span
+                        class="pareto-backend-dot"
+                        style={`background:${backendOf(m)?.color ?? "#6B7280"}`}
+                        aria-hidden="true"
+                      />
+                      <span>{backendOf(m)?.label ?? m.backend ?? "backend"}</span>
+                      {m.is_latency_best && <span class="pareto-badge pareto-badge-best">FASTEST</span>}
+                      {m.is_champion && <span class="pareto-badge pareto-badge-champ">ARENA CHAMPION</span>}
+                    </span>
+                  </td>
+                  <td>
+                    {m.owner ?? m.contributor ?? "—"}
+                    {m.model && <span class="pareto-model"> · {m.model}</span>}
+                  </td>
+                  <td class="num tnum" title="Raw measured value as submitted">
+                    {rawNumber(m.latency_us)}
+                  </td>
+                  {hasMemory(group) && (
+                    <td class="num tnum" title={`${rawBytes(m.peak_memory_bytes ?? 0)} bytes, raw measured value`}>
+                      {rawBytes(m.peak_memory_bytes ?? 0)} B
+                      <span class="pareto-human"> {humanBytes(m.peak_memory_bytes ?? 0)}</span>
+                    </td>
+                  )}
+                  {energyAxis(group) && (
+                    <td class="num tnum" title={`Energy per op on the ${axisScope(energyAxis(group))} counter, raw measured value`}>
+                      {rawNumber(
+                        m.energy_joules_per_op ?? m.energy_joules_total ?? 0
+                      )} J
+                    </td>
+                  )}
+                  <td class="pareto-prov">
+                    {m.pr_url ? <a href={m.pr_url} rel="noopener">source</a> : <span>no link</span>}
+                    {m.date && <span class="pareto-date"> · {m.date}</span>}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+
+        {group.dominated_ids.length > 0 && (
+          <p class="pareto-dominated">
+            {group.dominated_ids.length} result{group.dominated_ids.length === 1 ? "" : "s"} excluded from this
+            class as dominated on all measured axes: <code>{group.dominated_ids.join(", ")}</code>
+          </p>
+        )}
+      </div>
+    ))}
+
+    {excluded.length > 0 && (
+      <details class="pareto-audit">
+        <summary>
+          Certification audit — {excluded.length} submission{excluded.length === 1 ? "" : "s"} never certified for the frontier
+        </summary>
+        <ul class="pareto-audit-list">
+          {excluded.map((item) => (
+            <li>
+              <code>{item.id}</code> — {item.reason}
+            </li>
+          ))}
+        </ul>
+      </details>
+    )}
+  </div>
+</section>
+
+<style>
+  .pareto-scope-pill { border: 1px solid var(--line, #e5e7eb); border-radius: 999px; padding: 0.3rem 0.75rem; font-size: 0.8rem; white-space: nowrap; }
+  .pareto-synthetic-banner { border: 1px dashed #b45309; color: #92400e; background: #fffbeb; border-radius: 10px; padding: 0.5rem 0.9rem; font-size: 0.85rem; margin: 0 0 1rem; }
+  .pareto-empty { margin-top: 0.5rem; }
+  .pareto-group { padding: 1.1rem 1.25rem 0.9rem; margin-bottom: 1.1rem; min-width: 0; max-width: 100%; overflow-wrap: anywhere; }
+  .pareto-group-head { display: flex; flex-wrap: wrap; gap: 0.6rem 1rem; align-items: baseline; justify-content: space-between; min-width: 0; }
+  .pareto-group-title h3 { margin: 0; font-size: 1.05rem; overflow-wrap: anywhere; }
+  .pareto-algo { font-size: 0.78rem; opacity: 0.75; overflow-wrap: anywhere; }
+  .pareto-axis-chips { display: flex; flex-wrap: wrap; gap: 0.35rem; min-width: 0; }
+  .pareto-chip { border: 1px solid var(--line, #e5e7eb); border-radius: 999px; padding: 0.14rem 0.6rem; font-size: 0.72rem; letter-spacing: 0.02em; }
+  .pareto-chip-hw { font-weight: 600; }
+  .pareto-chip-tier { border-color: #15803d; color: #15803d; }
+  .pareto-parity { margin: 0.55rem 0 0.7rem; font-size: 0.78rem; min-width: 0; }
+  .pareto-parity summary { cursor: pointer; opacity: 0.8; }
+  .pareto-parity-body { display: grid; gap: 0.3rem; margin-top: 0.45rem; min-width: 0; }
+  .pareto-parity-body code { overflow-wrap: anywhere; word-break: break-word; }
+  .pareto-parity-label { display: inline-block; min-width: 6.5rem; opacity: 0.65; }
+  .pareto-table th.num, .pareto-table td.num { text-align: right; }
+  .pareto-kernel { display: inline-flex; align-items: center; gap: 0.45rem; flex-wrap: wrap; }
+  .pareto-backend-dot { width: 0.55rem; height: 0.55rem; border-radius: 999px; flex: none; }
+  .pareto-badge { border-radius: 6px; padding: 0.1rem 0.4rem; font-size: 0.66rem; font-weight: 700; letter-spacing: 0.05em; }
+  .pareto-badge-best { background: #ffedd5; color: #9a3412; }
+  .pareto-badge-champ { background: #dcfce7; color: #166534; }
+  .pareto-model { opacity: 0.7; }
+  .pareto-human { opacity: 0.6; font-size: 0.85em; }
+  .pareto-prov a { text-decoration-thickness: 1px; text-underline-offset: 2px; }
+  .pareto-date { opacity: 0.65; }
+  .pareto-dominated { font-size: 0.78rem; opacity: 0.8; margin: 0.4rem 0 0; overflow-wrap: anywhere; word-break: break-word; }
+  .pareto-audit { font-size: 0.8rem; margin-top: 0.25rem; min-width: 0; }
+  .pareto-audit summary { cursor: pointer; opacity: 0.85; }
+  .pareto-audit-list { margin: 0.5rem 0 0; padding-left: 1.1rem; display: grid; gap: 0.2rem; overflow-wrap: anywhere; word-break: break-word; }
+  @media (max-width: 640px) {
+    :global(.section-head) { flex-wrap: wrap; gap: 0.5rem; }
+    .pareto-group { padding: 0.9rem 0.9rem 0.75rem; }
+    .pareto-parity-label { display: block; min-width: 0; }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .pareto-parity summary, .pareto-audit summary { transition: none; }
+  }
+</style>
