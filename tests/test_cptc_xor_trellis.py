@@ -194,7 +194,7 @@ HARNESS_C = textwrap.dedent(
             memset(lab2, 0, 32); float sc2[8]; memset(sc2, 0, sizeof sc2); ref_encode(w, K, row, gs, sc2, lab2);
             if (memcmp(lab, lab2, 32) || memcmp(sc, sc2, (size_t)(K / gs) * 4u)) { ++fails; printf("FAIL encode labels row=%d\\n", row); }
             memcpy(sym + (size_t)row * (K / 4), lab, 32);
-            if (row < half) memcpy(sg + (size_t)row * (K / 16), sc, sizeof sc); else memcpy(su + (size_t)(row - half) * (K / 64), sc, sizeof sc);
+            if (row < half) memcpy(sg + (size_t)row * (K / 16), sc, (size_t)(K / gs) * 4u); else memcpy(su + (size_t)(row - half) * (K / 64), sc, (size_t)(K / gs) * 4u);
         }
         cptc_xor_trellis_dense_run(K, N, K, sym, sg, su, x, out);
         for (int r = 0; r < NR; ++r) {
