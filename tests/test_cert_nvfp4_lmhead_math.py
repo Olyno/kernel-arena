@@ -151,16 +151,20 @@ class CertNvfp4LmheadCudaContract(unittest.TestCase):
         if not gxx:
             self.skipTest("g++ not available")
         stub = (
-            "#pragma once\n#include <stdint.h>\n#include <math.h>\n#include <stddef.h>\n"
+            "#pragma once\n#include <stdint.h>\n#include <math.h>\n#include <stddef.h>\n#include <stdlib.h>\n"
             "using cudaStream_t = void*; using cudaError_t = int;\n"
+            "constexpr cudaError_t cudaSuccess = 0;\n"
             "struct dim3 { unsigned x,y,z; dim3(unsigned a=1,unsigned b=1,unsigned c=1):x(a),y(b),z(c){} };\n"
-            "struct _T { int x,y,z; }; inline _T threadIdx{0,0,0}, blockIdx{0,0,0}, blockDim{1,1,1};\n"
+            "struct _T { int x,y,z; }; inline _T threadIdx{0,0,0}, blockIdx{0,0,0}, blockDim{1,1,1}, gridDim{1,1,1};\n"
             "#define __global__\n#define __device__\n#define __shared__\n#define __forceinline__ inline\n"
             "#define __launch_bounds__(...) \n#define __restrict__\n"
             "inline float __uint_as_float(uint32_t u) { float f=0; __builtin_memcpy(&f,&u,4); return f; }\n"
             "inline float __shfl_xor_sync(unsigned, float v, unsigned) { return v; }\n"
+            "inline unsigned __syncwarp(unsigned mask = 0xffffffffu) { return mask; }\n"
             "inline void __syncthreads() {}\n"
             "template <typename T> inline T __ldg(const T* p) { return *p; }\n"
+            "template <typename T> inline cudaError_t cudaMalloc(T** p, size_t s) { *p = static_cast<T*>(calloc(1, s)); return cudaSuccess; }\n"
+            "inline cudaError_t cudaFree(void* p) { free(p); return cudaSuccess; }\n"
         )
         with tempfile.TemporaryDirectory() as tmp:
             tp = Path(tmp)
