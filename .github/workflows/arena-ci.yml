@@ -14,8 +14,6 @@ on:
 permissions:
   contents: read
   pull-requests: write
-  pages: write
-  id-token: write
 
 jobs:
   verify-and-bench:
@@ -86,29 +84,3 @@ jobs:
               issue_number: context.issue.number,
               body
             });
-
-  build-and-deploy-site:
-    needs: verify-and-bench
-    runs-on: ubuntu-latest
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-
-      - name: Setup Bun
-        uses: oven-sh/setup-bun@v2
-
-      - name: Install and build Astro site
-        run: |
-          bun install --frozen-lockfile || bun install
-          ASTRO_TELEMETRY_DISABLED=1 bun run build
-
-      - name: Upload GitHub Pages artifact
-        if: github.ref == 'refs/heads/main' && github.event_name == 'push'
-        uses: actions/upload-pages-artifact@v3
-        with:
-          path: dist
-
-      - name: Deploy to GitHub Pages
-        if: github.ref == 'refs/heads/main' && github.event_name == 'push'
-        id: deployment
-        uses: actions/deploy-pages@v4
