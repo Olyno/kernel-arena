@@ -248,24 +248,45 @@ static inline cudaError_t fitq_launch_gemv_or_generic(
     return cudaGetLastError();
 }
 
-template <int MODE, typename OutT>
+template <int MODE, bool DUAL_X, typename OutT>
 static inline cudaError_t fitq_launch_swiglu_tc(
     const int M, const int N, const int K, const float unit_g, const float unit_u,
     const uint32_t* streams_g, const uint32_t* streams_u,
     const float* s_row_g, const float* s_row_u,
-    const __half* x_h, const float* sum_x, OutT* out, cudaStream_t stream
+    const __half* x_h_g, const __half* x_h_u,
+    const float* sum_x_g, const float* sum_x_u,
+    OutT* out, cudaStream_t stream
 ) {
     const int bn_tiles = fitq_select_swiglu_bn(M, N, fitq_sm_count());
     const int n_blocks = ((N >> 4) + bn_tiles - 1) / bn_tiles;
+    if (M <= 16) {
+        const dim3 grid(static_cast<unsigned>(n_blocks), 1u);
+        if (bn_tiles == 2) {
+            fitq_gemm_tc_swiglu_kernel<MODE, 1, 2, 3, DUAL_X, OutT><<<grid, 64, 0, stream>>>(
+                M, N, K, unit_g, unit_u, streams_g, streams_u, s_row_g, s_row_u,
+                x_h_g, x_h_u, sum_x_g, sum_x_u, out
+            );
+        } else {
+            fitq_gemm_tc_swiglu_kernel<MODE, 1, 4, 3, DUAL_X, OutT><<<grid, 128, 0, stream>>>(
+                M, N, K, unit_g, unit_u, streams_g, streams_u, s_row_g, s_row_u,
+                x_h_g, x_h_u, sum_x_g, sum_x_u, out
+            );
+        }
+        return cudaGetLastError();
+    }
+
+    constexpr int kDualStages = DUAL_X ? 2 : 3;
     const int m_blocks = (M + 31) / 32;
     const dim3 grid(static_cast<unsigned>(n_blocks), static_cast<unsigned>(m_blocks));
     if (bn_tiles == 2) {
-        fitq_gemm_tc_swiglu_kernel<MODE, 2, 2, 3, OutT><<<grid, 64, 0, stream>>>(
-            M, N, K, unit_g, unit_u, streams_g, streams_u, s_row_g, s_row_u, x_h, sum_x, out
+        fitq_gemm_tc_swiglu_kernel<MODE, 2, 2, kDualStages, DUAL_X, OutT><<<grid, 64, 0, stream>>>(
+            M, N, K, unit_g, unit_u, streams_g, streams_u, s_row_g, s_row_u,
+            x_h_g, x_h_u, sum_x_g, sum_x_u, out
         );
     } else {
-        fitq_gemm_tc_swiglu_kernel<MODE, 2, 4, 3, OutT><<<grid, 128, 0, stream>>>(
-            M, N, K, unit_g, unit_u, streams_g, streams_u, s_row_g, s_row_u, x_h, sum_x, out
+        fitq_gemm_tc_swiglu_kernel<MODE, 2, 4, kDualStages, DUAL_X, OutT><<<grid, 128, 0, stream>>>(
+            M, N, K, unit_g, unit_u, streams_g, streams_u, s_row_g, s_row_u,
+            x_h_g, x_h_u, sum_x_g, sum_x_u, out
         );
     }
     return cudaGetLastError();

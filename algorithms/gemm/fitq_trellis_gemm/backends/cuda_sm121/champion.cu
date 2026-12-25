@@ -90,28 +90,37 @@ static cudaError_t fitq_dispatch_swiglu(
     const bool aligned_fast = streams_ok && x_ok;
     const bool shared_rot = !is_rot || (in_scale_g == in_scale_u && signs_g == signs_u);
 
-    if (M >= 2 && (K & 63) == 0 && aligned_fast && shared_rot) {
-        const size_t need_xh = static_cast<size_t>(M) * static_cast<size_t>(K);
-        const size_t scratch_off = fitq2::fitq_align4_elems(static_cast<size_t>(M));
+    if (M >= 2 && (K & 63) == 0 && aligned_fast) {
+        const size_t mk = static_cast<size_t>(M) * static_cast<size_t>(K);
+        const size_t sum_off = fitq2::fitq_align4_elems(static_cast<size_t>(M));
+        const size_t scratch_off = shared_rot ? sum_off : (2u * sum_off);
+        const size_t need_xh = shared_rot ? mk : (2u * mk);
         const size_t part_sum_need = is_rot ? (static_cast<size_t>(M) * fitq2::fitq_prep_k_chunks(K)) : 0u;
         if (!fitq_ensure_buf(g_fitq_xh, g_fitq_xh_cap, need_xh) || !fitq_ensure_buf(g_fitq_ws, g_fitq_ws_cap, scratch_off + part_sum_need)) {
             return cudaErrorMemoryAllocation;
         }
 
-        float* sum_x = g_fitq_ws;
+        __half* xh_g = g_fitq_xh;
+        __half* xh_u = shared_rot ? xh_g : (g_fitq_xh + mk);
+        float* sum_g = g_fitq_ws;
+        float* sum_u = shared_rot ? sum_g : (g_fitq_ws + sum_off);
         float* scratch = (part_sum_need > 0u) ? (g_fitq_ws + scratch_off) : nullptr;
         cudaError_t prep_err = cudaSuccess;
         if (is_rot) {
-            prep_err = fitq2::fitq_launch_prep_x_rot(M, K, eff_block, in_scale_g, signs_g, x, g_fitq_xh, sum_x, scratch, false, stream);
+            prep_err = fitq2::fitq_launch_prep_x_rot(M, K, eff_block, in_scale_g, signs_g, x, xh_g, sum_g, scratch, false, stream);
+            if (prep_err == cudaSuccess && !shared_rot) {
+                prep_err = fitq2::fitq_launch_prep_x_rot(M, K, eff_block, in_scale_u, signs_u, x, xh_u, sum_u, scratch, false, stream);
+            }
         } else {
-            fitq2::fitq_prep_x_kernel<<<M, 256, 0, stream>>>(M, K, x, g_fitq_xh, sum_x);
+            fitq2::fitq_prep_x_kernel<<<M, 256, 0, stream>>>(M, K, x, xh_g, sum_g);
             prep_err = cudaGetLastError();
         }
         if (prep_err != cudaSuccess) return prep_err;
 
-        return fitq2::fitq_launch_swiglu_tc<MODE, OutT>(
-            M, N, K, unit_g, unit_u, streams_g, streams_u, s_row_g, s_row_u, g_fitq_xh, sum_x, out, stream
-        );
+        if (shared_rot) {
+            return fitq2::fitq_launch_swiglu_tc<MODE, false, OutT>(M, N, K, unit_g, unit_u, streams_g, streams_u, s_row_g, s_row_u, xh_g, xh_g, sum_g, sum_g, out, stream);
+        }
+        return fitq2::fitq_launch_swiglu_tc<MODE, true, OutT>(M, N, K, unit_g, unit_u, streams_g, streams_u, s_row_g, s_row_u, xh_g, xh_u, sum_g, sum_u, out, stream);
     }
 
     // Distinct rotation parameters, M=1, or unaligned inputs: keep gate/up in a dedicated
@@ -230,8 +239,8 @@ extern "C" cudaError_t fitq_trellis_ensure_workspace_cuda_launch(
 ) {
     if (max_m <= 0 || max_n <= 0 || max_k <= 0 || max_split_k <= 0) return cudaErrorInvalidValue;
 
-    const size_t need_xh = static_cast<size_t>(max_m) * static_cast<size_t>(max_k);
-    const size_t scratch_off = fitq2::fitq_align4_elems(static_cast<size_t>(max_m));
+    const size_t need_xh = 2u * static_cast<size_t>(max_m) * static_cast<size_t>(max_k);
+    const size_t scratch_off = 2u * fitq2::fitq_align4_elems(static_cast<size_t>(max_m));
     const size_t part_sum_need = static_cast<size_t>(max_m) * static_cast<size_t>(fitq2::fitq_prep_k_chunks(max_k));
     const size_t part_out_need = (max_split_k > 1)
         ? (static_cast<size_t>(max_split_k) * static_cast<size_t>(max_m) * static_cast<size_t>(max_n)) : 0u;

@@ -3,9 +3,9 @@
 // Fused SM121a dual-output Tensor-Core GEMM + SwiGLU epilogue (silu(gate) * up).
 // Shares sA, ldmatrix_x4 fragments, StepMeta, and sum_x across both weight streams
 // to eliminate redundant activation prep, SwiGLU launches, and intermediate DRAM traffic.
-// Precondition (rotated callers): gate and up MUST share identical rotation parameters
-// (in_scale_g == in_scale_u && signs_g == signs_u, including both nullptr). Dispatchers
-// must fall back to two separate rotated GEMMs + fitq_swiglu_pair_kernel otherwise.
+// Precondition (rotated callers): DUAL_X=false requires gate and up to share identical
+// rotation parameters (x_h_g == x_h_u, sum_x_g == sum_x_u) with zero extra SMEM/regs.
+// DUAL_X=true reads separate (x_h_g, sum_x_g) and (x_h_u, sum_x_u) in one fused pass.
 
 #include "fitq_decode.cuh"
 
@@ -15,7 +15,7 @@ __device__ __forceinline__ float fitq_silu(const float val) {
     return val / (1.0f + expf(-val));
 }
 
-template <int MODE, int BM_TILES, int BN_TILES, int STAGES, typename OutT>
+template <int MODE, int BM_TILES, int BN_TILES, int STAGES, bool DUAL_X, typename OutT>
 __global__ void __launch_bounds__(BN_TILES * 32, (BN_TILES <= 2) ? 4 : 3)
 fitq_gemm_tc_swiglu_kernel(
     const int M,
@@ -27,8 +27,10 @@ fitq_gemm_tc_swiglu_kernel(
     const uint32_t* __restrict__ streams_u,
     const float* __restrict__ s_row_g,
     const float* __restrict__ s_row_u,
-    const __half* __restrict__ x_h,
-    const float* __restrict__ sum_x,
+    const __half* __restrict__ x_h_g,
+    const __half* __restrict__ x_h_u,
+    const float* __restrict__ sum_x_g,
+    const float* __restrict__ sum_x_u,
     OutT* __restrict__ out
 ) {
     using Cfg = ModeCfg<MODE>;
@@ -41,8 +43,12 @@ fitq_gemm_tc_swiglu_kernel(
     constexpr int kVecPerTile = kTileWords / 4;
     constexpr int kAChunks = (kBm * kSlab) / 8;
     constexpr int kBVectors = kSlabTiles * BN_TILES * kVecPerTile;
+    constexpr int kAuStages = DUAL_X ? STAGES : 1;
+    constexpr int kAuBm = DUAL_X ? kBm : 1;
+    constexpr int kAuSlab = DUAL_X ? kSlab : 1;
 
-    __shared__ __align__(16) __half sA[STAGES][kBm][kSlab];
+    __shared__ __align__(16) __half sAg[STAGES][kBm][kSlab];
+    __shared__ __align__(16) __half sAu[kAuStages][kAuBm][kAuSlab];
     __shared__ __align__(16) uint32_t sBg[STAGES][kSlabTiles][BN_TILES][kSmemWords];
     __shared__ __align__(16) uint32_t sBu[STAGES][kSlabTiles][BN_TILES][kSmemWords];
 
@@ -97,11 +103,11 @@ fitq_gemm_tc_swiglu_kernel(
             const int c8 = (idx & 7) << 3;
             const int tok = m_base + ar;
             const bool valid = tok < M;
-            cp_async16_ca_z(
-                &sA[buf][ar][c8],
-                x_h + static_cast<size_t>(valid ? tok : 0) * K + k_elem + c8,
-                valid
-            );
+            const size_t x_off = static_cast<size_t>(valid ? tok : 0) * K + k_elem + c8;
+            cp_async16_ca_z(&sAg[buf][ar][c8], x_h_g + x_off, valid);
+            if constexpr (DUAL_X) {
+                cp_async16_ca_z(&sAu[buf][ar][c8], x_h_u + x_off, valid);
+            }
         }
 
         const int kt_base = st * kSlabTiles;
@@ -147,7 +153,7 @@ fitq_gemm_tc_swiglu_kernel(
             #pragma unroll
             for (int mt = 0; mt < BM_TILES; ++mt) {
                 const int r_ld = mt * 16 + r_ld_off;
-                ldmatrix_x4(&sA[cur][r_ld][swz64h(r_ld, k_off + c_sub)], a0[mt], a1[mt], a2[mt], a3[mt]);
+                ldmatrix_x4(&sAg[cur][r_ld][swz64h(r_ld, k_off + c_sub)], a0[mt], a1[mt], a2[mt], a3[mt]);
             }
 
             // Gate projection decode and MMA.
@@ -175,7 +181,16 @@ fitq_gemm_tc_swiglu_kernel(
                 );
             }
 
-            // Up projection decode and MMA reusing shared A fragments and B regs.
+            // When DUAL_X is true, overwrite A fragment regs with the up-rotated slice.
+            if constexpr (DUAL_X) {
+                #pragma unroll
+                for (int mt = 0; mt < BM_TILES; ++mt) {
+                    const int r_ld = mt * 16 + r_ld_off;
+                    ldmatrix_x4(&sAu[cur][r_ld][swz64h(r_ld, k_off + c_sub)], a0[mt], a1[mt], a2[mt], a3[mt]);
+                }
+            }
+
+            // Up projection decode and MMA reusing A fragment and B regs.
             {
                 const uint32_t w_u = (lane < kTileWords) ? sBu[cur][sub][wf][lane] : 0u;
                 const uint32_t p0 = decode_step_meta<MODE>(w_u, meta0);
@@ -218,30 +233,32 @@ fitq_gemm_tc_swiglu_kernel(
             const int r1 = r0 + 8;
             if (r0 < M) {
                 const size_t base = static_cast<size_t>(r0) * N;
-                const float sx = (1024.0f + Cfg::kCentre) * __ldg(sum_x + r0);
+                const float sxg = (1024.0f + Cfg::kCentre) * __ldg(sum_x_g + r0);
+                const float sxu = DUAL_X ? ((1024.0f + Cfg::kCentre) * __ldg(sum_x_u + r0)) : sxg;
                 if (col0 < N) {
-                    const float gv = (acc_g[mt][ni][0] - sx) * scg0;
-                    const float uv = (acc_u[mt][ni][0] - sx) * scu0;
+                    const float gv = (acc_g[mt][ni][0] - sxg) * scg0;
+                    const float uv = (acc_u[mt][ni][0] - sxu) * scu0;
                     store_out(out, base + col0, fitq_silu(gv) * uv);
                 }
                 if (col1 < N) {
-                    const float gv = (acc_g[mt][ni][1] - sx) * scg1;
-                    const float uv = (acc_u[mt][ni][1] - sx) * scu1;
+                    const float gv = (acc_g[mt][ni][1] - sxg) * scg1;
+                    const float uv = (acc_u[mt][ni][1] - sxu) * scu1;
                     store_out(out, base + col1, fitq_silu(gv) * uv);
                 }
             }
 
             if (r1 < M) {
                 const size_t base = static_cast<size_t>(r1) * N;
-                const float sx = (1024.0f + Cfg::kCentre) * __ldg(sum_x + r1);
+                const float sxg = (1024.0f + Cfg::kCentre) * __ldg(sum_x_g + r1);
+                const float sxu = DUAL_X ? ((1024.0f + Cfg::kCentre) * __ldg(sum_x_u + r1)) : sxg;
                 if (col0 < N) {
-                    const float gv = (acc_g[mt][ni][2] - sx) * scg0;
-                    const float uv = (acc_u[mt][ni][2] - sx) * scu0;
+                    const float gv = (acc_g[mt][ni][2] - sxg) * scg0;
+                    const float uv = (acc_u[mt][ni][2] - sxu) * scu0;
                     store_out(out, base + col0, fitq_silu(gv) * uv);
                 }
                 if (col1 < N) {
-                    const float gv = (acc_g[mt][ni][3] - sx) * scg1;
-                    const float uv = (acc_u[mt][ni][3] - sx) * scu1;
+                    const float gv = (acc_g[mt][ni][3] - sxg) * scg1;
+                    const float uv = (acc_u[mt][ni][3] - sxu) * scu1;
                     store_out(out, base + col1, fitq_silu(gv) * uv);
                 }
             }

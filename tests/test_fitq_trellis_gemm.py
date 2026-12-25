@@ -1159,6 +1159,30 @@ class FitqTrellisSm121(unittest.TestCase):
                 rel_l2 = float(np.linalg.norm(got - ref) / max(np.linalg.norm(ref), 1e-12))
                 self.assertLessEqual(rel_l2, 0.02)
 
+    def test_fused_swiglu_distinct_rotations_parity(self) -> None:
+        self.assertEqual(self.gpu.fitq_trellis_ensure_workspace_cuda_launch(64, 256, 512, 4), 0)
+        for mode, name, _, _, _, _, unit in MODES:
+            unit_u = unit * 0.85
+            for m, n, k, bf16 in (
+                (16, 256, 512, False),
+                (16, 128, 256, True),
+                (32, 256, 512, False),
+                (32, 128, 256, True),
+                (64, 256, 512, False),
+                (64, 128, 256, True),
+            ):
+                with self.subTest(mode=name, M=m, N=n, K=k, bf16=bf16):
+                    got, ref = self._run_swiglu_case(
+                        m, n, k, mode, unit, unit_u, rotated=True, distinct_rot=True, bf16=bf16
+                    )
+                    rel_l2 = float(np.linalg.norm(got - ref) / max(np.linalg.norm(ref), 1e-12))
+                    if bf16:
+                        self.assertLessEqual(rel_l2, 0.02, f"bf16 dual rel_l2={rel_l2}")
+                    else:
+                        max_abs = float(np.max(np.abs(got - ref)))
+                        self.assertLessEqual(max_abs, 0.03, f"dual max_abs={max_abs}")
+                        self.assertLessEqual(rel_l2, 0.02, f"dual rel_l2={rel_l2}")
+
 
 def benchmark_m32_fq3_shapes(
     *,
@@ -1242,6 +1266,71 @@ def benchmark_m32_fq3_shapes(
                 xb.close()
                 gb.close()
                 ib.close()
+                rb.close()
+                sb.close()
+
+        # Distinct-rotation fused SwiGLU vs unfused baseline at 2x[19968, 6656] (M=16 and M=32).
+        n_dim, k_dim = 19968, 6656
+        for dual_m in (16, 32):
+            rng = np.random.default_rng(15000 + dual_m)
+            streams = _det_streams(mode, n_dim, k_dim, 15100 + dual_m)
+            s_row = rng.uniform(0.02, 0.25, size=n_dim).astype(np.float32)
+            in_scale_g = rng.uniform(0.25, 4.0, size=k_dim).astype(np.float32)
+            signs_g = rng.choice(np.array([-1.0, 1.0], dtype=np.float32), size=k_dim)
+            in_scale_u = rng.uniform(0.25, 4.0, size=k_dim).astype(np.float32)
+            signs_u = rng.choice(np.array([-1.0, 1.0], dtype=np.float32), size=k_dim)
+            x = rng.uniform(-1.0, 1.0, size=(dual_m, k_dim)).astype(np.float32)
+            sb = cuda_harness.DeviceBuf(cudart, streams.nbytes)
+            rb = cuda_harness.DeviceBuf(cudart, s_row.nbytes)
+            igb = cuda_harness.DeviceBuf(cudart, in_scale_g.nbytes)
+            sgb = cuda_harness.DeviceBuf(cudart, signs_g.nbytes)
+            iub = cuda_harness.DeviceBuf(cudart, in_scale_u.nbytes)
+            sub = cuda_harness.DeviceBuf(cudart, signs_u.nbytes)
+            xb = cuda_harness.DeviceBuf(cudart, x.nbytes)
+            ob = cuda_harness.DeviceBuf(cudart, dual_m * n_dim * 4)
+            try:
+                sb.copy_from_bytes(streams.tobytes())
+                rb.copy_from_bytes(s_row.tobytes())
+                igb.copy_from_bytes(in_scale_g.tobytes())
+                sgb.copy_from_bytes(signs_g.tobytes())
+                iub.copy_from_bytes(in_scale_u.tobytes())
+                sub.copy_from_bytes(signs_u.tobytes())
+                xb.copy_from_bytes(x.tobytes())
+                weight_bytes = (n_dim // 16) * (k_dim // 16) * words * 4
+                for _ in range(warmup):
+                    rot_fn(dual_m, n_dim, k_dim, mode, ctypes.c_float(unit), 128, sb.ptr, rb.ptr, igb.ptr, sgb.ptr, xb.ptr, ob.ptr, None)
+                    rot_fn(dual_m, n_dim, k_dim, mode, ctypes.c_float(unit), 128, sb.ptr, rb.ptr, iub.ptr, sub.ptr, xb.ptr, ob.ptr, None)
+                cudart.cudaDeviceSynchronize()
+                t0 = time.perf_counter()
+                for _ in range(iters):
+                    rot_fn(dual_m, n_dim, k_dim, mode, ctypes.c_float(unit), 128, sb.ptr, rb.ptr, igb.ptr, sgb.ptr, xb.ptr, ob.ptr, None)
+                    rot_fn(dual_m, n_dim, k_dim, mode, ctypes.c_float(unit), 128, sb.ptr, rb.ptr, iub.ptr, sub.ptr, xb.ptr, ob.ptr, None)
+                cudart.cudaDeviceSynchronize()
+                sec_unfused = (time.perf_counter() - t0) / max(iters, 1)
+                for _ in range(warmup):
+                    swiglu_fn(dual_m, n_dim, k_dim, mode, ctypes.c_float(unit), ctypes.c_float(unit), 128, sb.ptr, sb.ptr, rb.ptr, rb.ptr, igb.ptr, sgb.ptr, iub.ptr, sub.ptr, xb.ptr, ob.ptr, None)
+                cudart.cudaDeviceSynchronize()
+                t0 = time.perf_counter()
+                for _ in range(iters):
+                    swiglu_fn(dual_m, n_dim, k_dim, mode, ctypes.c_float(unit), ctypes.c_float(unit), 128, sb.ptr, sb.ptr, rb.ptr, rb.ptr, igb.ptr, sgb.ptr, iub.ptr, sub.ptr, xb.ptr, ob.ptr, None)
+                cudart.cudaDeviceSynchronize()
+                sec_dual = (time.perf_counter() - t0) / max(iters, 1)
+                results.append({
+                    "shape": f"swiglu_dual:M={dual_m},N={n_dim},K={k_dim}",
+                    "N": n_dim,
+                    "K": k_dim,
+                    "us": sec_dual * 1e6,
+                    "gbps": (2 * weight_bytes) / sec_dual / 1e9,
+                    "unfused_us": sec_unfused * 1e6,
+                    "speedup": sec_unfused / max(sec_dual, 1e-12),
+                })
+            finally:
+                ob.close()
+                xb.close()
+                sub.close()
+                iub.close()
+                sgb.close()
+                igb.close()
                 rb.close()
                 sb.close()
     return results
