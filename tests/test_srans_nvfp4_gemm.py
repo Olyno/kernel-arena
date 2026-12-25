@@ -354,6 +354,10 @@ def load_cpu_lib():
     lib.srans_nvfp4_p4e_encode_cpu.argtypes = [ctypes.c_int, ctypes.c_int, u8p, u32p, u32p, u32p, u8p, ctypes.c_size_t, ctypes.POINTER(ctypes.c_size_t)]
     lib.srans_nvfp4_p4e_decode_scales_cpu.restype = ctypes.c_int
     lib.srans_nvfp4_p4e_decode_scales_cpu.argtypes = [ctypes.c_int, ctypes.c_int, u32p, u32p, u32p, u8p, u8p]
+    lib.srans_nvfp4_p4e_warp_encode_cpu.restype = ctypes.c_int
+    lib.srans_nvfp4_p4e_warp_encode_cpu.argtypes = [ctypes.c_int, ctypes.c_int, u8p, u32p, u32p, u32p, u8p, ctypes.c_size_t, ctypes.POINTER(ctypes.c_size_t)]
+    lib.srans_nvfp4_p4e_warp_decode_scales_cpu.restype = ctypes.c_int
+    lib.srans_nvfp4_p4e_warp_decode_scales_cpu.argtypes = [ctypes.c_int, ctypes.c_int, u32p, u32p, u32p, u8p, u8p]
     lib.srans_nvfp4_gemm_run.restype = None
     lib.srans_nvfp4_gemm_run.argtypes = [ctypes.c_int] * 4 + [f32p, u8p, u8p, f32p, f32p]
     lib.srans_nvfp4_swiglu_run.restype = None
@@ -507,6 +511,58 @@ class TestCpuCodecAndGemm(unittest.TestCase):
             if N >= 512:
                 self.assertLess(n4.nbytes + esc_off.nbytes + esc_len.value, int(raw.nbytes * 0.6))
 
+    def test_p4e_warp_encode_decode_bit_exact_and_compression(self):
+        lib = load_cpu_lib()
+        for N, K, n_uniq, seed in (
+            (128, 128, 1, 410),
+            (128, 128, 15, 411),
+            (128, 128, 16, 412),
+            (128, 128, 65, 413),
+            (256, 512, 96, 414),
+            (256, 512, 128, 415),
+            (256, 512, 256, 416),
+            (512, 2048, 65, 417),
+        ):
+            rng = np.random.default_rng(seed)
+            if n_uniq == 256:
+                raw = rng.integers(0, 256, size=(N, K // GROUP), dtype=np.uint8)
+            else:
+                probs = np.exp(-0.45 * np.arange(n_uniq))
+                probs /= probs.sum()
+                raw = rng.choice(np.arange(0, n_uniq, dtype=np.uint8), size=(N, K // GROUP), p=probs).astype(np.uint8)
+            expected = np.where((raw & 0x7F) == 0x7F, np.uint8(0), raw & 0x7F)
+            n_warps = ((N + 31) // 32) * 4
+            pal_w8 = np.zeros(n_warps * 4, dtype=np.uint32)
+            n4 = np.zeros(((N + 31) // 32) * (K // 128) * 32, dtype=np.uint32)
+            esc_off = np.zeros(n_warps, dtype=np.uint32)
+            esc_buf = np.zeros(max(16, raw.size), dtype=np.uint8)
+            esc_len = ctypes.c_size_t(0)
+            self.assertEqual(
+                lib.srans_nvfp4_p4e_warp_encode_cpu(
+                    N, K, raw.ctypes.data_as(ctypes.POINTER(ctypes.c_uint8)),
+                    pal_w8.ctypes.data_as(ctypes.POINTER(ctypes.c_uint32)),
+                    n4.ctypes.data_as(ctypes.POINTER(ctypes.c_uint32)),
+                    esc_off.ctypes.data_as(ctypes.POINTER(ctypes.c_uint32)),
+                    esc_buf.ctypes.data_as(ctypes.POINTER(ctypes.c_uint8)),
+                    esc_buf.size, ctypes.byref(esc_len),
+                ),
+                0,
+            )
+            dec = np.empty_like(raw)
+            self.assertEqual(
+                lib.srans_nvfp4_p4e_warp_decode_scales_cpu(
+                    N, K, pal_w8.ctypes.data_as(ctypes.POINTER(ctypes.c_uint32)),
+                    n4.ctypes.data_as(ctypes.POINTER(ctypes.c_uint32)),
+                    esc_off.ctypes.data_as(ctypes.POINTER(ctypes.c_uint32)),
+                    esc_buf.ctypes.data_as(ctypes.POINTER(ctypes.c_uint8)),
+                    dec.ctypes.data_as(ctypes.POINTER(ctypes.c_uint8)),
+                ),
+                0,
+            )
+            self.assertTrue(np.array_equal(dec, expected), msg=("p4e_warp_cpu_roundtrip", N, K, n_uniq))
+            if N >= 512:
+                self.assertLess(n4.nbytes + esc_off.nbytes + esc_len.value, int(raw.nbytes * 0.6))
+
     def test_cpu_gemm_and_swiglu(self):
         lib = load_cpu_lib()
         for M, N, K, ks, seed in ((1, 128, 128, 1, 1), (8, 256, 512, 1, 2), (17, 256, 640, 1, 4), (32, 256, 512, 2, 5)):
@@ -584,6 +640,14 @@ class TestGpuSM121(unittest.TestCase):
         )
         cls.lib.srans_nvfp4_p4e_swiglu_mxf4_cuda_launch.restype = ctypes.c_int
         cls.lib.srans_nvfp4_p4e_swiglu_mxf4_cuda_launch.argtypes = (
+            [vp] * 5 + [vp, ctypes.c_float, vp, vp, vp, vp, ctypes.c_float, vp, vp, vp, vp] + [ctypes.c_int] * 4 + [vp]
+        )
+        cls.lib.srans_nvfp4_p4e_warp_gemm_mxf4_cuda_launch.restype = ctypes.c_int
+        cls.lib.srans_nvfp4_p4e_warp_gemm_mxf4_cuda_launch.argtypes = (
+            [vp] * 6 + [ctypes.c_float] + [vp] * 4 + [ctypes.c_int] * 4 + [vp]
+        )
+        cls.lib.srans_nvfp4_p4e_warp_swiglu_mxf4_cuda_launch.restype = ctypes.c_int
+        cls.lib.srans_nvfp4_p4e_warp_swiglu_mxf4_cuda_launch.argtypes = (
             [vp] * 5 + [vp, ctypes.c_float, vp, vp, vp, vp, ctypes.c_float, vp, vp, vp, vp] + [ctypes.c_int] * 4 + [vp]
         )
 
@@ -790,6 +854,67 @@ class TestGpuSM121(unittest.TestCase):
                 self.assertEqual(dy_v3.copy_to_bytes(), dy_p4.copy_to_bytes(), msg=("p4e_gemm_bitexact", M, N, K))
                 self.assertEqual(dsw_v3.copy_to_bytes(), dsw_p4.copy_to_bytes(), msg=("p4e_swiglu_bitexact", M, N, K))
                 del host_t136
+
+    def test_p4e_warp136_lossless_matches_v3_mxf4_bit_exact(self):
+        rt = self.rt
+        cpu_lib = load_cpu_lib()
+        for M, N, K, n_uniq, seed in ((1, 128, 128, 65, 501), (8, 256, 512, 65, 502), (16, 256, 640, 96, 503), (17, 256, 1024, 126, 504), (32, 512, 1024, 126, 505)):
+            x, w_packed, scale_idx, pal_u8, _, freqs = make_case_v3(M, N, K, n_uniq, seed)
+            blob = encode_srans_v3_py(N, K, 1, scale_idx, freqs, pal_u8)
+            raw_sc = pal_u8[scale_idx].astype(np.uint8)
+            n_warps = ((N + 31) // 32) * 4
+            pal_w8 = np.zeros(n_warps * 4, dtype=np.uint32)
+            n4 = np.zeros(((N + 31) // 32) * (K // 128) * 32, dtype=np.uint32)
+            eo = np.zeros(n_warps, dtype=np.uint32)
+            eb = np.zeros(max(16, raw_sc.size + 16), dtype=np.uint8)
+            elen = ctypes.c_size_t(0)
+            self.assertEqual(
+                cpu_lib.srans_nvfp4_p4e_warp_encode_cpu(
+                    N, K, raw_sc.ctypes.data_as(ctypes.POINTER(ctypes.c_uint8)),
+                    pal_w8.ctypes.data_as(ctypes.POINTER(ctypes.c_uint32)),
+                    n4.ctypes.data_as(ctypes.POINTER(ctypes.c_uint32)),
+                    eo.ctypes.data_as(ctypes.POINTER(ctypes.c_uint32)),
+                    eb.ctypes.data_as(ctypes.POINTER(ctypes.c_uint8)),
+                    eb.size, ctypes.byref(elen),
+                ),
+                0,
+            )
+            tiles136_nbytes = (N // 32) * (K // 128) * 136 * 16
+            eb_nbytes = max(16, (int(elen.value) + 15) & ~15)
+            with (
+                DeviceBuf(rt, x.nbytes) as dx, DeviceBuf(rt, w_packed.nbytes) as dw,
+                DeviceBuf(rt, w_packed.nbytes) as dwt, DeviceBuf(rt, tiles136_nbytes) as dt136,
+                DeviceBuf(rt, len(blob)) as db, DeviceBuf(rt, eo.nbytes) as deo,
+                DeviceBuf(rt, eb_nbytes) as deb, DeviceBuf(rt, pal_w8.nbytes) as dpal,
+                DeviceBuf(rt, M * (K // 2)) as dxa0, DeviceBuf(rt, M * (K // GROUP)) as dxsa0,
+                DeviceBuf(rt, M * (K // 2)) as dxa1, DeviceBuf(rt, M * (K // GROUP)) as dxsa1,
+                DeviceBuf(rt, M * 4) as dxgs,
+                DeviceBuf(rt, M * N * 2) as dy_v3, DeviceBuf(rt, M * N * 2) as dy_p4,
+                DeviceBuf(rt, M * N * 2) as dsw_v3, DeviceBuf(rt, M * N * 2) as dsw_p4,
+            ):
+                dx.copy_from_bytes(x.tobytes())
+                dw.copy_from_bytes(w_packed.tobytes())
+                db.copy_from_bytes(blob)
+                deo.copy_from_bytes(eo.tobytes())
+                deb.copy_from_bytes(eb[:eb_nbytes].tobytes())
+                dpal.copy_from_bytes(pal_w8.tobytes())
+                self.assertEqual(self.lib.srans_nvfp4_v3_pack_codes_cuda_launch(dw.ptr, dwt.ptr, N, K, None), 0)
+                self.assertEqual(self.lib.srans_nvfp4_p4e_pack_codes136_cuda_launch(dw.ptr, dt136.ptr, N, K, None), 0)
+                self.assertEqual(rt.cudaStreamSynchronize(None), 0)
+                raw_t = bytearray(dt136.copy_to_bytes())
+                n_tiles = (N // 32) * (K // 128)
+                for ti in range(n_tiles):
+                    off = ti * 136 * 16 + 128 * 16
+                    raw_t[off:off + 128] = n4[ti * 32:(ti + 1) * 32].tobytes()
+                dt136.copy_from_bytes(bytes(raw_t))
+                self.lib.srans_nvfp4_v3_quant_f32_cuda_launch(dx.ptr, M, K, dxa0.ptr, dxsa0.ptr, dxa1.ptr, dxsa1.ptr, dxgs.ptr, None)
+                self.assertEqual(self.lib.srans_nvfp4_v3_gemm_mxf4_cuda_launch(dxa0.ptr, dxsa0.ptr, dxa1.ptr, dxsa1.ptr, dxgs.ptr, dwt.ptr, 0.25, db.ptr, dy_v3.ptr, M, N, K, 1, None), 0)
+                self.assertEqual(self.lib.srans_nvfp4_p4e_warp_gemm_mxf4_cuda_launch(dxa0.ptr, dxsa0.ptr, dxa1.ptr, dxsa1.ptr, dxgs.ptr, dt136.ptr, 0.25, deo.ptr, deb.ptr, dpal.ptr, dy_p4.ptr, M, N, K, 1, None), 0)
+                self.assertEqual(self.lib.srans_nvfp4_v3_swiglu_mxf4_cuda_launch(dxa0.ptr, dxsa0.ptr, dxa1.ptr, dxsa1.ptr, dxgs.ptr, dwt.ptr, 0.25, db.ptr, dwt.ptr, 0.25, db.ptr, dsw_v3.ptr, M, N, K, 1, None), 0)
+                self.assertEqual(self.lib.srans_nvfp4_p4e_warp_swiglu_mxf4_cuda_launch(dxa0.ptr, dxsa0.ptr, dxa1.ptr, dxsa1.ptr, dxgs.ptr, dt136.ptr, 0.25, deo.ptr, deb.ptr, dpal.ptr, dt136.ptr, 0.25, deo.ptr, deb.ptr, dpal.ptr, dsw_p4.ptr, M, N, K, 1, None), 0)
+                self.assertEqual(rt.cudaStreamSynchronize(None), 0)
+                self.assertEqual(dy_v3.copy_to_bytes(), dy_p4.copy_to_bytes(), msg=("p4e_warp_gemm_bitexact", M, N, K))
+                self.assertEqual(dsw_v3.copy_to_bytes(), dsw_p4.copy_to_bytes(), msg=("p4e_warp_swiglu_bitexact", M, N, K))
 
 
 if __name__ == "__main__":

@@ -24,6 +24,17 @@ __device__ __forceinline__ uint32_t sr4_ld_u32(const uint32_t* ptr, const uint64
 #endif
 }
 
+__device__ __forceinline__ uint4 sr4_ld_u4_nc(const uint4* ptr) {
+#if defined(__CUDA_ARCH__)
+    uint4 out;
+    asm volatile("ld.global.nc.v4.u32 {%0,%1,%2,%3}, [%4];\n"
+        : "=r"(out.x), "=r"(out.y), "=r"(out.z), "=r"(out.w) : "l"(ptr));
+    return out;
+#else
+    return *ptr;
+#endif
+}
+
 __device__ __forceinline__ uint32_t sr4_has_esc(const uint32_t packed) {
     const uint32_t pair = packed & (packed >> 1);
     return pair & (pair >> 2) & 0x11111111u;
@@ -53,6 +64,22 @@ __device__ __forceinline__ uint32_t sr4_decode4(
 #endif
 }
 
+__device__ __forceinline__ void sr4_apply_esc(
+    const uint32_t esc_mask, const uint8_t* __restrict__ esc_bytes,
+    uint32_t& pos, uint32_t& sfb0, uint32_t& sfb1
+) {
+    if ((esc_mask & 0xFFFFu) != 0u) {
+#pragma unroll
+        for (int i = 0; i < 4; ++i)
+            if ((esc_mask & (1u << (i * 4))) != 0u) sfb0 |= static_cast<uint32_t>(__ldg(esc_bytes + pos++)) << (i * 8);
+    }
+    if ((esc_mask >> 16) != 0u) {
+#pragma unroll
+        for (int i = 0; i < 4; ++i)
+            if ((esc_mask & (1u << (16 + i * 4))) != 0u) sfb1 |= static_cast<uint32_t>(__ldg(esc_bytes + pos++)) << (i * 8);
+    }
+}
+
 __device__ __forceinline__ void sr4_decode_row(
     const uint32_t packed, const uint4 pal, const uint8_t* __restrict__ esc_bytes,
     uint32_t& esc_pos, uint32_t& sfb0, uint32_t& sfb1
@@ -60,28 +87,35 @@ __device__ __forceinline__ void sr4_decode_row(
     sfb0 = sr4_decode4(packed & 0xFFFFu, pal.x, pal.y, pal.z, pal.w);
     sfb1 = sr4_decode4(packed >> 16, pal.x, pal.y, pal.z, pal.w);
     const uint32_t esc_mask = sr4_has_esc(packed);
-    if (__any_sync(0xFFFFFFFFu, esc_mask != 0u)) {
-        if (esc_mask != 0u) {
-            uint32_t pos = esc_pos;
-            if ((esc_mask & 0xFFFFu) != 0u) {
-#pragma unroll
-                for (int i = 0; i < 4; ++i) {
-                    if ((esc_mask & (1u << (i * 4))) != 0u) {
-                        sfb0 |= static_cast<uint32_t>(__ldg(esc_bytes + pos++)) << (i * 8);
-                    }
-                }
-            }
+    if (__any_sync(0xFFFFFFFFu, esc_mask != 0u) && esc_mask != 0u) {
+        uint32_t pos = esc_pos;
+        sr4_apply_esc(esc_mask, esc_bytes, pos, sfb0, sfb1);
+        esc_pos = pos;
+    }
+}
 
-            if ((esc_mask >> 16) != 0u) {
-#pragma unroll
-                for (int i = 0; i < 4; ++i) {
-                    if ((esc_mask & (1u << (16 + i * 4))) != 0u) {
-                        sfb1 |= static_cast<uint32_t>(__ldg(esc_bytes + pos++)) << (i * 8);
-                    }
-                }
-            }
-            esc_pos = pos;
+__device__ __forceinline__ void sr4_decode_warp(
+    const uint32_t packed, const uint4 pal, const uint8_t* __restrict__ esc_bytes,
+    uint32_t& warp_pos, const int gid, uint32_t& sfb0, uint32_t& sfb1
+) {
+    sfb0 = sr4_decode4(packed & 0xFFFFu, pal.x, pal.y, pal.z, pal.w);
+    sfb1 = sr4_decode4(packed >> 16, pal.x, pal.y, pal.z, pal.w);
+    const uint32_t esc_mask = sr4_has_esc(packed);
+    if (__any_sync(0xFFFFFFFFu, esc_mask != 0u)) {
+        const uint32_t rc = static_cast<uint32_t>(__popc(esc_mask));
+        uint32_t incl = rc;
+        uint32_t v = __shfl_up_sync(0xFFFFFFFFu, incl, 4);
+        if (gid >= 1) incl += v;
+        v = __shfl_up_sync(0xFFFFFFFFu, incl, 8);
+        if (gid >= 2) incl += v;
+        v = __shfl_up_sync(0xFFFFFFFFu, incl, 16);
+        if (gid >= 4) incl += v;
+        const uint32_t tot = __shfl_sync(0xFFFFFFFFu, incl, 31);
+        if (esc_mask != 0u) {
+            uint32_t pos = warp_pos + (incl - rc);
+            sr4_apply_esc(esc_mask, esc_bytes, pos, sfb0, sfb1);
         }
+        warp_pos += tot;
     }
 }
 
@@ -111,14 +145,14 @@ __global__ void __launch_bounds__(128) sr4_pack_codes136_kernel(
     }
 }
 
-template <int MT, bool OUT_BF16>
+template <int MT, bool OUT_BF16, bool WARP_ESC>
 __global__ void __launch_bounds__(128, (MT <= 2) ? 4 : 2)
 sr4_gemm_p4e136_kernel(
     const uint8_t* __restrict__ xa0, const uint8_t* __restrict__ xsa0,
     const uint8_t* __restrict__ xa1, const uint8_t* __restrict__ xsa1,
     const float* __restrict__ xgs, const uint4* __restrict__ tiles136,
     const float scale2, const uint32_t* __restrict__ esc_off,
-    const uint8_t* __restrict__ esc_bytes, const uint4 pal,
+    const uint8_t* __restrict__ esc_bytes, const uint4* __restrict__ pal_ptr, const uint4 pal_val,
     void* __restrict__ out_y, const int num_m, const int num_n, const int num_k
 ) {
     const int nb = static_cast<int>(blockIdx.x);
@@ -136,7 +170,9 @@ sr4_gemm_p4e136_kernel(
     const int groups = num_k >> 4;
     const uint4* tp = tiles136 + static_cast<size_t>(nb) * static_cast<size_t>(k_steps) * kSr4TileU4;
     const uint64_t pol = sr3_evict_first_pol();
-    uint32_t esc_pos = (bn + sc_off < num_n) ? esc_off[bn + sc_off] : 0u;
+    const uint4 pal = WARP_ESC ? sr4_ld_u4_nc(pal_ptr + nb * 4 + warp) : pal_val;
+    uint32_t esc_pos = WARP_ESC ? ((bn + warp * 8 < num_n) ? __ldg(esc_off + nb * 4 + warp) : 0u)
+                                : ((bn + sc_off < num_n) ? esc_off[bn + sc_off] : 0u);
     float acc[MT][4] = {};
     uint4 cw = (k_steps > 0) ? sr3_ld4(tp + tid, pol) : make_uint4(0u, 0u, 0u, 0u);
     uint32_t cs = (k_steps > 0) ? sr4_ld_u32(reinterpret_cast<const uint32_t*>(tp + 128) + sc_off, pol) : 0u;
@@ -147,7 +183,8 @@ sr4_gemm_p4e136_kernel(
         const uint4 nw = (nxt < k_steps) ? sr3_ld4(tpn + tid, pol) : make_uint4(0u, 0u, 0u, 0u);
         const uint32_t ns = (nxt < k_steps) ? sr4_ld_u32(reinterpret_cast<const uint32_t*>(tpn + 128) + sc_off, pol) : 0u;
         uint32_t sfb0 = 0u, sfb1 = 0u;
-        sr4_decode_row(cs, pal, esc_bytes, esc_pos, sfb0, sfb1);
+        if constexpr (WARP_ESC) sr4_decode_warp(cs, pal, esc_bytes, esc_pos, gid, sfb0, sfb1);
+        else sr4_decode_row(cs, pal, esc_bytes, esc_pos, sfb0, sfb1);
         sr3_step_k<MT>(acc, cw, sfb0, sfb1, step, num_m, k_bytes, groups, gid, lane_t, lane, xa0, xsa0, xa1, xsa1);
         cw = nw;
         cs = ns;
@@ -176,16 +213,16 @@ sr4_gemm_p4e136_kernel(
     }
 }
 
-template <int MT, bool OUT_BF16>
+template <int MT, bool OUT_BF16, bool WARP_ESC>
 __global__ void __launch_bounds__(128, (MT <= 2) ? 4 : 2)
 sr4_swiglu_p4e136_kernel(
     const uint8_t* __restrict__ xa0, const uint8_t* __restrict__ xsa0,
     const uint8_t* __restrict__ xa1, const uint8_t* __restrict__ xsa1,
     const float* __restrict__ xgs,
     const uint4* __restrict__ g_tiles, const float g_s2, const uint32_t* __restrict__ g_eo,
-    const uint8_t* __restrict__ g_eb, const uint4 g_pal,
+    const uint8_t* __restrict__ g_eb, const uint4* __restrict__ g_pal_ptr, const uint4 g_pal_val,
     const uint4* __restrict__ u_tiles, const float u_s2, const uint32_t* __restrict__ u_eo,
-    const uint8_t* __restrict__ u_eb, const uint4 u_pal,
+    const uint8_t* __restrict__ u_eb, const uint4* __restrict__ u_pal_ptr, const uint4 u_pal_val,
     void* __restrict__ out_y, const int num_m, const int num_n, const int num_k
 ) {
     const int nb = static_cast<int>(blockIdx.x);
@@ -204,8 +241,12 @@ sr4_swiglu_p4e136_kernel(
     const uint4* gtp = g_tiles + static_cast<size_t>(nb) * static_cast<size_t>(k_steps) * kSr4TileU4;
     const uint4* utp = u_tiles + static_cast<size_t>(nb) * static_cast<size_t>(k_steps) * kSr4TileU4;
     const uint64_t pol = sr3_evict_first_pol();
-    uint32_t g_ep = (bn + sc_off < num_n) ? g_eo[bn + sc_off] : 0u;
-    uint32_t u_ep = (bn + sc_off < num_n) ? u_eo[bn + sc_off] : 0u;
+    const uint4 g_pal = WARP_ESC ? sr4_ld_u4_nc(g_pal_ptr + nb * 4 + warp) : g_pal_val;
+    const uint4 u_pal = WARP_ESC ? sr4_ld_u4_nc(u_pal_ptr + nb * 4 + warp) : u_pal_val;
+    uint32_t g_ep = WARP_ESC ? ((bn + warp * 8 < num_n) ? __ldg(g_eo + nb * 4 + warp) : 0u)
+                             : ((bn + sc_off < num_n) ? g_eo[bn + sc_off] : 0u);
+    uint32_t u_ep = WARP_ESC ? ((bn + warp * 8 < num_n) ? __ldg(u_eo + nb * 4 + warp) : 0u)
+                             : ((bn + sc_off < num_n) ? u_eo[bn + sc_off] : 0u);
     float acc_g[MT][4] = {};
     float acc_u[MT][4] = {};
     uint4 gw = (k_steps > 0) ? sr3_ld4(gtp + tid, pol) : make_uint4(0u, 0u, 0u, 0u);
@@ -216,7 +257,8 @@ sr4_swiglu_p4e136_kernel(
         const uint4 uw = sr3_ld4(ust + tid, pol);
         const uint32_t uc = sr4_ld_u32(reinterpret_cast<const uint32_t*>(ust + 128) + sc_off, pol);
         uint32_t gs0 = 0u, gs1 = 0u, us0 = 0u, us1 = 0u;
-        sr4_decode_row(gc, g_pal, g_eb, g_ep, gs0, gs1);
+        if constexpr (WARP_ESC) sr4_decode_warp(gc, g_pal, g_eb, g_ep, gid, gs0, gs1);
+        else sr4_decode_row(gc, g_pal, g_eb, g_ep, gs0, gs1);
         sr3_step_k<MT>(acc_g, gw, gs0, gs1, step, num_m, k_bytes, groups, gid, lane_t, lane, xa0, xsa0, xa1, xsa1);
         const int nxt = step + 1;
         if (nxt < k_steps) {
@@ -224,7 +266,8 @@ sr4_swiglu_p4e136_kernel(
             gw = sr3_ld4(gpn + tid, pol);
             gc = sr4_ld_u32(reinterpret_cast<const uint32_t*>(gpn + 128) + sc_off, pol);
         }
-        sr4_decode_row(uc, u_pal, u_eb, u_ep, us0, us1);
+        if constexpr (WARP_ESC) sr4_decode_warp(uc, u_pal, u_eb, u_ep, gid, us0, us1);
+        else sr4_decode_row(uc, u_pal, u_eb, u_ep, us0, us1);
         sr3_step_k<MT>(acc_u, uw, us0, us1, step, num_m, k_bytes, groups, gid, lane_t, lane, xa0, xsa0, xa1, xsa1);
     }
 
@@ -273,11 +316,30 @@ extern "C" int srans_nvfp4_p4e_gemm_mxf4_cuda_launch(
     const uint4 pal = make_uint4(pal4[0], pal4[1], pal4[2], pal4[3]);
     const unsigned grid_x = static_cast<unsigned>((num_n + 31) / 32);
     if (out_bf16) {
-        if (num_m <= 16) sr4_gemm_p4e136_kernel<1, true><<<grid_x, 128, 0, stream>>>(xa0, xsa0, xa1, xsa1, xgs, tiles136, scale2, esc_off, esc_bytes, pal, out_y, num_m, num_n, num_k);
-        else sr4_gemm_p4e136_kernel<2, true><<<grid_x, 128, 0, stream>>>(xa0, xsa0, xa1, xsa1, xgs, tiles136, scale2, esc_off, esc_bytes, pal, out_y, num_m, num_n, num_k);
+        if (num_m <= 16) sr4_gemm_p4e136_kernel<1, true, false><<<grid_x, 128, 0, stream>>>(xa0, xsa0, xa1, xsa1, xgs, tiles136, scale2, esc_off, esc_bytes, nullptr, pal, out_y, num_m, num_n, num_k);
+        else sr4_gemm_p4e136_kernel<2, true, false><<<grid_x, 128, 0, stream>>>(xa0, xsa0, xa1, xsa1, xgs, tiles136, scale2, esc_off, esc_bytes, nullptr, pal, out_y, num_m, num_n, num_k);
     } else {
-        if (num_m <= 16) sr4_gemm_p4e136_kernel<1, false><<<grid_x, 128, 0, stream>>>(xa0, xsa0, xa1, xsa1, xgs, tiles136, scale2, esc_off, esc_bytes, pal, out_y, num_m, num_n, num_k);
-        else sr4_gemm_p4e136_kernel<2, false><<<grid_x, 128, 0, stream>>>(xa0, xsa0, xa1, xsa1, xgs, tiles136, scale2, esc_off, esc_bytes, pal, out_y, num_m, num_n, num_k);
+        if (num_m <= 16) sr4_gemm_p4e136_kernel<1, false, false><<<grid_x, 128, 0, stream>>>(xa0, xsa0, xa1, xsa1, xgs, tiles136, scale2, esc_off, esc_bytes, nullptr, pal, out_y, num_m, num_n, num_k);
+        else sr4_gemm_p4e136_kernel<2, false, false><<<grid_x, 128, 0, stream>>>(xa0, xsa0, xa1, xsa1, xgs, tiles136, scale2, esc_off, esc_bytes, nullptr, pal, out_y, num_m, num_n, num_k);
+    }
+    return (cudaGetLastError() == cudaSuccess) ? 0 : -2;
+}
+
+extern "C" int srans_nvfp4_p4e_warp_gemm_mxf4_cuda_launch(
+    const uint8_t* xa0, const uint8_t* xsa0, const uint8_t* xa1, const uint8_t* xsa1,
+    const float* xgs, const uint4* tiles136, const float scale2,
+    const uint32_t* esc_off_w8, const uint8_t* esc_bytes, const uint4* pal_w8,
+    void* out_y, const int num_m, const int num_n, const int num_k, const int out_bf16, const cudaStream_t stream
+) {
+    if (num_m <= 0 || num_m > 32 || num_n <= 0 || num_k <= 0 || (num_k & 127) != 0 || pal_w8 == nullptr) return -1;
+    const uint4 zero = make_uint4(0u, 0u, 0u, 0u);
+    const unsigned grid_x = static_cast<unsigned>((num_n + 31) / 32);
+    if (out_bf16) {
+        if (num_m <= 16) sr4_gemm_p4e136_kernel<1, true, true><<<grid_x, 128, 0, stream>>>(xa0, xsa0, xa1, xsa1, xgs, tiles136, scale2, esc_off_w8, esc_bytes, pal_w8, zero, out_y, num_m, num_n, num_k);
+        else sr4_gemm_p4e136_kernel<2, true, true><<<grid_x, 128, 0, stream>>>(xa0, xsa0, xa1, xsa1, xgs, tiles136, scale2, esc_off_w8, esc_bytes, pal_w8, zero, out_y, num_m, num_n, num_k);
+    } else {
+        if (num_m <= 16) sr4_gemm_p4e136_kernel<1, false, true><<<grid_x, 128, 0, stream>>>(xa0, xsa0, xa1, xsa1, xgs, tiles136, scale2, esc_off_w8, esc_bytes, pal_w8, zero, out_y, num_m, num_n, num_k);
+        else sr4_gemm_p4e136_kernel<2, false, true><<<grid_x, 128, 0, stream>>>(xa0, xsa0, xa1, xsa1, xgs, tiles136, scale2, esc_off_w8, esc_bytes, pal_w8, zero, out_y, num_m, num_n, num_k);
     }
     return (cudaGetLastError() == cudaSuccess) ? 0 : -2;
 }
@@ -294,11 +356,31 @@ extern "C" int srans_nvfp4_p4e_swiglu_mxf4_cuda_launch(
     const uint4 u_pal = make_uint4(u_pal4[0], u_pal4[1], u_pal4[2], u_pal4[3]);
     const unsigned grid_x = static_cast<unsigned>((num_n + 31) / 32);
     if (out_bf16) {
-        if (num_m <= 16) sr4_swiglu_p4e136_kernel<1, true><<<grid_x, 128, 0, stream>>>(xa0, xsa0, xa1, xsa1, xgs, g_tiles, g_s2, g_eo, g_eb, g_pal, u_tiles, u_s2, u_eo, u_eb, u_pal, out_y, num_m, num_n, num_k);
-        else sr4_swiglu_p4e136_kernel<2, true><<<grid_x, 128, 0, stream>>>(xa0, xsa0, xa1, xsa1, xgs, g_tiles, g_s2, g_eo, g_eb, g_pal, u_tiles, u_s2, u_eo, u_eb, u_pal, out_y, num_m, num_n, num_k);
+        if (num_m <= 16) sr4_swiglu_p4e136_kernel<1, true, false><<<grid_x, 128, 0, stream>>>(xa0, xsa0, xa1, xsa1, xgs, g_tiles, g_s2, g_eo, g_eb, nullptr, g_pal, u_tiles, u_s2, u_eo, u_eb, nullptr, u_pal, out_y, num_m, num_n, num_k);
+        else sr4_swiglu_p4e136_kernel<2, true, false><<<grid_x, 128, 0, stream>>>(xa0, xsa0, xa1, xsa1, xgs, g_tiles, g_s2, g_eo, g_eb, nullptr, g_pal, u_tiles, u_s2, u_eo, u_eb, nullptr, u_pal, out_y, num_m, num_n, num_k);
     } else {
-        if (num_m <= 16) sr4_swiglu_p4e136_kernel<1, false><<<grid_x, 128, 0, stream>>>(xa0, xsa0, xa1, xsa1, xgs, g_tiles, g_s2, g_eo, g_eb, g_pal, u_tiles, u_s2, u_eo, u_eb, u_pal, out_y, num_m, num_n, num_k);
-        else sr4_swiglu_p4e136_kernel<2, false><<<grid_x, 128, 0, stream>>>(xa0, xsa0, xa1, xsa1, xgs, g_tiles, g_s2, g_eo, g_eb, g_pal, u_tiles, u_s2, u_eo, u_eb, u_pal, out_y, num_m, num_n, num_k);
+        if (num_m <= 16) sr4_swiglu_p4e136_kernel<1, false, false><<<grid_x, 128, 0, stream>>>(xa0, xsa0, xa1, xsa1, xgs, g_tiles, g_s2, g_eo, g_eb, nullptr, g_pal, u_tiles, u_s2, u_eo, u_eb, nullptr, u_pal, out_y, num_m, num_n, num_k);
+        else sr4_swiglu_p4e136_kernel<2, false, false><<<grid_x, 128, 0, stream>>>(xa0, xsa0, xa1, xsa1, xgs, g_tiles, g_s2, g_eo, g_eb, nullptr, g_pal, u_tiles, u_s2, u_eo, u_eb, nullptr, u_pal, out_y, num_m, num_n, num_k);
+    }
+    return (cudaGetLastError() == cudaSuccess) ? 0 : -2;
+}
+
+extern "C" int srans_nvfp4_p4e_warp_swiglu_mxf4_cuda_launch(
+    const uint8_t* xa0, const uint8_t* xsa0, const uint8_t* xa1, const uint8_t* xsa1,
+    const float* xgs,
+    const uint4* g_tiles, const float g_s2, const uint32_t* g_eo_w8, const uint8_t* g_eb, const uint4* g_pal_w8,
+    const uint4* u_tiles, const float u_s2, const uint32_t* u_eo_w8, const uint8_t* u_eb, const uint4* u_pal_w8,
+    void* out_y, const int num_m, const int num_n, const int num_k, const int out_bf16, const cudaStream_t stream
+) {
+    if (num_m <= 0 || num_m > 32 || num_n <= 0 || num_k <= 0 || (num_k & 127) != 0 || g_pal_w8 == nullptr || u_pal_w8 == nullptr) return -1;
+    const uint4 zero = make_uint4(0u, 0u, 0u, 0u);
+    const unsigned grid_x = static_cast<unsigned>((num_n + 31) / 32);
+    if (out_bf16) {
+        if (num_m <= 16) sr4_swiglu_p4e136_kernel<1, true, true><<<grid_x, 128, 0, stream>>>(xa0, xsa0, xa1, xsa1, xgs, g_tiles, g_s2, g_eo_w8, g_eb, g_pal_w8, zero, u_tiles, u_s2, u_eo_w8, u_eb, u_pal_w8, zero, out_y, num_m, num_n, num_k);
+        else sr4_swiglu_p4e136_kernel<2, true, true><<<grid_x, 128, 0, stream>>>(xa0, xsa0, xa1, xsa1, xgs, g_tiles, g_s2, g_eo_w8, g_eb, g_pal_w8, zero, u_tiles, u_s2, u_eo_w8, u_eb, u_pal_w8, zero, out_y, num_m, num_n, num_k);
+    } else {
+        if (num_m <= 16) sr4_swiglu_p4e136_kernel<1, false, true><<<grid_x, 128, 0, stream>>>(xa0, xsa0, xa1, xsa1, xgs, g_tiles, g_s2, g_eo_w8, g_eb, g_pal_w8, zero, u_tiles, u_s2, u_eo_w8, u_eb, u_pal_w8, zero, out_y, num_m, num_n, num_k);
+        else sr4_swiglu_p4e136_kernel<2, false, true><<<grid_x, 128, 0, stream>>>(xa0, xsa0, xa1, xsa1, xgs, g_tiles, g_s2, g_eo_w8, g_eb, g_pal_w8, zero, u_tiles, u_s2, u_eo_w8, u_eb, u_pal_w8, zero, out_y, num_m, num_n, num_k);
     }
     return (cudaGetLastError() == cudaSuccess) ? 0 : -2;
 }

@@ -768,6 +768,114 @@ int srans_nvfp4_p4e_decode_scales_cpu(
     return 0;
 }
 
+int srans_nvfp4_p4e_warp_encode_cpu(
+    int N, int K, const uint8_t* raw_scales,
+    uint32_t* pal_w8_out, uint32_t* n4_tiles_out, uint32_t* esc_off_w8_out,
+    uint8_t* esc_bytes_out, size_t esc_cap, size_t* esc_len_out
+) {
+    if (!raw_scales || !pal_w8_out || !n4_tiles_out || !esc_off_w8_out || !esc_bytes_out || !esc_len_out) return -1;
+    if (N <= 0 || K <= 0 || (K & 127) != 0) return -2;
+
+    const int k_steps = K >> 7;
+    const int groups = K >> 4;
+    const int nb_cnt = (N + 31) / 32;
+    const int n_warps = nb_cnt * 4;
+    size_t esc_pos = 0u;
+    for (int wr = 0; wr < n_warps; ++wr) {
+        const int nb = wr >> 2;
+        const int warp = wr & 3;
+        const int r0 = wr * 8;
+        const int r1 = (r0 + 8 < N) ? (r0 + 8) : N;
+        uint64_t cnt[128];
+        memset(cnt, 0, sizeof(cnt));
+        for (int gn = r0; gn < r1; ++gn) {
+            const uint8_t* rp = raw_scales + (size_t)gn * (size_t)groups;
+            for (int g = 0; g < groups; ++g) {
+                uint8_t b = rp[g] & 0x7Fu;
+                if (b == 0x7Fu) b = 0u;
+                cnt[b]++;
+            }
+        }
+        uint8_t order[128];
+        for (int i = 0; i < 128; ++i) order[i] = (uint8_t)i;
+        for (int i = 0; i < 15; ++i) {
+            int best = i;
+            for (int j = i + 1; j < 128; ++j) {
+                if (cnt[order[j]] > cnt[order[best]]) best = j;
+            }
+            const uint8_t tmp = order[i];
+            order[i] = order[best];
+            order[best] = tmp;
+        }
+        uint8_t b2n[128];
+        uint8_t pal_b[16];
+        memset(b2n, 15, sizeof(b2n));
+        memset(pal_b, 0, sizeof(pal_b));
+        for (int i = 0; i < 15; ++i) {
+            pal_b[i] = order[i];
+            b2n[order[i]] = (uint8_t)i;
+        }
+        memcpy(pal_w8_out + (size_t)wr * 4u, pal_b, sizeof(pal_b));
+        esc_off_w8_out[wr] = (uint32_t)esc_pos;
+        for (int s = 0; s < k_steps; ++s) {
+            for (int gid = 0; gid < 8; ++gid) {
+                const int gn = r0 + gid;
+                uint32_t word = 0u;
+                if (gn < N) {
+                    const uint8_t* sp = raw_scales + (size_t)gn * (size_t)groups + (size_t)s * 8u;
+                    for (int j = 0; j < 8; ++j) {
+                        uint8_t b = sp[j] & 0x7Fu;
+                        if (b == 0x7Fu) b = 0u;
+                        const uint8_t nib = b2n[b];
+                        word |= (uint32_t)nib << (j * 4);
+                        if (nib == 15u) {
+                            if (esc_pos >= esc_cap) return -3;
+                            esc_bytes_out[esc_pos++] = b;
+                        }
+                    }
+                }
+                n4_tiles_out[((size_t)nb * (size_t)k_steps + (size_t)s) * 32u + (size_t)(warp * 8 + gid)] = word;
+            }
+        }
+    }
+    *esc_len_out = esc_pos;
+    return 0;
+}
+
+int srans_nvfp4_p4e_warp_decode_scales_cpu(
+    int N, int K, const uint32_t* pal_w8, const uint32_t* n4_tiles,
+    const uint32_t* esc_off_w8, const uint8_t* esc_bytes, uint8_t* raw_scales_out
+) {
+    if (!pal_w8 || !n4_tiles || !esc_off_w8 || !esc_bytes || !raw_scales_out) return -1;
+    if (N <= 0 || K <= 0 || (K & 127) != 0) return -2;
+
+    const int k_steps = K >> 7;
+    const int groups = K >> 4;
+    const int nb_cnt = (N + 31) / 32;
+    const int n_warps = nb_cnt * 4;
+    for (int wr = 0; wr < n_warps; ++wr) {
+        const int nb = wr >> 2;
+        const int warp = wr & 3;
+        const int r0 = wr * 8;
+        uint8_t pal_b[16];
+        memcpy(pal_b, pal_w8 + (size_t)wr * 4u, sizeof(pal_b));
+        uint32_t ep = esc_off_w8[wr];
+        for (int s = 0; s < k_steps; ++s) {
+            for (int gid = 0; gid < 8; ++gid) {
+                const int gn = r0 + gid;
+                const uint32_t word = n4_tiles[((size_t)nb * (size_t)k_steps + (size_t)s) * 32u + (size_t)(warp * 8 + gid)];
+                if (gn >= N) continue;
+                uint8_t* dst = raw_scales_out + (size_t)gn * (size_t)groups + (size_t)s * 8u;
+                for (int j = 0; j < 8; ++j) {
+                    const uint8_t nib = (uint8_t)((word >> (j * 4)) & 0xFu);
+                    dst[j] = (nib == 15u) ? esc_bytes[ep++] : pal_b[nib];
+                }
+            }
+        }
+    }
+    return 0;
+}
+
 void srans_nvfp4_gemm_run(
     int M, int N, int K, int group_size,
     const float* x, const uint8_t* w_packed, const uint8_t* srans_blob,
