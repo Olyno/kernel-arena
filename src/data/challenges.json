@@ -2229,5 +2229,60 @@
       "cpu": "champion.c"
     },
     "baselines": {}
+  },
+  {
+    "id": "bf16_rans_gemm",
+    "algo": "gemm/bf16_rans_gemm",
+    "issue": "CH-54",
+    "title": "B16R v2 Bit-Exact Exponent-Pair rANS Small-M GEMM",
+    "subtitle": "Bit-exact BF16 weight compression using contiguous 14-wide exponent window plus inline escape and 12-bit exponent-pair rANS alongside the raw (sign, mantissa) plane (~10.6 bpw vs 16 bpw), reconstructed in registers via lop3.b32(0xEA) for mma.sync.aligned.m16n8k16 BF16 tensor-core small-M (M=1..32) GEMM.",
+    "category": "gemm",
+    "category_label": "GEMM",
+    "priority": "sm121_priority",
+    "metric_unit": "GB/s",
+    "geometry": {
+      "M": 32,
+      "N": 4096,
+      "K": 4096
+    },
+    "tolerances": {
+      "max_abs_err": 0.05,
+      "rel_l2": 0.005
+    },
+    "roofline_target": "85% Peak Bandwidth",
+    "accent": "vermilion",
+    "champion_files": {
+      "cuda_sm121": "champion.cu",
+      "cpu": "champion.c"
+    },
+    "baselines": {}
+  },
+  {
+    "id": "srans_nvfp4_gemm",
+    "algo": "gemm/srans_nvfp4_gemm",
+    "issue": "CH-55",
+    "title": "TMA4 Super-Block rANS NVFP4 Small-M GEMM",
+    "subtitle": "Geometry-parameterized NVFP4 E2M1 small-M (M=1..32) GEMM with 1D hardware TMA (cp.async.bulk) double-buffered super-block 10-bit rANS decoding of 6-bit palette group-16 block scales, avoiding uniform cache-hint descriptor hazards on sm_121a.",
+    "category": "gemm",
+    "category_label": "GEMM",
+    "priority": "sm121_priority",
+    "metric_unit": "GB/s",
+    "geometry": {
+      "M": 32,
+      "N": 4096,
+      "K": 4096,
+      "group_size": 16
+    },
+    "tolerances": {
+      "max_abs_err": 0.001,
+      "rel_l2": 0.0005
+    },
+    "roofline_target": "85% Peak Bandwidth",
+    "accent": "vermilion",
+    "champion_files": {
+      "cuda_sm121": "champion.cu",
+      "cpu": "champion.c"
+    },
+    "baselines": {}
   }
 ]

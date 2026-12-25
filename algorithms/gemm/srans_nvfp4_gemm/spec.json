@@ -1,0 +1,100 @@
+{
+  "id": "srans_nvfp4_gemm",
+  "category": "gemm",
+  "title": "TMA4 Super-Block rANS NVFP4 Small-M GEMM",
+  "priority": "sm121_priority",
+  "summary": "Geometry-parameterized NVFP4 E2M1 small-M (M=1..32) GEMM with 1D hardware TMA (cp.async.bulk) double-buffered super-block 10-bit rANS decoding of 6-bit palette group-16 block scales, avoiding uniform cache-hint descriptor hazards on sm_121a.",
+  "shapes": {
+    "target": {
+      "M": 32,
+      "N": 4096,
+      "K": 4096,
+      "group_size": 16
+    },
+    "verify": {
+      "M": 8,
+      "N": 128,
+      "K": 128,
+      "group_size": 16
+    }
+  },
+  "seed": 4511,
+  "bytes_moved_target": 9502720,
+  "tolerances": {
+    "max_abs_err": 0.001,
+    "rel_l2": 0.0005
+  },
+  "metric_unit": "GB/s",
+  "c_abi": {
+    "symbol": "srans_nvfp4_gemm_run",
+    "cuda_symbol": "srans_nvfp4_gemm_cuda_launch",
+    "args": [
+      {
+        "name": "M",
+        "type": "int"
+      },
+      {
+        "name": "N",
+        "type": "int"
+      },
+      {
+        "name": "K",
+        "type": "int"
+      },
+      {
+        "name": "group_size",
+        "type": "int"
+      },
+      {
+        "name": "x",
+        "type": "float*",
+        "len_expr": "M*K",
+        "init": {
+          "kind": "uniform",
+          "low": -1.0,
+          "high": 1.0
+        }
+      },
+      {
+        "name": "w_packed",
+        "type": "uint8*",
+        "len_expr": "N*K/2",
+        "init": {
+          "kind": "randint",
+          "low": 0,
+          "high": 255
+        }
+      },
+      {
+        "name": "srans_blob",
+        "type": "uint8*",
+        "len_expr": "4352+N*K/16",
+        "init": {
+          "kind": "randint",
+          "low": 0,
+          "high": 63
+        }
+      },
+      {
+        "name": "palette",
+        "type": "float*",
+        "len_expr": "64",
+        "init": {
+          "kind": "uniform",
+          "low": 0.05,
+          "high": 0.45
+        }
+      },
+      {
+        "name": "out",
+        "type": "float*",
+        "role": "output",
+        "len_expr": "M*N"
+      }
+    ]
+  },
+  "target_backends": [
+    "cuda_sm121",
+    "cpu"
+  ]
+}

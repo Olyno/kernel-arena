@@ -92,12 +92,22 @@ __device__ __forceinline__ void qd_mma_m16n8k16_f16(
 
 template <int D>
 __device__ __forceinline__ int qd_swz_d(int row, int d) {
-    if constexpr (D == 128) {
+    if constexpr (D >= 128) {
         return d ^ ((row & 7) << 4);
     } else {
         return d ^ ((row & 1) << 4);
     }
 }
+
+template <int D>
+union QdSmem {
+    struct {
+        __align__(16) __half sQ[8][D];
+        __align__(16) int8_t sK_i8[8][16][D];
+        __align__(16) int8_t sV_i8[8][16][D];
+    } kv;
+    __align__(16) float red[8 * 8 * (D + 2)];
+};
 
 __global__ void __launch_bounds__(128, 4) qsa_decode_fallback_kernel(
     int B, int Q_heads, int KV_heads, int D, int seq_len,
