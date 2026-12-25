@@ -1,0 +1,123 @@
+{
+  "id": "head_screen_2b",
+  "category": "sampling",
+  "title": "Split-Bitplane 2-Bit LM Head Screener + Exact NVFP4 Rescore",
+  "priority": "sm121_priority",
+  "summary": "Geometry-parameterized multi-row (M=1..64) 2-bit split-bitplane Lloyd-Max and 2-stage cascaded (1-bit sign -> 1-bit magnitude) LM-head pre-screener with exact NVFP4 rescore and Cauchy-Schwarz exact fallback.",
+  "shapes": {
+    "target": {
+      "M": 32,
+      "V": 202048,
+      "K": 6656,
+      "k_rescore": 256,
+      "mode": 1,
+      "stage1_k": 4096,
+      "scale2": 0.01,
+      "c0_int": 3,
+      "c1_int": 10
+    },
+    "verify": {
+      "M": 4,
+      "V": 512,
+      "K": 128,
+      "k_rescore": 16,
+      "mode": 0,
+      "stage1_k": 64,
+      "scale2": 0.01,
+      "c0_int": 3,
+      "c1_int": 10
+    }
+  },
+  "seed": 4701,
+  "bytes_moved_target": 337812256,
+  "tolerances": {
+    "max_abs_err": 0.01,
+    "rel_l2": 0.002
+  },
+  "metric_unit": "GB/s",
+  "c_abi": {
+    "symbol": "head_screen_2b_run",
+    "cuda_symbol": "head_screen_2b_cuda_launch",
+    "args": [
+      { "name": "M", "type": "int" },
+      { "name": "V", "type": "int" },
+      { "name": "K", "type": "int" },
+      { "name": "k_rescore", "type": "int" },
+      { "name": "mode", "type": "int" },
+      { "name": "stage1_k", "type": "int" },
+      { "name": "scale2", "type": "float" },
+      { "name": "c0_int", "type": "int" },
+      { "name": "c1_int", "type": "int" },
+      {
+        "name": "x",
+        "type": "float*",
+        "len_expr": "M*K",
+        "init": { "kind": "uniform", "low": -0.5, "high": 0.5 }
+      },
+      {
+        "name": "w_packed",
+        "type": "uint8*",
+        "len_expr": "V*K/2",
+        "init": { "kind": "randint", "low": 0, "high": 255 }
+      },
+      {
+        "name": "w_scales",
+        "type": "uint8*",
+        "len_expr": "V*K/16",
+        "init": { "kind": "randint", "low": 40, "high": 64 }
+      },
+      {
+        "name": "plane_sign",
+        "type": "uint8*",
+        "len_expr": "V*K/8",
+        "init": { "kind": "randint", "low": 0, "high": 255 }
+      },
+      {
+        "name": "plane_mag",
+        "type": "uint8*",
+        "len_expr": "V*K/8",
+        "init": { "kind": "randint", "low": 0, "high": 255 }
+      },
+      {
+        "name": "row_scale",
+        "type": "float*",
+        "len_expr": "V",
+        "init": { "kind": "uniform", "low": 0.005, "high": 0.02 }
+      },
+      {
+        "name": "row_norm",
+        "type": "float*",
+        "len_expr": "V",
+        "init": { "kind": "uniform", "low": 1.0, "high": 2.0 }
+      },
+      {
+        "name": "row_err_2b",
+        "type": "float*",
+        "len_expr": "V",
+        "init": { "kind": "uniform", "low": 0.2, "high": 0.6 }
+      },
+      {
+        "name": "row_err_1b",
+        "type": "float*",
+        "len_expr": "V",
+        "init": { "kind": "uniform", "low": 0.5, "high": 1.0 }
+      },
+      {
+        "name": "out_ids",
+        "type": "int32*",
+        "role": "output",
+        "len_expr": "M*k_rescore"
+      },
+      {
+        "name": "out_vals",
+        "type": "float*",
+        "role": "output",
+        "len_expr": "M*k_rescore"
+      }
+    ]
+  },
+  "target_backends": [
+    "cuda_sm121",
+    "cpu"
+  ]
+}

@@ -2314,5 +2314,35 @@
       "cpu": "champion.c"
     },
     "baselines": {}
+  },
+  {
+    "id": "head_screen_2b",
+    "algo": "sampling/head_screen_2b",
+    "issue": "CH-57",
+    "title": "Split-Bitplane 2-Bit LM Head Screener + Exact NVFP4 Rescore",
+    "subtitle": "Multi-row 2-bit Lloyd-Max and 2-stage cascaded bitplane screen with exact NVFP4 rescore and Cauchy-Schwarz exact fallback.",
+    "category": "sampling",
+    "category_label": "Sampling & Head",
+    "priority": "sm121_priority",
+    "metric_unit": "GB/s",
+    "geometry": {
+      "M": 32,
+      "V": 202048,
+      "K": 6656,
+      "k_rescore": 256,
+      "mode": 1,
+      "stage1_k": 4096
+    },
+    "tolerances": {
+      "max_abs_err": 0.01,
+      "rel_l2": 0.002
+    },
+    "roofline_target": "2.25x-4.5x DRAM reduction over NVFP4 via split bitplanes with m16n8k32 INT8 Tensor Cores.",
+    "accent": "violet",
+    "champion_files": {
+      "cuda_sm121": "champion.cu",
+      "cpu": "champion.c"
+    },
+    "baselines": {}
   }
 ]

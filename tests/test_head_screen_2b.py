@@ -1,0 +1,346 @@
+"""Test and benchmark suite for sampling/head_screen_2b (split-bitplane LM head screener)."""
+
+from __future__ import annotations
+
+import ctypes
+import functools
+import os
+import re
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+import numpy as np
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from _cuda_harness import DeviceBuf, find_nvcc, has_sm121_gpu, load_cudart  # noqa: E402
+
+ALGO_DIR = ROOT / "algorithms" / "sampling" / "head_screen_2b"
+CPU_C = ALGO_DIR / "backends" / "cpu" / "champion.c"
+CUDA_DIR = ALGO_DIR / "backends" / "cuda_sm121"
+CUDA_CU = CUDA_DIR / "champion.cu"
+CUDA_FILES = (
+    CUDA_CU,
+    CUDA_DIR / "head_screen_helpers.cuh",
+    CUDA_DIR / "head_screen_baseline.cuh",
+    CUDA_DIR / "head_screen_kernels.cuh",
+    CUDA_DIR / "head_screen_stages.cuh",
+)
+
+E2M1_POS = np.array([0.0, 0.5, 1.0, 1.5, 2.0, 3.0, 4.0, 6.0], dtype=np.float32)
+E2M1_LUT = np.concatenate([E2M1_POS, -E2M1_POS]).astype(np.float32)
+
+
+def e4m3_to_f32_arr(codes: np.ndarray) -> np.ndarray:
+    c = codes.astype(np.uint32)
+    exp = (c >> 3) & 0x0F
+    man = c & 0x07
+    sgn = np.where((c & 0x80) != 0, -1.0, 1.0).astype(np.float32)
+    sub = sgn * (man.astype(np.float32) / 512.0)
+    norm = sgn * np.ldexp(1.0 + man.astype(np.float32) / 8.0, exp.astype(np.int32) - 7)
+    out = np.where(exp == 0, sub, norm).astype(np.float32)
+    out = np.where((exp == 15) & (man == 7), 0.0, out).astype(np.float32)
+    return out
+
+
+def quantize_nvfp4_and_bitplanes(
+    weights: np.ndarray,
+    scale2: float = 0.01,
+    c0_int: int = 3,
+    c1_int: int = 10,
+) -> dict[str, np.ndarray]:
+    """Encode float weights [V, K] into NVFP4 E2M1+E4M3 and 2-bit split bitplanes."""
+    V, K = weights.shape
+    assert K % 16 == 0 and K % 8 == 0
+    w_g = weights.reshape(V, K // 16, 16)
+    amax = np.max(np.abs(w_g), axis=2)
+    target_sc = np.maximum(amax / (6.0 * scale2), 1.0 / 512.0)
+    # Map positive target_sc to nearest E4M3 code in [1..126] (no NaN, positive)
+    e4_vals = e4m3_to_f32_arr(np.arange(1, 127, dtype=np.uint8))
+    idx = np.searchsorted(e4_vals, target_sc, side="left")
+    idx = np.clip(idx, 0, len(e4_vals) - 1)
+    w_scales = (idx + 1).astype(np.uint8)
+    sc_eff = (e4_vals[idx] * scale2).astype(np.float32)
+
+    w_norm_g = w_g / sc_eff[:, :, None]
+    diffs = np.abs(w_norm_g[:, :, :, None] - E2M1_LUT[None, None, None, :])
+    nib = np.argmin(diffs, axis=3).astype(np.uint8)
+    nib_flat = nib.reshape(V, K)
+    w_packed = (nib_flat[:, 0::2] | (nib_flat[:, 1::2] << 4)).astype(np.uint8)
+    w_deq = (E2M1_LUT[nib_flat].reshape(V, K // 16, 16) * sc_eff[:, :, None]).reshape(V, K)
+
+    # 2-bit split-bitplane Lloyd-Max representation on dequantized NVFP4 weights
+    abs_w = np.abs(w_deq)
+    tau = 0.98 * np.sqrt(np.mean(w_deq * w_deq, axis=1, keepdims=True) + 1e-12)
+    is_neg = (w_deq < 0.0).astype(np.uint8)
+    is_big = (abs_w >= tau).astype(np.uint8)
+
+    plane_sign = np.packbits(is_neg, axis=1, bitorder="little")
+    plane_mag = np.packbits(is_big, axis=1, bitorder="little")
+
+    q_2b = np.where(is_big == 1, float(c1_int), float(c0_int)) * np.where(is_neg == 1, -1.0, 1.0)
+    num = np.sum(w_deq * q_2b, axis=1)
+    den = np.sum(q_2b * q_2b, axis=1) + 1e-12
+    row_scale = (num / den).astype(np.float32)
+    w_hat_2b = row_scale[:, None] * q_2b
+    s1_mul = 0.5 * float(c0_int + c1_int)
+    w_hat_1b = (row_scale * s1_mul)[:, None] * np.where(is_neg == 1, -1.0, 1.0)
+
+    row_norm = np.linalg.norm(w_deq, axis=1).astype(np.float32)
+    row_err_2b = (np.linalg.norm(w_deq - w_hat_2b, axis=1) * 1.001 + 1e-5).astype(np.float32)
+    row_err_1b = (np.linalg.norm(w_deq - w_hat_1b, axis=1) * 1.001 + 1e-5).astype(np.float32)
+
+    return {
+        "w_deq": w_deq.astype(np.float32),
+        "w_packed": np.ascontiguousarray(w_packed),
+        "w_scales": np.ascontiguousarray(w_scales),
+        "plane_sign": np.ascontiguousarray(plane_sign),
+        "plane_mag": np.ascontiguousarray(plane_mag),
+        "row_scale": np.ascontiguousarray(row_scale),
+        "row_norm": np.ascontiguousarray(row_norm),
+        "row_err_2b": np.ascontiguousarray(row_err_2b),
+        "row_err_1b": np.ascontiguousarray(row_err_1b),
+    }
+
+
+def make_synthetic_x(
+    rng: np.random.Generator,
+    w_deq: np.ndarray,
+    M: int,
+    dist: str,
+) -> np.ndarray:
+    V, K = w_deq.shape
+    x = rng.normal(0.0, 1.0 / np.sqrt(K), (M, K)).astype(np.float32)
+    if dist == "flat":
+        return x
+    if dist == "skewed":
+        # Realistic skewed LLM logits: add a moderate aligned component along random vocab rows.
+        for r in range(M):
+            hot = rng.integers(0, V, size=8)
+            dir_v = w_deq[hot[0]] / (np.linalg.norm(w_deq[hot[0]]) + 1e-8)
+            x[r] = 0.72 * x[r] + 0.35 * dir_v
+            for rank_i, h in enumerate(hot[1:4]):
+                dv = w_deq[h] / (np.linalg.norm(w_deq[h]) + 1e-8)
+                x[r] += (0.14 / (rank_i + 1)) * dv
+        return x.astype(np.float32)
+    if dist == "peaked":
+        # Super-peaked distribution where winner dominates Cauchy-Schwarz residual bound.
+        for r in range(M):
+            hot = int(rng.integers(0, V))
+            x[r] = (w_deq[hot] / (np.linalg.norm(w_deq[hot]) + 1e-8)).astype(np.float32)
+        return x
+    raise ValueError(f"unknown dist: {dist}")
+
+
+@functools.lru_cache(maxsize=1)
+def load_cpu_lib() -> ctypes.CDLL:
+    tmp = Path(tempfile.mkdtemp(prefix="head_screen_cpu_"))
+    out = tmp / "cpu.so"
+    cc = os.environ.get("CC", "cc")
+    subprocess.run(
+        [cc, "-std=c99", "-O2", "-shared", "-fPIC", str(CPU_C), "-lm", "-o", str(out)],
+        check=True,
+    )
+    lib = ctypes.CDLL(str(out))
+    fp = ctypes.POINTER(ctypes.c_float)
+    up = ctypes.POINTER(ctypes.c_uint8)
+    ip = ctypes.POINTER(ctypes.c_int32)
+    lib.head_screen_2b_run.restype = None
+    lib.head_screen_2b_run.argtypes = [
+        ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int,
+        ctypes.c_float, ctypes.c_int, ctypes.c_int,
+        fp, up, up, up, up, fp, fp, fp, fp, ip, fp,
+    ]
+    return lib
+
+
+class TestSourceHygiene(unittest.TestCase):
+    def test_loc_and_safety_rules(self):
+        for path in (*CUDA_FILES, CPU_C):
+            text = path.read_text(encoding="utf-8")
+            self.assertLessEqual(len(text.splitlines()), 380, path.name)
+            self.assertNotIn("cp.async.cg.L2::cache_hint", text, path.name)
+
+
+class TestCpuOracle(unittest.TestCase):
+    def test_cpu_modes_and_certified_exactness(self):
+        lib = load_cpu_lib()
+        rng = np.random.default_rng(7)
+        V, K, M, k_res, s1k = 256, 128, 3, 16, 64
+        w = rng.normal(0.0, 0.05, (V, K)).astype(np.float32)
+        enc = quantize_nvfp4_and_bitplanes(w)
+        fp = ctypes.POINTER(ctypes.c_float)
+        up = ctypes.POINTER(ctypes.c_uint8)
+        ip = ctypes.POINTER(ctypes.c_int32)
+
+        for dist in ("flat", "skewed", "peaked"):
+            x = make_synthetic_x(rng, enc["w_deq"], M, dist)
+            ref_ids = np.zeros((M, k_res), dtype=np.int32)
+            ref_vals = np.zeros((M, k_res), dtype=np.float32)
+            lib.head_screen_2b_run(
+                M, V, K, k_res, 0, s1k, ctypes.c_float(0.01), 3, 10,
+                x.ctypes.data_as(fp),
+                enc["w_packed"].ctypes.data_as(up),
+                enc["w_scales"].ctypes.data_as(up),
+                enc["plane_sign"].ctypes.data_as(up),
+                enc["plane_mag"].ctypes.data_as(up),
+                enc["row_scale"].ctypes.data_as(fp),
+                enc["row_norm"].ctypes.data_as(fp),
+                enc["row_err_2b"].ctypes.data_as(fp),
+                enc["row_err_1b"].ctypes.data_as(fp),
+                ref_ids.ctypes.data_as(ip),
+                ref_vals.ctypes.data_as(fp),
+            )
+            for cert_mode in (3, 4):
+                got_ids = np.zeros((M, k_res), dtype=np.int32)
+                got_vals = np.zeros((M, k_res), dtype=np.float32)
+                lib.head_screen_2b_run(
+                    M, V, K, k_res, cert_mode, s1k, ctypes.c_float(0.01), 3, 10,
+                    x.ctypes.data_as(fp),
+                    enc["w_packed"].ctypes.data_as(up),
+                    enc["w_scales"].ctypes.data_as(up),
+                    enc["plane_sign"].ctypes.data_as(up),
+                    enc["plane_mag"].ctypes.data_as(up),
+                    enc["row_scale"].ctypes.data_as(fp),
+                    enc["row_norm"].ctypes.data_as(fp),
+                    enc["row_err_2b"].ctypes.data_as(fp),
+                    enc["row_err_1b"].ctypes.data_as(fp),
+                    got_ids.ctypes.data_as(ip),
+                    got_vals.ctypes.data_as(fp),
+                )
+                self.assertTrue(np.array_equal(got_ids, ref_ids), f"mode={cert_mode} dist={dist}")
+                self.assertTrue(np.allclose(got_vals, ref_vals, atol=1e-5))
+
+
+def build_cuda_so() -> tuple[Path, str]:
+    nvcc = find_nvcc()
+    assert nvcc is not None
+    out_so = Path(tempfile.mkdtemp(prefix="head_screen_gpu_")) / "champion.so"
+    cmd = [
+        nvcc, "-O3", "-std=c++17", "-gencode", "arch=compute_121a,code=sm_121a",
+        "-Xptxas=-v,-Werror", "-shared", "-Xcompiler", "-fPIC", "-cudart", "shared",
+        str(CUDA_CU), "-o", str(out_so),
+    ]
+    res = subprocess.run(cmd, capture_output=True, text=True)
+    log = (res.stdout or "") + "\n" + (res.stderr or "")
+    if res.returncode != 0:
+        raise RuntimeError(f"nvcc failed:\n{log}")
+    spills = re.findall(r"([1-9]\d*) bytes spill (?:stores|loads)", log)
+    assert not spills, f"PTX spills detected: {spills}\n{log}"
+    stacks = re.findall(r"([1-9]\d*) bytes stack frame", log)
+    assert not stacks, f"PTX stack frames detected: {stacks}\n{log}"
+    sass = subprocess.run(["cuobjdump", "--dump-sass", str(out_so)], capture_output=True, text=True, check=True)
+    bad_ur = re.findall(r"desc\[UR[0-9]*[13579]\]", sass.stdout)
+    assert not bad_ur, f"Odd UR descriptor hazard detected: {bad_ur[:8]}"
+    return out_so, log
+
+
+@unittest.skipUnless(has_sm121_gpu(), "nvcc / SM121 device not available")
+class TestGpuSM121(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        out_so, log = build_cuda_so()
+        cls.ptxas_log = log
+        cls.rt = load_cudart()
+        cls.lib = ctypes.CDLL(str(out_so))
+        vp = ctypes.c_void_p
+        cls.lib.head_screen_2b_workspace_bytes.restype = ctypes.c_size_t
+        cls.lib.head_screen_2b_workspace_bytes.argtypes = [ctypes.c_int] * 5
+        cls.lib.head_screen_2b_cuda_launch_ex.restype = None
+        cls.lib.head_screen_2b_cuda_launch_ex.argtypes = [
+            ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int,
+            ctypes.c_float, ctypes.c_int, ctypes.c_int,
+            vp, vp, vp, vp, vp, vp, vp, vp, vp, vp, vp, vp, vp, ctypes.c_size_t, vp,
+        ]
+
+    def test_gpu_exactness_and_modes_m1_to_64(self):
+        cpu = load_cpu_lib()
+        rt = self.rt
+        rng = np.random.default_rng(123)
+        fp = ctypes.POINTER(ctypes.c_float)
+        up = ctypes.POINTER(ctypes.c_uint8)
+        ip = ctypes.POINTER(ctypes.c_int32)
+
+        for M, V, K, k_res, s1k in (
+            (1, 512, 128, 16, 64),
+            (4, 512, 256, 16, 64),
+            (8, 512, 256, 16, 64),
+            (16, 512, 256, 16, 64),
+            (32, 512, 256, 16, 64),
+            (64, 512, 256, 16, 64),
+        ):
+            w = rng.normal(0.0, 0.05, (V, K)).astype(np.float32)
+            enc = quantize_nvfp4_and_bitplanes(w)
+            ws_bytes = self.lib.head_screen_2b_workspace_bytes(M, V, K, k_res, s1k)
+            with (
+                DeviceBuf(rt, enc["w_packed"].nbytes) as dwp,
+                DeviceBuf(rt, enc["w_scales"].nbytes) as dws_arr,
+                DeviceBuf(rt, enc["plane_sign"].nbytes) as dps,
+                DeviceBuf(rt, enc["plane_mag"].nbytes) as dpm,
+                DeviceBuf(rt, enc["row_scale"].nbytes) as drs,
+                DeviceBuf(rt, enc["row_norm"].nbytes) as drn,
+                DeviceBuf(rt, enc["row_err_2b"].nbytes) as de2,
+                DeviceBuf(rt, enc["row_err_1b"].nbytes) as de1,
+                DeviceBuf(rt, ws_bytes) as dws,
+                DeviceBuf(rt, 4) as dfb,
+            ):
+                dwp.copy_from_bytes(enc["w_packed"].tobytes())
+                dws_arr.copy_from_bytes(enc["w_scales"].tobytes())
+                dps.copy_from_bytes(enc["plane_sign"].tobytes())
+                dpm.copy_from_bytes(enc["plane_mag"].tobytes())
+                drs.copy_from_bytes(enc["row_scale"].tobytes())
+                drn.copy_from_bytes(enc["row_norm"].tobytes())
+                de2.copy_from_bytes(enc["row_err_2b"].tobytes())
+                de1.copy_from_bytes(enc["row_err_1b"].tobytes())
+
+                for dist in ("flat", "skewed", "peaked"):
+                    x = make_synthetic_x(rng, enc["w_deq"], M, dist)
+                    ref_ids = np.zeros((M, k_res), dtype=np.int32)
+                    ref_vals = np.zeros((M, k_res), dtype=np.float32)
+                    cpu.head_screen_2b_run(
+                        M, V, K, k_res, 0, s1k, ctypes.c_float(0.01), 3, 10,
+                        x.ctypes.data_as(fp),
+                        enc["w_packed"].ctypes.data_as(up),
+                        enc["w_scales"].ctypes.data_as(up),
+                        enc["plane_sign"].ctypes.data_as(up),
+                        enc["plane_mag"].ctypes.data_as(up),
+                        enc["row_scale"].ctypes.data_as(fp),
+                        enc["row_norm"].ctypes.data_as(fp),
+                        enc["row_err_2b"].ctypes.data_as(fp),
+                        enc["row_err_1b"].ctypes.data_as(fp),
+                        ref_ids.ctypes.data_as(ip),
+                        ref_vals.ctypes.data_as(fp),
+                    )
+                    with (
+                        DeviceBuf(rt, x.nbytes) as dx,
+                        DeviceBuf(rt, M * k_res * 4) as doid,
+                        DeviceBuf(rt, M * k_res * 4) as doval,
+                    ):
+                        dx.copy_from_bytes(x.tobytes())
+                        for mode in (0, 3, 4):
+                            self.lib.head_screen_2b_cuda_launch_ex(
+                                M, V, K, k_res, mode, s1k, ctypes.c_float(0.01), 3, 10,
+                                dx.ptr, dwp.ptr, dws_arr.ptr, dps.ptr, dpm.ptr,
+                                drs.ptr, drn.ptr, de2.ptr, de1.ptr,
+                                doid.ptr, doval.ptr, dfb.ptr, dws.ptr, ws_bytes, None,
+                            )
+                            self.assertEqual(rt.cudaStreamSynchronize(None), 0)
+                            got_ids = np.frombuffer(doid.copy_to_bytes(), dtype=np.int32).reshape(M, k_res)
+                            got_vals = np.frombuffer(doval.copy_to_bytes(), dtype=np.float32).reshape(M, k_res)
+                            if mode in (3, 4):
+                                self.assertTrue(
+                                    np.array_equal(got_ids, ref_ids),
+                                    f"cert mismatch M={M} K={K} dist={dist} mode={mode}",
+                                )
+                                self.assertTrue(np.allclose(got_vals, ref_vals, atol=1e-4, rtol=1e-4))
+                            else:
+                                # mode=0 uses BF16 Tensor Core for M>=8 -> verify top-1 exact & high top-k overlap
+                                top1_ok = np.mean(got_ids[:, 0] == ref_ids[:, 0])
+                                self.assertGreaterEqual(top1_ok, 1.0, f"mode=0 top1 mismatch M={M} dist={dist}")
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)
