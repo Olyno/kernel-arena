@@ -1,12 +1,14 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 /* Adapted from the TMA4 super-block rANS NVFP4 block-scale design by Layr Labs. */
-/* C99 CPU oracle & codec for geometry-parameterized super-block rANS NVFP4 small-M GEMM. */
+/* C99 CPU oracle & codec for v1 TMA4 and v2 warp-interleaved kNS=4 rANS NVFP4 GEMM. */
+#include <math.h>
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
 
 #define SR_MAGIC 0x53524134u
 #define SR_VERSION 1u
+#define SR2_VERSION 2u
 #define SR_TILE_N 128
 #define SR_TILE_K 128
 #define SR_GROUP 16
@@ -20,6 +22,14 @@
 #define SR_OFF_TABLE_OFF (SR_LUT_OFF + SR_RANS_M * 4u)
 #define SR_SB_HDR_BYTES 256u
 #define SR_SB_CAP_BYTES 6144u
+
+#define SR2_TILE_N 32
+#define SR2_NUM_STATES 4
+#define SR2_RING_PAD_BYTES 1024u
+#define SR2_HDR_BYTES 48u
+#define SR2_LUT_OFF SR2_HDR_BYTES
+#define SR2_META_OFF (SR2_LUT_OFF + SR_RANS_M * 4u)
+#define SR2_STATE_BYTES (SR2_NUM_STATES * SR_LANES * 4u)
 
 static const float SR_E2M1_LUT[16] = {
     0.0f, 0.5f, 1.0f, 1.5f, 2.0f, 3.0f, 4.0f, 6.0f,
@@ -50,7 +60,7 @@ static size_t sr_align16(size_t value) {
     return (value + 15u) & ~((size_t)15u);
 }
 
-static int sr_valid_blob(int N, int K, const uint8_t* blob) {
+static int sr_valid_blob_v1(int N, int K, const uint8_t* blob) {
     if (!blob || N <= 0 || K <= 0 || (N % SR_TILE_N) != 0 || (K % SR_TILE_K) != 0) return 0;
     const int n_tiles = N / SR_TILE_N;
     const int k_tiles = K / SR_TILE_K;
@@ -63,6 +73,21 @@ static int sr_valid_blob(int N, int K, const uint8_t* blob) {
         && sr_read_u32(blob + 28) == total_sbs;
 }
 
+static int sr_valid_blob_v2(int N, int K, const uint8_t* blob) {
+    if (!blob || N <= 0 || K <= 0 || (N % SR2_TILE_N) != 0 || (K % SR_TILE_K) != 0) return 0;
+    const uint32_t k_splits = sr_read_u32(blob + 16);
+    const uint32_t k_tiles = (uint32_t)(K / SR_TILE_K);
+    return sr_read_u32(blob) == SR_MAGIC
+        && sr_read_u32(blob + 4) == SR2_VERSION
+        && sr_read_u32(blob + 8) == (uint32_t)N
+        && sr_read_u32(blob + 12) == (uint32_t)K
+        && k_splits >= 1u
+        && k_splits <= 16u
+        && (k_tiles % k_splits) == 0u
+        && sr_read_u32(blob + 20) == (uint32_t)SR2_TILE_N
+        && sr_read_u32(blob + 24) == (uint32_t)SR_TILE_K;
+}
+
 size_t srans_nvfp4_max_blob_bytes(int N, int K) {
     if (N <= 0 || K <= 0 || (N % SR_TILE_N) != 0 || (K % SR_TILE_K) != 0) return 0u;
     const size_t n_tiles = (size_t)(N / SR_TILE_N);
@@ -73,23 +98,25 @@ size_t srans_nvfp4_max_blob_bytes(int N, int K) {
     return meta_end + total_sbs * SR_SB_CAP_BYTES;
 }
 
+size_t srans_nvfp4_v2_max_blob_bytes(int N, int K, int k_splits) {
+    if (N <= 0 || K <= 0 || k_splits <= 0 || (N % SR2_TILE_N) != 0 || (K % (SR_TILE_K * k_splits)) != 0) return 0u;
+    const size_t num_streams = (size_t)(N / SR2_TILE_N) * (size_t)k_splits;
+    const size_t states_off = sr_align16(SR2_META_OFF + num_streams * 8u);
+    const size_t rans_off = sr_align16(states_off + num_streams * SR2_STATE_BYTES);
+    const size_t max_words = (size_t)SR2_TILE_N * (size_t)(K / SR_GROUP / k_splits);
+    return rans_off + num_streams * sr_align16(max_words * 2u) + SR2_RING_PAD_BYTES;
+}
+
 int srans_nvfp4_encode_cpu(
-    int N,
-    int K,
-    const uint8_t* scale_idx,
-    const uint32_t* freqs,
-    uint8_t* blob_out,
-    size_t blob_cap,
-    size_t* blob_bytes_out
+    int N, int K, const uint8_t* scale_idx, const uint32_t* freqs,
+    uint8_t* blob_out, size_t blob_cap, size_t* blob_bytes_out
 ) {
     if (!scale_idx || !freqs || !blob_out || !blob_bytes_out) return -1;
     if (N <= 0 || K <= 0 || (N % SR_TILE_N) != 0 || (K % SR_TILE_K) != 0) return -2;
 
     uint32_t cum[65];
     cum[0] = 0u;
-    for (int s = 0; s < 64; ++s) {
-        cum[s + 1] = cum[s] + freqs[s];
-    }
+    for (int s = 0; s < 64; ++s) cum[s + 1] = cum[s] + freqs[s];
     if (cum[64] != SR_RANS_M) return -3;
 
     const int n_tiles = N / SR_TILE_N;
@@ -140,10 +167,8 @@ int srans_nvfp4_encode_cpu(
                 for (int i = syms_per_lane - 1; i >= 0; --i) {
                     const int st = i / (SR_STAGE_SYMS / SR_LANES);
                     const int local = (i % (SR_STAGE_SYMS / SR_LANES)) * SR_LANES + lane;
-                    const int row_l = local / SR_GROUPS_PER_TILE;
-                    const int grp_l = local % SR_GROUPS_PER_TILE;
-                    const int row = nt * SR_TILE_N + row_l;
-                    const int grp = (kt0 + st) * SR_GROUPS_PER_TILE + grp_l;
+                    const int row = nt * SR_TILE_N + local / SR_GROUPS_PER_TILE;
+                    const int grp = (kt0 + st) * SR_GROUPS_PER_TILE + local % SR_GROUPS_PER_TILE;
                     const uint8_t sym = scale_idx[(size_t)row * (size_t)groups_per_row + (size_t)grp];
                     if (sym >= 64u || freqs[sym] == 0u) {
                         free(lane_buf);
@@ -177,8 +202,7 @@ int srans_nvfp4_encode_cpu(
                 sr_write_u16(dst + 192u + (size_t)lane * 2u, wc[lane]);
                 const uint16_t* rev = lane_buf + (size_t)lane * (size_t)max_syms_per_lane;
                 for (int w = 0; w < (int)wc[lane]; ++w) {
-                    const uint16_t word = rev[(int)wc[lane] - 1 - w];
-                    sr_write_u16(dst + SR_SB_HDR_BYTES + ((size_t)lane_off[lane] + (size_t)w) * 2u, word);
+                    sr_write_u16(dst + SR_SB_HDR_BYTES + ((size_t)lane_off[lane] + (size_t)w) * 2u, rev[(int)wc[lane] - 1 - w]);
                 }
             }
             cursor += sb_bytes;
@@ -190,12 +214,112 @@ int srans_nvfp4_encode_cpu(
     return 0;
 }
 
-static void sr_decode_sb(
-    const uint8_t* lut_ptr,
-    const uint8_t* sb_ptr,
-    int stages,
-    uint8_t* out_tile
+int srans_nvfp4_v2_encode_cpu(
+    int N, int K, int k_splits, const uint8_t* scale_idx, const uint32_t* freqs,
+    uint8_t* blob_out, size_t blob_cap, size_t* blob_bytes_out
 ) {
+    if (!scale_idx || !freqs || !blob_out || !blob_bytes_out) return -1;
+    if (N <= 0 || K <= 0 || k_splits <= 0 || k_splits > 16 || (N % SR2_TILE_N) != 0 || (K % (SR_TILE_K * k_splits)) != 0) return -2;
+
+    uint32_t cum[65];
+    cum[0] = 0u;
+    for (int s = 0; s < 64; ++s) cum[s + 1] = cum[s] + freqs[s];
+    if (cum[64] != SR_RANS_M) return -3;
+
+    const int n_tiles = N / SR2_TILE_N;
+    const int k_tiles_stream = (K / SR_TILE_K) / k_splits;
+    const int groups_per_row = K / SR_GROUP;
+    const size_t num_streams = (size_t)n_tiles * (size_t)k_splits;
+    const size_t states_off = sr_align16(SR2_META_OFF + num_streams * 8u);
+    const size_t rans_off = sr_align16(states_off + num_streams * SR2_STATE_BYTES);
+    if (blob_cap < rans_off + SR2_RING_PAD_BYTES) return -4;
+
+    memset(blob_out, 0, rans_off);
+    sr_write_u32(blob_out + 0, SR_MAGIC);
+    sr_write_u32(blob_out + 4, SR2_VERSION);
+    sr_write_u32(blob_out + 8, (uint32_t)N);
+    sr_write_u32(blob_out + 12, (uint32_t)K);
+    sr_write_u32(blob_out + 16, (uint32_t)k_splits);
+    sr_write_u32(blob_out + 20, SR2_TILE_N);
+    sr_write_u32(blob_out + 24, SR_TILE_K);
+    sr_write_u32(blob_out + 28, (uint32_t)rans_off);
+
+    for (uint32_t s = 0u; s < 64u; ++s) {
+        for (uint32_t slot = cum[s]; slot < cum[s + 1]; ++slot) {
+            sr_write_u32(blob_out + SR2_LUT_OFF + slot * 4u,
+                         (s & 63u) | ((freqs[s] & 0x7FFu) << 6) | ((slot - cum[s]) << 17));
+        }
+    }
+
+    const size_t max_words = (size_t)k_tiles_stream * 2u * SR2_NUM_STATES * SR_LANES * 2u;
+    uint16_t* rev = (uint16_t*)malloc(max_words * sizeof(uint16_t));
+    if (!rev) return -5;
+
+    size_t cursor = 0u;
+    for (int nt = 0; nt < n_tiles; ++nt) {
+        const int row_base = nt * SR2_TILE_N;
+        for (int ks = 0; ks < k_splits; ++ks) {
+            const size_t sid = (size_t)nt * (size_t)k_splits + (size_t)ks;
+            const int g_stream_base = ks * k_tiles_stream * SR_GROUPS_PER_TILE;
+            uint32_t states[SR2_NUM_STATES][SR_LANES];
+            for (int st = 0; st < SR2_NUM_STATES; ++st) {
+                for (int lane = 0; lane < SR_LANES; ++lane) states[st][lane] = SR_RANS_L;
+            }
+
+            size_t rev_cnt = 0u;
+            for (int kt = k_tiles_stream - 1; kt >= 0; --kt) {
+                for (int ch = 1; ch >= 0; --ch) {
+                    const int g_base = g_stream_base + kt * 8 + ch * 4;
+                    for (int st = SR2_NUM_STATES - 1; st >= 0; --st) {
+                        for (int lane = SR_LANES - 1; lane >= 0; --lane) {
+                            const int row = row_base + st * 8 + (lane >> 2);
+                            const int grp = g_base + (lane & 3);
+                            const uint8_t sym = scale_idx[(size_t)row * (size_t)groups_per_row + (size_t)grp];
+                            if (sym >= 64u || freqs[sym] == 0u) {
+                                free(rev);
+                                return -6;
+                            }
+                            const uint32_t freq = freqs[sym];
+                            const uint32_t x_max = ((SR_RANS_L >> 10) << 16) * freq;
+                            uint32_t state = states[st][lane];
+                            while (state >= x_max) {
+                                rev[rev_cnt++] = (uint16_t)(state & 0xFFFFu);
+                                state >>= 16;
+                            }
+                            states[st][lane] = ((state / freq) << 10) + (state % freq) + cum[sym];
+                        }
+                    }
+                }
+            }
+
+            const size_t stream_bytes = sr_align16(rev_cnt * 2u);
+            if (rans_off + cursor + stream_bytes + SR2_RING_PAD_BYTES > blob_cap) {
+                free(rev);
+                return -7;
+            }
+            sr_write_u32(blob_out + SR2_META_OFF + sid * 4u, (uint32_t)cursor);
+            sr_write_u32(blob_out + SR2_META_OFF + num_streams * 4u + sid * 4u, (uint32_t)rev_cnt);
+            uint8_t* sp = blob_out + states_off + sid * SR2_STATE_BYTES;
+            for (int st = 0; st < SR2_NUM_STATES; ++st) {
+                for (int lane = 0; lane < SR_LANES; ++lane) {
+                    sr_write_u32(sp + (size_t)(st * SR_LANES + lane) * 4u, states[st][lane]);
+                }
+            }
+            uint8_t* dst = blob_out + rans_off + cursor;
+            memset(dst, 0, stream_bytes);
+            for (size_t w = 0u; w < rev_cnt; ++w) {
+                sr_write_u16(dst + w * 2u, rev[rev_cnt - 1u - w]);
+            }
+            cursor += stream_bytes;
+        }
+    }
+    memset(blob_out + rans_off + cursor, 0, SR2_RING_PAD_BYTES);
+    *blob_bytes_out = rans_off + cursor + SR2_RING_PAD_BYTES;
+    free(rev);
+    return 0;
+}
+
+static void sr_decode_sb(const uint8_t* lut_ptr, const uint8_t* sb_ptr, int stages, uint8_t* out_tile) {
     const int syms_per_lane = (stages * SR_STAGE_SYMS) / SR_LANES;
     for (int lane = 0; lane < SR_LANES; ++lane) {
         uint32_t state = sr_read_u32(sb_ptr + (size_t)lane * 4u);
@@ -203,12 +327,9 @@ static void sr_decode_sb(
         const uint16_t wc = sr_read_u16(sb_ptr + 192u + (size_t)lane * 2u);
         uint16_t pos = 0u;
         for (int i = 0; i < syms_per_lane; ++i) {
-            const uint32_t slot = state & (SR_RANS_M - 1u);
-            const uint32_t e = sr_read_u32(lut_ptr + slot * 4u);
+            const uint32_t e = sr_read_u32(lut_ptr + (state & (SR_RANS_M - 1u)) * 4u);
             const uint32_t sym = e & 63u;
-            const uint32_t freq = (e >> 6) & 0x7FFu;
-            const uint32_t bias = e >> 17;
-            state = freq * (state >> 10) + bias;
+            state = ((e >> 6) & 0x7FFu) * (state >> 10) + (e >> 17);
             if (state < SR_RANS_L && pos < wc) {
                 state = (state << 16) | (uint32_t)sr_read_u16(sb_ptr + SR_SB_HDR_BYTES + ((size_t)off + pos) * 2u);
                 ++pos;
@@ -220,14 +341,8 @@ static void sr_decode_sb(
     }
 }
 
-int srans_nvfp4_decode_scales_cpu(
-    int N,
-    int K,
-    const uint8_t* blob,
-    size_t blob_bytes,
-    uint8_t* scale_idx_out
-) {
-    if (!sr_valid_blob(N, K, blob) || !scale_idx_out) return -1;
+int srans_nvfp4_decode_scales_cpu(int N, int K, const uint8_t* blob, size_t blob_bytes, uint8_t* scale_idx_out) {
+    if (!sr_valid_blob_v1(N, K, blob) || !scale_idx_out) return -1;
     const int n_tiles = N / SR_TILE_N;
     const int k_tiles = K / SR_TILE_K;
     const int n_sbs_row = (k_tiles + SR_SB_STAGES - 1) / SR_SB_STAGES;
@@ -253,11 +368,8 @@ int srans_nvfp4_decode_scales_cpu(
                 for (int r = 0; r < SR_TILE_N; ++r) {
                     const int row = nt * SR_TILE_N + r;
                     const int grp0 = (kt0 + st) * SR_GROUPS_PER_TILE;
-                    memcpy(
-                        scale_idx_out + (size_t)row * (size_t)groups_per_row + (size_t)grp0,
-                        sb_tile + st * SR_STAGE_SYMS + r * SR_GROUPS_PER_TILE,
-                        SR_GROUPS_PER_TILE
-                    );
+                    memcpy(scale_idx_out + (size_t)row * (size_t)groups_per_row + (size_t)grp0,
+                           sb_tile + st * SR_STAGE_SYMS + r * SR_GROUPS_PER_TILE, SR_GROUPS_PER_TILE);
                 }
             }
         }
@@ -266,36 +378,107 @@ int srans_nvfp4_decode_scales_cpu(
     return 0;
 }
 
+int srans_nvfp4_v2_decode_scales_cpu(int N, int K, const uint8_t* blob, size_t blob_bytes, uint8_t* scale_idx_out) {
+    if (!sr_valid_blob_v2(N, K, blob) || !scale_idx_out) return -1;
+    const uint32_t k_splits = sr_read_u32(blob + 16);
+    const uint32_t rans_off = sr_read_u32(blob + 28);
+    const int n_tiles = N / SR2_TILE_N;
+    const int k_tiles_stream = (K / SR_TILE_K) / (int)k_splits;
+    const int groups_per_row = K / SR_GROUP;
+    const size_t num_streams = (size_t)n_tiles * (size_t)k_splits;
+    const size_t states_off = sr_align16(SR2_META_OFF + num_streams * 8u);
+    const uint8_t* lut_ptr = blob + SR2_LUT_OFF;
+
+    for (int nt = 0; nt < n_tiles; ++nt) {
+        const int row_base = nt * SR2_TILE_N;
+        for (int ks = 0; ks < (int)k_splits; ++ks) {
+            const size_t sid = (size_t)nt * (size_t)k_splits + (size_t)ks;
+            const uint32_t stream_off = sr_read_u32(blob + SR2_META_OFF + sid * 4u);
+            const uint32_t word_len = sr_read_u32(blob + SR2_META_OFF + num_streams * 4u + sid * 4u);
+            if ((size_t)rans_off + stream_off + (size_t)word_len * 2u > blob_bytes) return -2;
+
+            const uint8_t* sp = blob + states_off + sid * SR2_STATE_BYTES;
+            const uint8_t* words = blob + rans_off + stream_off;
+            uint32_t states[SR2_NUM_STATES][SR_LANES];
+            for (int st = 0; st < SR2_NUM_STATES; ++st) {
+                for (int lane = 0; lane < SR_LANES; ++lane) {
+                    states[st][lane] = sr_read_u32(sp + (size_t)(st * SR_LANES + lane) * 4u);
+                }
+            }
+
+            uint32_t pos = 0u;
+            const int g_stream_base = ks * k_tiles_stream * SR_GROUPS_PER_TILE;
+            for (int kt = 0; kt < k_tiles_stream; ++kt) {
+                for (int ch = 0; ch < 2; ++ch) {
+                    const int g_base = g_stream_base + kt * 8 + ch * 4;
+                    for (int st = 0; st < SR2_NUM_STATES; ++st) {
+                        for (int lane = 0; lane < SR_LANES; ++lane) {
+                            uint32_t state = states[st][lane];
+                            const uint32_t e = sr_read_u32(lut_ptr + (state & (SR_RANS_M - 1u)) * 4u);
+                            const uint32_t sym = e & 63u;
+                            state = ((e >> 6) & 0x7FFu) * (state >> 10) + (e >> 17);
+                            if (state < SR_RANS_L && pos < word_len) {
+                                state = (state << 16) | (uint32_t)sr_read_u16(words + (size_t)pos * 2u);
+                                ++pos;
+                            }
+                            states[st][lane] = state;
+                            const int row = row_base + st * 8 + (lane >> 2);
+                            const int grp = g_base + (lane & 3);
+                            scale_idx_out[(size_t)row * (size_t)groups_per_row + (size_t)grp] = (uint8_t)sym;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    return 0;
+}
+
+static uint8_t* sr_decode_any(int N, int K, const uint8_t* blob) {
+    const int groups_per_row = K / SR_GROUP;
+    const int is_v1 = sr_valid_blob_v1(N, K, blob);
+    const int is_v2 = !is_v1 && sr_valid_blob_v2(N, K, blob);
+    if (!is_v1 && !is_v2) return NULL;
+
+    uint8_t* decoded = (uint8_t*)malloc((size_t)N * (size_t)groups_per_row);
+    if (!decoded) return NULL;
+
+    if (is_v1) {
+        const size_t total_sbs = (size_t)(N / SR_TILE_N) * (size_t)((K / SR_TILE_K + SR_SB_STAGES - 1) / SR_SB_STAGES);
+        const size_t meta_end = sr_align16(SR_OFF_TABLE_OFF + (total_sbs + 1u) * 4u);
+        const uint32_t data_bytes = sr_read_u32(blob + SR_OFF_TABLE_OFF + total_sbs * 4u);
+        if (srans_nvfp4_decode_scales_cpu(N, K, blob, meta_end + data_bytes, decoded) != 0) {
+            free(decoded);
+            return NULL;
+        }
+        return decoded;
+    }
+
+    const uint32_t k_splits = sr_read_u32(blob + 16);
+    const uint32_t rans_off = sr_read_u32(blob + 28);
+    const size_t num_streams = (size_t)(N / SR2_TILE_N) * (size_t)k_splits;
+    const uint32_t last_off = sr_read_u32(blob + SR2_META_OFF + (num_streams - 1u) * 4u);
+    const uint32_t last_len = sr_read_u32(blob + SR2_META_OFF + num_streams * 4u + (num_streams - 1u) * 4u);
+    if (srans_nvfp4_v2_decode_scales_cpu(N, K, blob, (size_t)rans_off + last_off + (size_t)last_len * 2u, decoded) != 0) {
+        free(decoded);
+        return NULL;
+    }
+    return decoded;
+}
+
 void srans_nvfp4_gemm_run(
-    int M,
-    int N,
-    int K,
-    int group_size,
-    const float* x,
-    const uint8_t* w_packed,
-    const uint8_t* srans_blob,
-    const float* palette,
-    float* out
+    int M, int N, int K, int group_size,
+    const float* x, const uint8_t* w_packed, const uint8_t* srans_blob,
+    const float* palette, float* out
 ) {
     if (M <= 0 || M > 32 || N <= 0 || K <= 0 || group_size != SR_GROUP) return;
     if (!x || !w_packed || !srans_blob || !palette || !out) return;
 
     const int half_k = K / 2;
     const int groups_per_row = K / SR_GROUP;
-    const int is_rans = sr_valid_blob(N, K, srans_blob);
-    uint8_t* decoded = NULL;
-    if (is_rans) {
-        const size_t total_sbs = (size_t)(N / SR_TILE_N) * (size_t)((K / SR_TILE_K + SR_SB_STAGES - 1) / SR_SB_STAGES);
-        const size_t meta_end = sr_align16(SR_OFF_TABLE_OFF + (total_sbs + 1u) * 4u);
-        const uint32_t data_bytes = sr_read_u32(srans_blob + SR_OFF_TABLE_OFF + total_sbs * 4u);
-        decoded = (uint8_t*)malloc((size_t)N * (size_t)groups_per_row);
-        if (!decoded || srans_nvfp4_decode_scales_cpu(N, K, srans_blob, meta_end + data_bytes, decoded) != 0) {
-            free(decoded);
-            return;
-        }
-    }
+    uint8_t* decoded = sr_decode_any(N, K, srans_blob);
+    const uint8_t* scale_idx = decoded ? decoded : srans_blob;
 
-    const uint8_t* scale_idx = is_rans ? decoded : srans_blob;
     for (int m = 0; m < M; ++m) {
         const float* x_row = x + (size_t)m * (size_t)K;
         float* o_row = out + (size_t)m * (size_t)N;
@@ -309,13 +492,55 @@ void srans_nvfp4_gemm_run(
                 float g_acc = 0.0f;
                 for (int p = 0; p < SR_GROUP / 2; ++p) {
                     const uint8_t b = w_row[(k0 / 2) + p];
-                    const float w0 = SR_E2M1_LUT[b & 0x0Fu];
-                    const float w1 = SR_E2M1_LUT[(b >> 4) & 0x0Fu];
-                    g_acc += w0 * x_row[k0 + p * 2] + w1 * x_row[k0 + p * 2 + 1];
+                    g_acc += SR_E2M1_LUT[b & 0x0Fu] * x_row[k0 + p * 2] + SR_E2M1_LUT[(b >> 4) & 0x0Fu] * x_row[k0 + p * 2 + 1];
                 }
                 acc += g_acc * sc;
             }
             o_row[n] = acc;
+        }
+    }
+    free(decoded);
+}
+
+void srans_nvfp4_swiglu_run(
+    int M, int N, int K, int group_size,
+    const float* x, const uint8_t* w_packed, const uint8_t* srans_blob,
+    const float* palette, float* out
+) {
+    if (M <= 0 || M > 32 || N <= 0 || (N & 1) != 0 || K <= 0 || group_size != SR_GROUP) return;
+    if (!x || !w_packed || !srans_blob || !palette || !out) return;
+
+    const int half_n = N / 2;
+    const int half_k = K / 2;
+    const int groups_per_row = K / SR_GROUP;
+    uint8_t* decoded = sr_decode_any(N, K, srans_blob);
+    const uint8_t* scale_idx = decoded ? decoded : srans_blob;
+
+    for (int m = 0; m < M; ++m) {
+        const float* x_row = x + (size_t)m * (size_t)K;
+        float* o_row = out + (size_t)m * (size_t)half_n;
+        for (int n = 0; n < half_n; ++n) {
+            float acc_g = 0.0f;
+            float acc_u = 0.0f;
+            const uint8_t* wg = w_packed + (size_t)n * (size_t)half_k;
+            const uint8_t* wu = wg + (size_t)half_n * (size_t)half_k;
+            const uint8_t* sg = scale_idx + (size_t)n * (size_t)groups_per_row;
+            const uint8_t* su = sg + (size_t)half_n * (size_t)groups_per_row;
+            for (int g = 0; g < groups_per_row; ++g) {
+                const int k0 = g * SR_GROUP;
+                float gg = 0.0f, gu = 0.0f;
+                for (int p = 0; p < SR_GROUP / 2; ++p) {
+                    const uint8_t bg = wg[(k0 / 2) + p];
+                    const uint8_t bu = wu[(k0 / 2) + p];
+                    const float x0 = x_row[k0 + p * 2];
+                    const float x1 = x_row[k0 + p * 2 + 1];
+                    gg += SR_E2M1_LUT[bg & 0x0Fu] * x0 + SR_E2M1_LUT[(bg >> 4) & 0x0Fu] * x1;
+                    gu += SR_E2M1_LUT[bu & 0x0Fu] * x0 + SR_E2M1_LUT[(bu >> 4) & 0x0Fu] * x1;
+                }
+                acc_g += gg * palette[sg[g] & 63u];
+                acc_u += gu * palette[su[g] & 63u];
+            }
+            o_row[n] = (acc_g / (1.0f + expf(-acc_g))) * acc_u;
         }
     }
     free(decoded);

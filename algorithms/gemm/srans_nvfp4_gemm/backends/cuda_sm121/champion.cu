@@ -1,136 +1,39 @@
 // SPDX-License-Identifier: Apache-2.0
 // Adapted from the TMA4 super-block rANS NVFP4 block-scale design by Layr Labs.
-// SM121a champion: 1D TMA (cp.async.bulk) double-buffered super-block 10-bit rANS
-// scale decode + fused hardware E2M1->FP16x2 + dual-slice FP16 Tensor Core MMA
-// (exact FP32 precision, zero PTX spills, zero odd-UR descriptors, M=1..32).
+// SM121a champion: coalesced 128B/row cp.async.cg + warp-interleaved kNS=4 10-bit
+// rANS scale decode (async 512B x 2 ring, 0 spills, 0 odd-UR) + dual-slice FP16
+// Tensor Core MMA + fused gate_up+SwiGLU entry point (M=1..32, exact FP32).
 #include <cuda_fp16.h>
 #include <cuda_runtime.h>
 #include <stdint.h>
 
-#include "srans_tma_helpers.cuh"
+#include "srans_kns4_helpers.cuh"
 
 namespace {
 
-struct SrGemmSmem {
-    __align__(16) uint8_t sb_buf[2][kSrSbCapBytes];   // 12,288 B
-    __align__(16) uint32_t lut[kSrRansM];             //  4,096 B
-    __align__(16) uint8_t scales[kSrSbStages * kSrStageSyms]; // 4,096 B
-    __align__(16) uint8_t sW[2][kSrTileN][32];        //  8,192 B (K=64 packed E2M1)
-    __align__(16) __half sX_hi[32][kSrSubK];          //  4,096 B (XOR-swizzled)
-    __align__(16) __half sX_lo[32][kSrSubK];          //  4,096 B (XOR-swizzled)
-    __align__(16) float palette[64];                  //    256 B
-    __align__(8) uint64_t mbar[2];                    //     16 B
-};
-// Total = 37,136 B (< 48 KiB -> 2 CTAs/SM easily fit on sm_121a 99 KiB SMEM).
-
-struct SrDecodeSmem {
-    __align__(16) uint8_t sb_buf[2][kSrSbCapBytes];
-    __align__(16) uint32_t lut[kSrRansM];
-    __align__(16) uint8_t scales[kSrSbStages * kSrStageSyms];
-    __align__(8) uint64_t mbar[2];
-};
-
-__host__ inline bool sr_check_header_host(int N, int K, const uint8_t* blob) {
-    if (!blob || N <= 0 || K <= 0 || (N % kSrTileN) != 0 || (K % kSrTileK) != 0) return false;
-    uint32_t hdr[8];
-    if (cudaMemcpy(hdr, blob, sizeof(hdr), cudaMemcpyDeviceToHost) != cudaSuccess) return false;
-    const uint32_t n_tiles = static_cast<uint32_t>(N / kSrTileN);
-    const uint32_t k_tiles = static_cast<uint32_t>(K / kSrTileK);
-    const uint32_t n_sbs_row = (k_tiles + kSrSbStages - 1u) / kSrSbStages;
-    const uint32_t total_sbs = n_tiles * n_sbs_row;
-    return hdr[0] == kSrMagic && hdr[1] == kSrVersion
-        && hdr[2] == static_cast<uint32_t>(N)
-        && hdr[3] == static_cast<uint32_t>(K)
-        && hdr[7] == total_sbs;
-}
-
-__global__ void __launch_bounds__(128) sr_decode_scales_tma_kernel(
-    int N, int K,
-    const uint8_t* __restrict__ blob,
-    uint8_t* __restrict__ scale_idx_out
+// SMEM = 41,216 B (GEMM, M_TILES=2) / 45,312 B (SwiGLU, M_TILES=2): 2 CTAs/SM, 0 spills, 0 odd-UR.
+template <int M_TILES, bool USE_ATOMIC, bool FUSED_SWIGLU>
+__global__ void __launch_bounds__(256, (FUSED_SWIGLU && M_TILES == 2) ? 1 : 2) sr2_n64_gemm_kernel(
+    const int num_m, const int num_n, const int num_k,
+    const __half* __restrict__ x_hi, const __half* __restrict__ x_lo,
+    const uint8_t* __restrict__ w_packed, const uint8_t* __restrict__ blob,
+    const float* __restrict__ palette, float* __restrict__ out
 ) {
+    constexpr int kNTile = 64;
+    constexpr int kRows = M_TILES * 16;
+    constexpr int kWBytes = kNTile * 128;
+    constexpr int kNumSt = FUSED_SWIGLU ? 4 : 2;
+    constexpr int kRingBytes = kNumSt * kSr2RingWords * 2;
+    constexpr int kScBytes = 2 * kNumSt * 128 * 4;
+
     extern __shared__ __align__(16) unsigned char raw[];
-    SrDecodeSmem& sm = *reinterpret_cast<SrDecodeSmem*>(raw);
-
-    const int tid = static_cast<int>(threadIdx.x);
-    const int nt = static_cast<int>(blockIdx.x);
-    const int k_tiles = K / kSrTileK;
-    const int n_sbs_row = (k_tiles + kSrSbStages - 1) / kSrSbStages;
-    const int groups_per_row = K / kSrGroup;
-    const size_t total_sbs = static_cast<size_t>(N / kSrTileN) * static_cast<size_t>(n_sbs_row);
-    const size_t meta_end = sr_align16(kSrOffTableOff + (total_sbs + 1u) * 4u);
-    const uint8_t* sb_base = blob + meta_end;
-
-    for (int i = tid; i < static_cast<int>(kSrRansM); i += 128) {
-        sm.lut[i] = sr_load_u32(blob + kSrLutOff + static_cast<size_t>(i) * 4u);
-    }
-    if (tid == 0) {
-        sr_mbar_init(&sm.mbar[0], 1u);
-        sr_mbar_init(&sm.mbar[1], 1u);
-    }
-    __syncthreads();
-
-    uint32_t p0 = 0u, p1 = 0u;
-    const size_t row_sb_base = static_cast<size_t>(nt) * static_cast<size_t>(n_sbs_row);
-    if (tid == 0 && n_sbs_row > 0) {
-        const uint32_t s0 = sr_load_u32(blob + kSrOffTableOff + row_sb_base * 4u);
-        const uint32_t e0 = sr_load_u32(blob + kSrOffTableOff + (row_sb_base + 1u) * 4u);
-        const uint32_t bytes0 = e0 - s0;
-        sr_mbar_expect_tx(&sm.mbar[0], bytes0);
-        sr_tma_load_1d(sm.sb_buf[0], sb_base + s0, bytes0, &sm.mbar[0]);
-    }
-
-    for (int sb = 0; sb < n_sbs_row; ++sb) {
-        const int cur = sb & 1;
-        const int nxt = cur ^ 1;
-        if (tid == 0 && sb + 1 < n_sbs_row) {
-            const size_t nidx = row_sb_base + static_cast<size_t>(sb + 1);
-            const uint32_t sn = sr_load_u32(blob + kSrOffTableOff + nidx * 4u);
-            const uint32_t en = sr_load_u32(blob + kSrOffTableOff + (nidx + 1u) * 4u);
-            const uint32_t bytes_n = en - sn;
-            sr_mbar_expect_tx(&sm.mbar[nxt], bytes_n);
-            sr_tma_load_1d(sm.sb_buf[nxt], sb_base + sn, bytes_n, &sm.mbar[nxt]);
-        }
-#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 900
-        if (tid == 0) {
-            sr_mbar_wait_parity(&sm.mbar[cur], cur ? p1 : p0);
-            if (cur) p1 ^= 1u; else p0 ^= 1u;
-        }
-#else
-        (void)p0; (void)p1;
-#endif
-        __syncthreads();
-
-        const int kt0 = sb * kSrSbStages;
-        const int stages = (k_tiles - kt0 < kSrSbStages) ? (k_tiles - kt0) : kSrSbStages;
-        if (tid < kSrLanes) {
-            sr_decode_sb_warp(sm.lut, sm.sb_buf[cur], stages, sm.scales, tid);
-        }
-        __syncthreads();
-
-        for (int st = 0; st < stages; ++st) {
-            const int row = nt * kSrTileN + tid;
-            const int grp0 = (kt0 + st) * kSrGroupsPerTile;
-            uint8_t* dst = scale_idx_out + static_cast<size_t>(row) * groups_per_row + grp0;
-            const uint8_t* src = sm.scales + st * kSrStageSyms + tid * kSrGroupsPerTile;
-#pragma unroll
-            for (int g = 0; g < kSrGroupsPerTile; ++g) dst[g] = src[g];
-        }
-        __syncthreads();
-    }
-}
-
-template <int M_TILES>
-__global__ void __launch_bounds__(256, 2) sr_nvfp4_gemm_mma_tma_kernel(
-    int M, int N, int K,
-    const float* __restrict__ x,
-    const uint8_t* __restrict__ w_packed,
-    const uint8_t* __restrict__ blob,
-    const float* __restrict__ palette,
-    float* __restrict__ out
-) {
-    extern __shared__ __align__(16) unsigned char raw[];
-    SrGemmSmem& sm = *reinterpret_cast<SrGemmSmem*>(raw);
+    uint8_t* sW = raw;
+    __half* sX_hi = reinterpret_cast<__half*>(raw + 2 * kWBytes);
+    __half* sX_lo = reinterpret_cast<__half*>(raw + 2 * kWBytes + kRows * 256);
+    uint32_t* sLut = reinterpret_cast<uint32_t*>(raw + 2 * kWBytes + kRows * 512);
+    uint16_t* sRing = reinterpret_cast<uint16_t*>(raw + 2 * kWBytes + kRows * 512 + 4096);
+    float* sSc = reinterpret_cast<float*>(raw + 2 * kWBytes + kRows * 512 + 4096 + kRingBytes);
+    float* sPal = reinterpret_cast<float*>(raw + 2 * kWBytes + kRows * 512 + 4096 + kRingBytes + kScBytes);
 
     const int tid = static_cast<int>(threadIdx.x);
     const int warp = tid >> 5;
@@ -140,173 +43,173 @@ __global__ void __launch_bounds__(256, 2) sr_nvfp4_gemm_mma_tma_kernel(
     const int m_id = lane >> 3;
     const int r_ld_off = (lane & 7) + ((m_id & 1) << 3);
     const int c_sub = (m_id >> 1) << 3;
+    const int st_group = warp >> 2;
+    const int my_st = warp & 3;
+    const bool is_dec = FUSED_SWIGLU ? (warp < 4) : (my_st == 0);
+    const int dec_slot = FUSED_SWIGLU ? warp : st_group;
 
-    const int nt = static_cast<int>(blockIdx.x);
-    const int n0 = nt * kSrTileN;
-    const size_t half_k = static_cast<size_t>(K >> 1);
-    const int k_tiles = K / kSrTileK;
-    const int n_sbs_row = (k_tiles + kSrSbStages - 1) / kSrSbStages;
-    const size_t total_sbs = static_cast<size_t>(N / kSrTileN) * static_cast<size_t>(n_sbs_row);
-    const size_t meta_end = sr_align16(kSrOffTableOff + (total_sbs + 1u) * 4u);
-    const uint8_t* sb_base = blob + meta_end;
+    const int half_n = FUSED_SWIGLU ? (num_n >> 1) : num_n;
+    const int nt_cta = static_cast<int>(blockIdx.x);
+    const int ks_id = static_cast<int>(blockIdx.y);
+    const int n0_cta = nt_cta * kNTile;
+    const size_t half_k = static_cast<size_t>(num_k >> 1);
+    const uint32_t k_splits = __ldg(reinterpret_cast<const uint32_t*>(blob + 16));
+    const uint32_t rans_off = __ldg(reinterpret_cast<const uint32_t*>(blob + 28));
+    const size_t num_streams = static_cast<size_t>(num_n / kSr2TileN) * static_cast<size_t>(k_splits);
+    const size_t states_off = sr_align16(kSr2MetaOff + num_streams * 8u);
+    const uint32_t* off_tbl = reinterpret_cast<const uint32_t*>(blob + kSr2MetaOff);
+    const uint32_t* len_tbl = off_tbl + num_streams;
+    const int k_tiles_stream = (num_k / kSrTileK) / static_cast<int>(k_splits);
+    const int kt0_stream = ks_id * k_tiles_stream;
 
-    for (int i = tid; i < static_cast<int>(kSrRansM); i += 256) {
-        sm.lut[i] = sr_load_u32(blob + kSrLutOff + static_cast<size_t>(i) * 4u);
-    }
-    if (tid < 64) {
-        sm.palette[tid] = palette[tid];
-    }
-    if (tid == 0) {
-        sr_mbar_init(&sm.mbar[0], 1u);
-        sr_mbar_init(&sm.mbar[1], 1u);
-    }
+    reinterpret_cast<uint4*>(sLut)[tid] = __ldg(reinterpret_cast<const uint4*>(blob + kSr2LutOff) + tid);
+    if (tid < 64) sPal[tid] = __ldg(palette + tid);
     __syncthreads();
 
-    float acc[M_TILES][2][4];
-#pragma unroll
-    for (int mt = 0; mt < M_TILES; ++mt) {
-#pragma unroll
-        for (int ni = 0; ni < 2; ++ni) {
-            acc[mt][ni][0] = 0.0f;
-            acc[mt][ni][1] = 0.0f;
-            acc[mt][ni][2] = 0.0f;
-            acc[mt][ni][3] = 0.0f;
-        }
+    Sr2WarpStream stream;
+    if (is_dec) {
+        const int half_streams = half_n / kSr2TileN;
+        const int nt_stream = FUSED_SWIGLU
+            ? ((dec_slot >> 1) * half_streams + nt_cta * 2 + (dec_slot & 1))
+            : (nt_cta * 2 + dec_slot);
+        const size_t sid = static_cast<size_t>(nt_stream) * static_cast<size_t>(k_splits) + static_cast<size_t>(ks_id);
+        stream.init(
+            sRing + dec_slot * kSr2RingWords,
+            reinterpret_cast<const uint32_t*>(blob + states_off + sid * kSr2StateBytes),
+            reinterpret_cast<const uint16_t*>(blob + rans_off + __ldg(off_tbl + sid)),
+            __ldg(len_tbl + sid),
+            lane
+        );
     }
 
-    auto load_w_sub = [&](int buf, int k_byte_off) {
-        // 256 threads x 16B = 128 rows x 32B (K=64 packed E2M1) via plain cp.async.cg.
-        const int r = tid >> 1;
-        const int q = (tid & 1) << 4;
-        sr_cp16(&sm.sW[buf][r][q], w_packed + static_cast<size_t>(n0 + r) * half_k + k_byte_off + q);
-        sr_cp_commit();
+    auto load_w64 = [&](const int wbuf, const int n_row_base, const int kt_start, const int n_kt) {
+        const int r_loc = tid >> 3;
+        const int c16 = (tid & 7) << 4;
+        const size_t kb = static_cast<size_t>(kt_start) * 64u;
+        uint8_t* dst = sW + wbuf * kWBytes;
+        if (c16 < ((n_kt >= 2) ? 128 : 64)) {
+            sr_cp16(dst + r_loc * 128 + c16, w_packed + static_cast<size_t>(n_row_base + r_loc) * half_k + kb + c16);
+            sr_cp16(dst + (r_loc + 32) * 128 + c16, w_packed + static_cast<size_t>(n_row_base + r_loc + 32) * half_k + kb + c16);
+        }
     };
 
-    auto load_x_split = [&](int k_elem_base) {
-        constexpr int kRows = M_TILES * 16;
-        constexpr int kQuads = kRows * (kSrSubK / 4);
-        for (int idx = tid; idx < kQuads; idx += 256) {
-            const int m = idx / (kSrSubK / 4);
-            const int c4 = (idx % (kSrSubK / 4)) << 2;
-            uint2 h_hi = make_uint2(0u, 0u);
-            uint2 h_lo = make_uint2(0u, 0u);
-            if (m < M) {
-                const float4 fv = __ldg(reinterpret_cast<const float4*>(
-                    x + static_cast<size_t>(m) * K + k_elem_base + c4));
-                const __half2 hi0 = __floats2half2_rn(fv.x, fv.y);
-                const __half2 hi1 = __floats2half2_rn(fv.z, fv.w);
-                const float2 fhi0 = __half22float2(hi0);
-                const float2 fhi1 = __half22float2(hi1);
-                const __half2 lo0 = __floats2half2_rn(fv.x - fhi0.x, fv.y - fhi0.y);
-                const __half2 lo1 = __floats2half2_rn(fv.z - fhi1.x, fv.w - fhi1.y);
-                h_hi = make_uint2(*reinterpret_cast<const unsigned*>(&hi0),
-                                  *reinterpret_cast<const unsigned*>(&hi1));
-                h_lo = make_uint2(*reinterpret_cast<const unsigned*>(&lo0),
-                                  *reinterpret_cast<const unsigned*>(&lo1));
+    auto load_x64 = [&](const int xbuf, const int k_elem) {
+        const int r = tid >> 3;
+        const int c8 = (tid & 7) << 3;
+        if (r < num_m) {
+            const size_t goff = static_cast<size_t>(r) * num_k + k_elem + c8;
+            sr_cp16_ca(sX_hi + (xbuf * kRows + r) * 64 + c8, x_hi + goff);
+            sr_cp16_ca(sX_lo + (xbuf * kRows + r) * 64 + c8, x_lo + goff);
+        } else if (r < kRows) {
+            *reinterpret_cast<uint4*>(sX_hi + (xbuf * kRows + r) * 64 + c8) = make_uint4(0u, 0u, 0u, 0u);
+            *reinterpret_cast<uint4*>(sX_lo + (xbuf * kRows + r) * 64 + c8) = make_uint4(0u, 0u, 0u, 0u);
+        }
+    };
+
+    float acc_g[M_TILES][4] = {};
+    float acc_u[M_TILES][4] = {};
+    const int n_steps = (k_tiles_stream + 1) >> 1;
+    const int total_chs = k_tiles_stream * 2;
+    load_w64(0, n0_cta, kt0_stream, k_tiles_stream);
+    if constexpr (FUSED_SWIGLU) load_w64(1, n0_cta + half_n, kt0_stream, k_tiles_stream);
+    load_x64(0, kt0_stream * kSrTileK);
+    if (is_dec) stream.maybe_prefetch_cp();
+    sr_cp_commit();
+    if (is_dec) stream.decode4_to_smem(sLut, sPal, sSc + dec_slot * 128);
+
+    int ch_global = 0;
+    for (int st2 = 0; st2 < n_steps; ++st2) {
+        const int wbuf = FUSED_SWIGLU ? 0 : (st2 & 1);
+        const int kt_base = kt0_stream + st2 * 2;
+        const int rem_kt = k_tiles_stream - st2 * 2;
+        const int n_ch = ((rem_kt >= 2) ? 2 : 1) * 2;
+        const bool has_nxt_step = (st2 + 1 < n_steps);
+
+#pragma unroll 1
+        for (int ch = 0; ch < n_ch; ++ch) {
+            const int xbuf = ch_global & 1;
+            const int sc_buf = ch_global & 1;
+            const bool need_wait1 = FUSED_SWIGLU ? (ch + 1 < n_ch) : (ch + 1 < n_ch || has_nxt_step);
+            if (ch + 1 < n_ch) {
+                load_x64(xbuf ^ 1, kt_base * kSrTileK + (ch + 1) * 64);
+                if (is_dec) stream.maybe_prefetch_cp();
+                sr_cp_commit();
+            } else if (!FUSED_SWIGLU && has_nxt_step) {
+                load_w64(wbuf ^ 1, n0_cta, kt_base + 2, rem_kt - 2);
+                load_x64(xbuf ^ 1, (kt_base + 2) * kSrTileK);
+                if (is_dec) stream.maybe_prefetch_cp();
+                sr_cp_commit();
             }
-            const int sc = sr_swz64h(m, c4);
-            *reinterpret_cast<uint2*>(&sm.sX_hi[m][sc]) = h_hi;
-            *reinterpret_cast<uint2*>(&sm.sX_lo[m][sc]) = h_lo;
-        }
-    };
+            if (need_wait1) sr_cp_wait<1>();
+            else sr_cp_wait<0>();
+            __syncthreads();
 
-    uint32_t p0 = 0u, p1 = 0u;
-    const size_t row_sb_base = static_cast<size_t>(nt) * static_cast<size_t>(n_sbs_row);
-    if (tid == 0 && n_sbs_row > 0) {
-        const uint32_t s0 = sr_load_u32(blob + kSrOffTableOff + row_sb_base * 4u);
-        const uint32_t e0 = sr_load_u32(blob + kSrOffTableOff + (row_sb_base + 1u) * 4u);
-        const uint32_t bytes0 = e0 - s0;
-        sr_mbar_expect_tx(&sm.mbar[0], bytes0);
-        sr_tma_load_1d(sm.sb_buf[0], sb_base + s0, bytes0, &sm.mbar[0]);
-    }
+            const float sr0 = sSc[(sc_buf * kNumSt + st_group) * 128 + my_st * 32 + lane];
+            if (is_dec && ch_global + 1 < total_chs) {
+                stream.decode4_to_smem(sLut, sPal, sSc + ((sc_buf ^ 1) * kNumSt + dec_slot) * 128);
+            }
 
-    const int n_subs_total = K / kSrSubK;
-    if (n_subs_total > 0) {
-        load_w_sub(0, 0);
-    }
-
-    for (int sb = 0; sb < n_sbs_row; ++sb) {
-        const int cur = sb & 1;
-        const int nxt = cur ^ 1;
-        if (tid == 0 && sb + 1 < n_sbs_row) {
-            const size_t nidx = row_sb_base + static_cast<size_t>(sb + 1);
-            const uint32_t sn = sr_load_u32(blob + kSrOffTableOff + nidx * 4u);
-            const uint32_t en = sr_load_u32(blob + kSrOffTableOff + (nidx + 1u) * 4u);
-            const uint32_t bytes_n = en - sn;
-            sr_mbar_expect_tx(&sm.mbar[nxt], bytes_n);
-            sr_tma_load_1d(sm.sb_buf[nxt], sb_base + sn, bytes_n, &sm.mbar[nxt]);
-        }
-#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 900
-        if (tid == 0) {
-            sr_mbar_wait_parity(&sm.mbar[cur], cur ? p1 : p0);
-            if (cur) p1 ^= 1u; else p0 ^= 1u;
-        }
-#else
-        (void)p0; (void)p1;
-#endif
-        __syncthreads();
-
-        const int kt0 = sb * kSrSbStages;
-        const int stages = (k_tiles - kt0 < kSrSbStages) ? (k_tiles - kt0) : kSrSbStages;
-        if (tid < kSrLanes) {
-            sr_decode_sb_warp(sm.lut, sm.sb_buf[cur], stages, sm.scales, tid);
-        }
-        __syncthreads();
-
-        for (int st = 0; st < stages; ++st) {
-            const int st_scale_off = st * kSrStageSyms;
+            const uint8_t* wb0 = sW + wbuf * kWBytes + (warp * 8 + gid) * 128 + ch * 32;
 #pragma unroll
-            for (int half_t = 0; half_t < 2; ++half_t) {
-                const int sub_idx = (kt0 + st) * 2 + half_t;
-                const int wbuf = sub_idx & 1;
-                if (sub_idx + 1 < n_subs_total) {
-                    load_w_sub(wbuf ^ 1, (sub_idx + 1) * (kSrSubK >> 1));
+            for (int sub = 0; sub < 4; ++sub) {
+                const int src0 = (t4 << 3) | sub;
+                const float sc0 = __shfl_sync(0xFFFFFFFFu, sr0, src0);
+                const float sc1 = __shfl_sync(0xFFFFFFFFu, sr0, src0 | 4);
+                const unsigned b0 = sr_e2m1x2_to_f16x2((*reinterpret_cast<const uint32_t*>(wb0 + sub * 8) >> (t4 * 8)) & 0xFFu);
+                const unsigned b1 = sr_e2m1x2_to_f16x2((*reinterpret_cast<const uint32_t*>(wb0 + sub * 8 + 4) >> (t4 * 8)) & 0xFFu);
+#pragma unroll
+                for (int mt = 0; mt < M_TILES; ++mt) {
+                    const int r_ld = mt * 16 + r_ld_off;
+                    const int sw = sr_swz64h(r_ld, sub * 16 + c_sub);
+                    unsigned a0, a1, a2, a3, l0, l1, l2, l3;
+                    sr_ldmatrix_x4(sX_hi + (xbuf * kRows + r_ld) * 64 + sw, a0, a1, a2, a3);
+                    sr_ldmatrix_x4(sX_lo + (xbuf * kRows + r_ld) * 64 + sw, l0, l1, l2, l3);
+                    float d0 = 0.0f, d1 = 0.0f, d2 = 0.0f, d3 = 0.0f;
+                    sr_mma_m16n8k16_f16(d0, d1, d2, d3, a0, a1, a2, a3, b0, b1);
+                    sr_mma_m16n8k16_f16(d0, d1, d2, d3, l0, l1, l2, l3, b0, b1);
+                    acc_g[mt][0] = fmaf(d0, sc0, acc_g[mt][0]);
+                    acc_g[mt][1] = fmaf(d1, sc1, acc_g[mt][1]);
+                    acc_g[mt][2] = fmaf(d2, sc0, acc_g[mt][2]);
+                    acc_g[mt][3] = fmaf(d3, sc1, acc_g[mt][3]);
                 }
-                load_x_split(sub_idx * kSrSubK);
-                if (sub_idx + 1 < n_subs_total) sr_cp_wait<1>();
-                else sr_cp_wait<0>();
-                __syncthreads();
-
-                const int g_base = half_t * 4;
+            }
+            if constexpr (FUSED_SWIGLU) {
+                const float sr1 = sSc[(sc_buf * kNumSt + st_group + 2) * 128 + my_st * 32 + lane];
+                const uint8_t* wb1 = sW + kWBytes + (warp * 8 + gid) * 128 + ch * 32;
 #pragma unroll
                 for (int sub = 0; sub < 4; ++sub) {
-                    const int k_off = sub * 16;
-                    const int g_idx = g_base + sub;
-                    unsigned b0[2], b1[2];
-                    float sc0[2], sc1[2];
-#pragma unroll
-                    for (int ni = 0; ni < 2; ++ni) {
-                        const int n_base_loc = warp * 16 + ni * 8;
-                        const int n_loc = n_base_loc + gid;
-                        const uint32_t bpack0 = *reinterpret_cast<const uint32_t*>(&sm.sW[wbuf][n_loc][sub * 8]);
-                        const uint32_t bpack1 = *reinterpret_cast<const uint32_t*>(&sm.sW[wbuf][n_loc][sub * 8 + 4]);
-                        b0[ni] = sr_e2m1x2_to_f16x2((bpack0 >> (t4 * 8)) & 0xFFu);
-                        b1[ni] = sr_e2m1x2_to_f16x2((bpack1 >> (t4 * 8)) & 0xFFu);
-                        const uint8_t s0i = sm.scales[st_scale_off + (n_base_loc + t4 * 2) * kSrGroupsPerTile + g_idx];
-                        const uint8_t s1i = sm.scales[st_scale_off + (n_base_loc + t4 * 2 + 1) * kSrGroupsPerTile + g_idx];
-                        sc0[ni] = sm.palette[s0i & 63u];
-                        sc1[ni] = sm.palette[s1i & 63u];
-                    }
+                    const int src0 = (t4 << 3) | sub;
+                    const float sc0 = __shfl_sync(0xFFFFFFFFu, sr1, src0);
+                    const float sc1 = __shfl_sync(0xFFFFFFFFu, sr1, src0 | 4);
+                    const unsigned b0 = sr_e2m1x2_to_f16x2((*reinterpret_cast<const uint32_t*>(wb1 + sub * 8) >> (t4 * 8)) & 0xFFu);
+                    const unsigned b1 = sr_e2m1x2_to_f16x2((*reinterpret_cast<const uint32_t*>(wb1 + sub * 8 + 4) >> (t4 * 8)) & 0xFFu);
 #pragma unroll
                     for (int mt = 0; mt < M_TILES; ++mt) {
                         const int r_ld = mt * 16 + r_ld_off;
-                        const int sw = sr_swz64h(r_ld, k_off + c_sub);
+                        const int sw = sr_swz64h(r_ld, sub * 16 + c_sub);
                         unsigned a0, a1, a2, a3, l0, l1, l2, l3;
-                        sr_ldmatrix_x4(&sm.sX_hi[r_ld][sw], a0, a1, a2, a3);
-                        sr_ldmatrix_x4(&sm.sX_lo[r_ld][sw], l0, l1, l2, l3);
-#pragma unroll
-                        for (int ni = 0; ni < 2; ++ni) {
-                            float d0 = 0.0f, d1 = 0.0f, d2 = 0.0f, d3 = 0.0f;
-                            sr_mma_m16n8k16_f16(d0, d1, d2, d3, a0, a1, a2, a3, b0[ni], b1[ni]);
-                            sr_mma_m16n8k16_f16(d0, d1, d2, d3, l0, l1, l2, l3, b0[ni], b1[ni]);
-                            acc[mt][ni][0] = fmaf(d0, sc0[ni], acc[mt][ni][0]);
-                            acc[mt][ni][1] = fmaf(d1, sc1[ni], acc[mt][ni][1]);
-                            acc[mt][ni][2] = fmaf(d2, sc0[ni], acc[mt][ni][2]);
-                            acc[mt][ni][3] = fmaf(d3, sc1[ni], acc[mt][ni][3]);
-                        }
+                        sr_ldmatrix_x4(sX_hi + (xbuf * kRows + r_ld) * 64 + sw, a0, a1, a2, a3);
+                        sr_ldmatrix_x4(sX_lo + (xbuf * kRows + r_ld) * 64 + sw, l0, l1, l2, l3);
+                        float d0 = 0.0f, d1 = 0.0f, d2 = 0.0f, d3 = 0.0f;
+                        sr_mma_m16n8k16_f16(d0, d1, d2, d3, a0, a1, a2, a3, b0, b1);
+                        sr_mma_m16n8k16_f16(d0, d1, d2, d3, l0, l1, l2, l3, b0, b1);
+                        acc_u[mt][0] = fmaf(d0, sc0, acc_u[mt][0]);
+                        acc_u[mt][1] = fmaf(d1, sc1, acc_u[mt][1]);
+                        acc_u[mt][2] = fmaf(d2, sc0, acc_u[mt][2]);
+                        acc_u[mt][3] = fmaf(d3, sc1, acc_u[mt][3]);
                     }
                 }
-                __syncthreads();
+            }
+            ++ch_global;
+            __syncthreads();
+            if constexpr (FUSED_SWIGLU) {
+                if (ch + 1 == n_ch && has_nxt_step) {
+                    load_w64(0, n0_cta, kt_base + 2, rem_kt - 2);
+                    load_w64(1, n0_cta + half_n, kt_base + 2, rem_kt - 2);
+                    load_x64(xbuf ^ 1, (kt_base + 2) * kSrTileK);
+                    if (is_dec) stream.maybe_prefetch_cp();
+                    sr_cp_commit();
+                }
             }
         }
     }
@@ -315,60 +218,148 @@ __global__ void __launch_bounds__(256, 2) sr_nvfp4_gemm_mma_tma_kernel(
     for (int mt = 0; mt < M_TILES; ++mt) {
         const int r0 = mt * 16 + gid;
         const int r1 = r0 + 8;
-#pragma unroll
-        for (int ni = 0; ni < 2; ++ni) {
-            const int c0 = n0 + warp * 16 + ni * 8 + t4 * 2;
-            if (r0 < M) {
-                *reinterpret_cast<float2*>(out + static_cast<size_t>(r0) * N + c0) =
-                    make_float2(acc[mt][ni][0], acc[mt][ni][1]);
+        const int c0 = n0_cta + warp * 8 + t4 * 2;
+        if constexpr (FUSED_SWIGLU) {
+            if (k_splits == 1u) {
+                if (r0 < num_m) {
+                    const float g0 = acc_g[mt][0], g1 = acc_g[mt][1];
+                    *reinterpret_cast<float2*>(out + static_cast<size_t>(r0) * half_n + c0) =
+                        make_float2((g0 / (1.0f + expf(-g0))) * acc_u[mt][0], (g1 / (1.0f + expf(-g1))) * acc_u[mt][1]);
+                }
+                if (r1 < num_m) {
+                    const float g2 = acc_g[mt][2], g3 = acc_g[mt][3];
+                    *reinterpret_cast<float2*>(out + static_cast<size_t>(r1) * half_n + c0) =
+                        make_float2((g2 / (1.0f + expf(-g2))) * acc_u[mt][2], (g3 / (1.0f + expf(-g3))) * acc_u[mt][3]);
+                }
+            } else {
+                float* p = out + static_cast<size_t>(ks_id) * num_m * num_n;
+                if (r0 < num_m) {
+                    *reinterpret_cast<float2*>(p + static_cast<size_t>(r0) * num_n + c0) = make_float2(acc_g[mt][0], acc_g[mt][1]);
+                    *reinterpret_cast<float2*>(p + static_cast<size_t>(r0) * num_n + half_n + c0) = make_float2(acc_u[mt][0], acc_u[mt][1]);
+                }
+                if (r1 < num_m) {
+                    *reinterpret_cast<float2*>(p + static_cast<size_t>(r1) * num_n + c0) = make_float2(acc_g[mt][2], acc_g[mt][3]);
+                    *reinterpret_cast<float2*>(p + static_cast<size_t>(r1) * num_n + half_n + c0) = make_float2(acc_u[mt][2], acc_u[mt][3]);
+                }
             }
-            if (r1 < M) {
-                *reinterpret_cast<float2*>(out + static_cast<size_t>(r1) * N + c0) =
-                    make_float2(acc[mt][ni][2], acc[mt][ni][3]);
+        } else if (k_splits == 1u) {
+            if (r0 < num_m) *reinterpret_cast<float2*>(out + static_cast<size_t>(r0) * num_n + c0) = make_float2(acc_g[mt][0], acc_g[mt][1]);
+            if (r1 < num_m) *reinterpret_cast<float2*>(out + static_cast<size_t>(r1) * num_n + c0) = make_float2(acc_g[mt][2], acc_g[mt][3]);
+        } else if constexpr (USE_ATOMIC) {
+            if (r0 < num_m) {
+                atomicAdd(out + static_cast<size_t>(r0) * num_n + c0, acc_g[mt][0]);
+                atomicAdd(out + static_cast<size_t>(r0) * num_n + c0 + 1, acc_g[mt][1]);
+            }
+            if (r1 < num_m) {
+                atomicAdd(out + static_cast<size_t>(r1) * num_n + c0, acc_g[mt][2]);
+                atomicAdd(out + static_cast<size_t>(r1) * num_n + c0 + 1, acc_g[mt][3]);
             }
         }
+    }
+}
+
+__host__ inline void sr2_launch_cast_x(const int num_m, const int num_k, const float* x, const cudaStream_t stream) {
+    int blocks = ((num_m * num_k >> 2) + 255) / 256;
+    if (blocks > 48) blocks = 48;
+    if (blocks < 1) blocks = 1;
+    sr_cast_x_split_kernel<<<blocks, 256, 0, stream>>>(num_m, num_k, x, g_sr_xh, g_sr_xl);
+}
+
+template <int M_TILES, bool FUSED_SWIGLU>
+__host__ inline void sr2_dispatch_kernel(
+    const int num_m, const int num_n, const int num_k, const uint32_t k_splits,
+    const uint8_t* w_packed, const uint8_t* blob, const float* palette, float* out, const cudaStream_t stream
+) {
+    constexpr int kNumSt = FUSED_SWIGLU ? 4 : 2;
+    constexpr size_t smem = 16384u + static_cast<size_t>(M_TILES * 16) * 512u
+        + 4096u + static_cast<size_t>(kNumSt) * 2048u + 256u;
+    const dim3 grid(static_cast<unsigned>((FUSED_SWIGLU ? (num_n >> 1) : num_n) / 64), k_splits);
+
+    if constexpr (FUSED_SWIGLU) {
+        cudaFuncSetAttribute(sr2_n64_gemm_kernel<M_TILES, false, true>, cudaFuncAttributeMaxDynamicSharedMemorySize, static_cast<int>(smem));
+        sr2_n64_gemm_kernel<M_TILES, false, true><<<grid, 256, smem, stream>>>(
+            num_m, num_n, num_k, g_sr_xh, g_sr_xl, w_packed, blob, palette, (k_splits > 1u) ? g_sr_sw_ws : out);
+        if (k_splits > 1u) {
+            const int half_n = num_n >> 1;
+            sr_swiglu_reduce_kernel<<<(num_m * half_n + 255) / 256, 256, 0, stream>>>(
+                num_m, half_n, static_cast<int>(k_splits), g_sr_sw_ws, out);
+        }
+    } else if (k_splits > 1u) {
+        cudaMemsetAsync(out, 0, static_cast<size_t>(num_m) * num_n * sizeof(float), stream);
+        cudaFuncSetAttribute(sr2_n64_gemm_kernel<M_TILES, true, false>, cudaFuncAttributeMaxDynamicSharedMemorySize, static_cast<int>(smem));
+        sr2_n64_gemm_kernel<M_TILES, true, false><<<grid, 256, smem, stream>>>(
+            num_m, num_n, num_k, g_sr_xh, g_sr_xl, w_packed, blob, palette, out);
+    } else {
+        cudaFuncSetAttribute(sr2_n64_gemm_kernel<M_TILES, false, false>, cudaFuncAttributeMaxDynamicSharedMemorySize, static_cast<int>(smem));
+        sr2_n64_gemm_kernel<M_TILES, false, false><<<grid, 256, smem, stream>>>(
+            num_m, num_n, num_k, g_sr_xh, g_sr_xl, w_packed, blob, palette, out);
     }
 }
 
 }  // namespace
 
 extern "C" int srans_nvfp4_decode_scales_cuda_launch(
-    int N, int K,
-    const uint8_t* srans_blob,
-    uint8_t* scale_idx_out,
-    cudaStream_t stream
+    const int num_n, const int num_k, const uint8_t* srans_blob, uint8_t* scale_idx_out, const cudaStream_t stream
 ) {
-    if (!sr_check_header_host(N, K, srans_blob) || !scale_idx_out) return -1;
+    if (sr_probe_blob_host(num_n, num_k, srans_blob, nullptr) != 1 || scale_idx_out == nullptr) return -1;
     const size_t smem_bytes = sizeof(SrDecodeSmem);
     if (cudaFuncSetAttribute(sr_decode_scales_tma_kernel, cudaFuncAttributeMaxDynamicSharedMemorySize,
                              static_cast<int>(smem_bytes)) != cudaSuccess) return -2;
-    sr_decode_scales_tma_kernel<<<static_cast<unsigned>(N / kSrTileN), 128, smem_bytes, stream>>>(
-        N, K, srans_blob, scale_idx_out
-    );
+    sr_decode_scales_tma_kernel<<<static_cast<unsigned>(num_n / kSrTileN), 128, smem_bytes, stream>>>(
+        num_n, num_k, srans_blob, scale_idx_out);
     return 0;
 }
 
 extern "C" void srans_nvfp4_gemm_cuda_launch(
-    int M, int N, int K, int group_size,
+    const int num_m, const int num_n, const int num_k, const int group_size,
     const float* x, const uint8_t* w_packed, const uint8_t* srans_blob,
-    const float* palette, float* out, cudaStream_t stream
+    const float* palette, float* out, const cudaStream_t stream
 ) {
-    if (M <= 0 || M > 32 || N <= 0 || K <= 0 || group_size != kSrGroup) return;
-    if (!x || !w_packed || !srans_blob || !palette || !out) return;
+    if (num_m <= 0 || num_m > 32 || num_n <= 0 || num_k <= 0 || group_size != kSrGroup) return;
+    if (x == nullptr || w_packed == nullptr || srans_blob == nullptr || palette == nullptr || out == nullptr) return;
 
-    if (!sr_check_header_host(N, K, srans_blob)) {
-        const unsigned grid = static_cast<unsigned>((N + 127) / 128);
-        sr_raw_fallback_kernel<<<grid, 128, 0, stream>>>(M, N, K, x, w_packed, srans_blob, palette, out);
+    uint32_t k_splits = 1u;
+    const int ver = sr_probe_blob_host(num_n, num_k, srans_blob, &k_splits);
+    if (ver == 2 && (num_n % 64) == 0 && sr_ensure_x_ws(static_cast<size_t>(num_m) * num_k)) {
+        sr2_launch_cast_x(num_m, num_k, x, stream);
+        if (num_m <= 16) sr2_dispatch_kernel<1, false>(num_m, num_n, num_k, k_splits, w_packed, srans_blob, palette, out, stream);
+        else sr2_dispatch_kernel<2, false>(num_m, num_n, num_k, k_splits, w_packed, srans_blob, palette, out, stream);
         return;
     }
 
-    const size_t smem_bytes = sizeof(SrGemmSmem);
-    const unsigned grid = static_cast<unsigned>(N / kSrTileN);
-    if (M <= 16) {
-        sr_nvfp4_gemm_mma_tma_kernel<1><<<grid, 256, smem_bytes, stream>>>(
-            M, N, K, x, w_packed, srans_blob, palette, out);
-    } else {
-        sr_nvfp4_gemm_mma_tma_kernel<2><<<grid, 256, smem_bytes, stream>>>(
-            M, N, K, x, w_packed, srans_blob, palette, out);
+    if (ver == 1) {
+        uint8_t* dec_ws = nullptr;
+        if (cudaMalloc(&dec_ws, static_cast<size_t>(num_n) * (num_k / kSrGroup)) == cudaSuccess) {
+            if (srans_nvfp4_decode_scales_cuda_launch(num_n, num_k, srans_blob, dec_ws, stream) == 0) {
+                sr_raw_fallback_kernel<<<static_cast<unsigned>((num_n + 127) / 128), 128, 0, stream>>>(
+                    num_m, num_n, num_k, x, w_packed, dec_ws, palette, out);
+            }
+            cudaFree(dec_ws);
+        }
+        return;
     }
+    sr_raw_fallback_kernel<<<static_cast<unsigned>((num_n + 127) / 128), 128, 0, stream>>>(
+        num_m, num_n, num_k, x, w_packed, srans_blob, palette, out);
+}
+
+extern "C" void srans_nvfp4_swiglu_cuda_launch(
+    const int num_m, const int num_n, const int num_k, const int group_size,
+    const float* x, const uint8_t* w_packed, const uint8_t* srans_blob,
+    const float* palette, float* out, const cudaStream_t stream
+) {
+    if (num_m <= 0 || num_m > 32 || num_n <= 0 || (num_n & 1) != 0 || num_k <= 0 || group_size != kSrGroup) return;
+    if (x == nullptr || w_packed == nullptr || srans_blob == nullptr || palette == nullptr || out == nullptr) return;
+
+    const int half_n = num_n >> 1;
+    uint32_t k_splits = 1u;
+    const int ver = sr_probe_blob_host(num_n, num_k, srans_blob, &k_splits);
+    const bool ws_ok = (k_splits == 1u) || sr_ensure_sw_ws(static_cast<size_t>(k_splits) * num_m * num_n);
+    if (ver == 2 && (half_n % 64) == 0 && ws_ok && sr_ensure_x_ws(static_cast<size_t>(num_m) * num_k)) {
+        sr2_launch_cast_x(num_m, num_k, x, stream);
+        if (num_m <= 16) sr2_dispatch_kernel<1, true>(num_m, num_n, num_k, k_splits, w_packed, srans_blob, palette, out, stream);
+        else sr2_dispatch_kernel<2, true>(num_m, num_n, num_k, k_splits, w_packed, srans_blob, palette, out, stream);
+        return;
+    }
+    sr_raw_swiglu_fallback_kernel<<<static_cast<unsigned>((half_n + 127) / 128), 128, 0, stream>>>(
+        num_m, half_n, num_k, x, w_packed, srans_blob, palette, out);
 }
