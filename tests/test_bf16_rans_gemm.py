@@ -28,9 +28,20 @@ BR_MAGIC = 0x52363142
 BR_VERSION = 2
 RANS_M = 4096
 RANS_L = 65536
-LUT_OFF = 32
+TILE_N = 32
+STEP_K = 32
+NUM_STATES = 4
+LANES = 32
+HDR_BYTES = 48
+LUT_OFF = HDR_BYTES
+META_OFF = LUT_OFF + RANS_M * 4
 ESC_SYM = 15
+ZERO_TAIL_BYTES = 512
 _MODEL_RE = re.compile(r"\b(glimmer|muse|qwen|deepseek|mistral|dflash|llama)\b", re.I)
+
+
+def align16(value: int) -> int:
+    return (value + 15) & ~15
 
 
 def f32_to_bf16_u16(arr: np.ndarray) -> np.ndarray:
@@ -41,6 +52,14 @@ def f32_to_bf16_u16(arr: np.ndarray) -> np.ndarray:
 
 def bf16_u16_to_f32(bits: np.ndarray) -> np.ndarray:
     return (bits.astype(np.uint32) << 16).view(np.float32)
+
+
+def choose_k_splits(num_k: int) -> int:
+    k_steps = num_k // STEP_K
+    for candidate in (8, 4, 2):
+        if k_steps % candidate == 0 and (num_k // candidate) >= 256:
+            return candidate
+    return 1
 
 
 def normalize_pair_freqs_12bit(pairs: np.ndarray) -> np.ndarray:
@@ -67,10 +86,15 @@ def normalize_pair_freqs_12bit(pairs: np.ndarray) -> np.ndarray:
     return freqs
 
 
-def encode_b16r_py(bf16_w: np.ndarray) -> tuple[bytes, int]:
-    """Encode [N, K] uint16 BF16 weights into B16R v2 blob; returns (blob, base_exp)."""
-    N, K = bf16_w.shape
-    assert K % 2 == 0
+def encode_b16r_py(bf16_w: np.ndarray, k_splits: int | None = None) -> tuple[bytes, int]:
+    """Encode [N, K] uint16 BF16 weights into warp-interleaved kNS=4 B16R v2 blob."""
+    num_n, num_k = bf16_w.shape
+    assert num_n % TILE_N == 0 and num_k % STEP_K == 0
+    if k_splits is None:
+        k_splits = choose_k_splits(num_k)
+    k_steps_total = num_k // STEP_K
+    assert k_splits in (1, 2, 4, 8, 16) and k_steps_total % k_splits == 0
+
     exps = ((bf16_w >> 7) & 0xFF).astype(np.uint8)
     sm = (((bf16_w >> 8) & 0x80) | (bf16_w & 0x7F)).astype(np.uint8)
 
@@ -93,68 +117,167 @@ def encode_b16r_py(bf16_w: np.ndarray) -> tuple[bytes, int]:
 
     lut = np.zeros(RANS_M, dtype=np.uint32)
     for sym in range(256):
-        f = int(freqs[sym])
-        for slot in range(int(cum[sym]), int(cum[sym + 1])):
-            lut[slot] = sym | ((f - 1) << 8) | ((slot - int(cum[sym])) << 20)
+        freq = int(freqs[sym])
+        start = int(cum[sym])
+        end = int(cum[sym + 1])
+        for slot in range(start, end):
+            lut[slot] = sym | ((freq - 1) << 8) | ((slot - start) << 20)
 
-    states = []
-    word_offs = [0]
-    esc_offs = [0]
-    rans_words: list[int] = []
-    esc_bytes = bytearray()
+    freqs_l = [int(v) for v in freqs]
+    cum_l = [int(v) for v in cum[:-1]]
+    x_max_l = [((RANS_L >> 12) << 16) * f for f in freqs_l]
 
-    for row in range(N):
-        for p in range(K // 2):
-            if sym4[row, p * 2] == ESC_SYM:
-                esc_bytes.append(int(exps[row, p * 2]))
-            if sym4[row, p * 2 + 1] == ESC_SYM:
-                esc_bytes.append(int(exps[row, p * 2 + 1]))
-        esc_offs.append(len(esc_bytes))
+    n_tiles = num_n // TILE_N
+    k_steps_stream = k_steps_total // k_splits
+    num_streams = n_tiles * k_splits
 
-        state = RANS_L
-        rev: list[int] = []
-        for p in range(K // 2 - 1, -1, -1):
-            sym = int(pairs[row, p])
-            f = int(freqs[sym])
-            x_max = ((RANS_L >> 12) << 16) * f
-            while state >= x_max:
-                rev.append(state & 0xFFFF)
-                state >>= 16
-            state = ((state // f) << 12) + (state % f) + int(cum[sym])
-        states.append(state)
-        rans_words.extend(reversed(rev))
-        word_offs.append(len(rans_words))
+    rans_offs: list[int] = []
+    rans_lens: list[int] = []
+    esc_offs: list[int] = []
+    states_blob = bytearray()
+    sm_blob = bytearray()
+    rans_blob = bytearray()
+    esc_blob = bytearray()
+
+    for n_tile in range(n_tiles):
+        r0 = n_tile * TILE_N
+        for ks_id in range(k_splits):
+            k0 = ks_id * k_steps_stream * STEP_K
+            k1 = k0 + k_steps_stream * STEP_K
+
+            # SM plane: [step, sub, lane(gid, t4), ni] of uint32 = (b0_0, b0_1, b1_0, b1_1).
+            tile_sm = sm[r0 : r0 + TILE_N, k0:k1].reshape(
+                NUM_STATES, 8, k_steps_stream, 2, 2, 4, 2
+            )
+            # Transpose -> (step, sub, gid, t4, ni, ab, p_in_pair)
+            sm_ord = np.transpose(tile_sm, (2, 3, 1, 5, 0, 4, 6)).astype(np.uint32)
+            sm_u32 = (
+                sm_ord[..., 0, 0]
+                | (sm_ord[..., 0, 1] << 8)
+                | (sm_ord[..., 1, 0] << 16)
+                | (sm_ord[..., 1, 1] << 24)
+            ).reshape(k_steps_stream, 2, LANES, NUM_STATES)
+            sm_blob.extend(sm_u32.tobytes())
+
+            # Pair symbols: (step, sub, ab, st=ni, lane=gid*4+t4)
+            tile_sym4 = sym4[r0 : r0 + TILE_N, k0:k1].reshape(
+                NUM_STATES, 8, k_steps_stream, 2, 2, 4, 2
+            )
+            sym4_ord = np.transpose(tile_sym4, (2, 3, 4, 0, 6, 1, 5)).reshape(
+                k_steps_stream, 2, 2, NUM_STATES, 2, LANES
+            )
+            tile_exps = exps[r0 : r0 + TILE_N, k0:k1].reshape(
+                NUM_STATES, 8, k_steps_stream, 2, 2, 4, 2
+            )
+            exps_ord = np.transpose(tile_exps, (2, 3, 4, 0, 6, 1, 5)).reshape(
+                k_steps_stream, 2, 2, NUM_STATES, 2, LANES
+            )
+            esc_offs.append(len(esc_blob))
+            esc_mask = sym4_ord == ESC_SYM
+            if np.any(esc_mask):
+                esc_blob.extend(exps_ord[esc_mask].tobytes())
+
+            pairs_ord = (sym4_ord[..., 0, :] | (sym4_ord[..., 1, :] << 4)).reshape(-1)
+            pair_list = pairs_ord.tolist()
+            total_pairs = len(pair_list)
+
+            # Encode strictly in reverse (step, sub, ab, st, lane) order across kNS=4 states.
+            states = [RANS_L] * (NUM_STATES * LANES)
+            rev_words: list[int] = []
+            for idx in range(total_pairs - 1, -1, -1):
+                slot = idx & (NUM_STATES * LANES - 1)
+                sym = pair_list[idx]
+                state = states[slot]
+                freq = freqs_l[sym]
+                if state >= x_max_l[sym]:
+                    rev_words.append(state & 0xFFFF)
+                    state >>= 16
+                states[slot] = ((state // freq) << 12) + (state % freq) + cum_l[sym]
+
+            states_blob.extend(struct.pack(f"<{NUM_STATES * LANES}I", *states))
+            rans_offs.append(len(rans_blob))
+            rans_lens.append(len(rev_words))
+            if rev_words:
+                rev_words.reverse()
+                rans_blob.extend(struct.pack(f"<{len(rev_words)}H", *rev_words))
+            pad_len = align16(len(rans_blob)) - len(rans_blob)
+            if pad_len:
+                rans_blob.extend(b"\x00" * pad_len)
+
+    rans_blob.extend(b"\x00" * ZERO_TAIL_BYTES)
 
     meta = (
-        struct.pack(f"<{N}I", *states)
-        + struct.pack(f"<{N + 1}I", *word_offs)
-        + struct.pack(f"<{N + 1}I", *esc_offs)
+        struct.pack(f"<{num_streams}I", *rans_offs)
+        + struct.pack(f"<{num_streams}I", *rans_lens)
+        + struct.pack(f"<{num_streams}I", *esc_offs)
     )
-    sm_bytes = sm.tobytes()
-    rans_bytes = struct.pack(f"<{len(rans_words)}H", *rans_words) if rans_words else b""
-    sm_off = LUT_OFF + RANS_M * 4 + len(meta)
-    rans_off = (sm_off + len(sm_bytes) + 1) & ~1
-    rans_pad = b"\x00" * (rans_off - (sm_off + len(sm_bytes)))
-    esc_off = rans_off + len(rans_bytes)
-    hdr = struct.pack("<8I", BR_MAGIC, BR_VERSION, N, K, best_base, sm_off, rans_off, esc_off)
-    return hdr + lut.tobytes() + meta + sm_bytes + rans_pad + rans_bytes + bytes(esc_bytes), best_base
+    states_off = align16(META_OFF + len(meta))
+    meta_pad = b"\x00" * (states_off - (META_OFF + len(meta)))
+    sm_off = align16(states_off + len(states_blob))
+    states_pad = b"\x00" * (sm_off - (states_off + len(states_blob)))
+    rans_off = align16(sm_off + len(sm_blob))
+    sm_pad = b"\x00" * (rans_off - (sm_off + len(sm_blob)))
+    esc_off = align16(rans_off + len(rans_blob))
+    rans_end_pad = b"\x00" * (esc_off - (rans_off + len(rans_blob)))
+    total_bytes = esc_off + len(esc_blob)
+
+    hdr = struct.pack(
+        "<12I",
+        BR_MAGIC,
+        BR_VERSION,
+        num_n,
+        num_k,
+        best_base,
+        k_splits,
+        TILE_N,
+        STEP_K,
+        sm_off,
+        rans_off,
+        esc_off,
+        total_bytes,
+    )
+    blob = (
+        hdr
+        + lut.tobytes()
+        + meta
+        + meta_pad
+        + bytes(states_blob)
+        + states_pad
+        + bytes(sm_blob)
+        + sm_pad
+        + bytes(rans_blob)
+        + rans_end_pad
+        + bytes(esc_blob)
+    )
+    assert len(blob) == total_bytes
+    return blob, best_base
 
 
-def make_bf16_case(M: int, N: int, K: int, seed: int):
+def make_bf16_case(num_m: int, num_n: int, num_k: int, seed: int):
     rng = np.random.default_rng(seed)
-    x = rng.uniform(-0.5, 0.5, (M, K)).astype(np.float32)
-    # Normal-ish weights produce a realistic exponent distribution (~10-11 bpw)
-    w_f32 = (rng.standard_normal((N, K)) * 0.02).astype(np.float32)
-    # Inject a few exact zeros and extreme exponents to exercise exp=0 and escape=15 paths
+    input_x = rng.uniform(-0.5, 0.5, (num_m, num_k)).astype(np.float32)
+    w_f32 = (rng.standard_normal((num_n, num_k)) * 0.02).astype(np.float32)
     w_f32[0, 0] = 0.0
     w_f32[1, 3] = np.float32(1e-12)
     w_f32[2, 5] = np.float32(1e8)
     w_bf16 = f32_to_bf16_u16(w_f32)
-    return x, w_bf16
+    return input_x, w_bf16
 
 
-def ref_gemm_bf16(x: np.ndarray, w_bf16: np.ndarray) -> np.ndarray:
-    x_bf16 = bf16_u16_to_f32(f32_to_bf16_u16(x))
+def make_escape_heavy_case(num_m: int, num_n: int, num_k: int, seed: int):
+    """High-entropy exponents force frequent escapes and multiple 512B ring refills."""
+    rng = np.random.default_rng(seed)
+    input_x = rng.uniform(-0.25, 0.25, (num_m, num_k)).astype(np.float32)
+    exps = rng.integers(90, 145, size=(num_n, num_k), dtype=np.uint16)
+    exps[rng.random((num_n, num_k)) < 0.05] = 0
+    signs = rng.integers(0, 2, size=(num_n, num_k), dtype=np.uint16)
+    mant = rng.integers(0, 128, size=(num_n, num_k), dtype=np.uint16)
+    w_bf16 = ((signs << 15) | (exps << 7) | mant).astype(np.uint16)
+    return input_x, w_bf16
+
+
+def ref_gemm_bf16(input_x: np.ndarray, w_bf16: np.ndarray) -> np.ndarray:
+    x_bf16 = bf16_u16_to_f32(f32_to_bf16_u16(input_x))
     return (x_bf16 @ bf16_u16_to_f32(w_bf16).T).astype(np.float32)
 
 
@@ -174,47 +297,74 @@ def load_cpu_lib():
 
 
 class TestSourceHygiene(unittest.TestCase):
-    def test_loc_spdx_and_no_model_names(self):
+    def test_loc_spdx_no_model_names_and_no_cache_hint(self):
         for path in (CUDA_CU, CUDA_DIR / "bf16_rans_helpers.cuh"):
             text = path.read_text(encoding="utf-8")
             self.assertLessEqual(len(text.splitlines()), 400, path.name)
             self.assertIn("SPDX-License-Identifier: Apache-2.0", text)
             self.assertIsNone(_MODEL_RE.search(text), f"model name in {path.name}")
+            self.assertNotIn("L2::cache_hint", text, f"cache_hint hazard in {path.name}")
         self.assertIsNone(_MODEL_RE.search((ALGO_DIR / "spec.json").read_text(encoding="utf-8")))
 
 
 class TestCpuB16rCodecAndGemm(unittest.TestCase):
     def test_bit_exact_round_trip_and_bpw(self):
         lib = load_cpu_lib()
-        for N, K, seed in ((128, 128, 1), (256, 512, 2)):
-            _, w_bf16 = make_bf16_case(1, N, K, seed)
-            blob, _ = encode_b16r_py(w_bf16)
+        cases = (
+            (128, 128, 1, None),
+            (256, 512, 2, None),
+            (128, 2048, 3, 8),
+            (64, 512, 4, 4),
+        )
+        for num_n, num_k, seed, k_splits in cases:
+            _, w_bf16 = make_bf16_case(1, num_n, num_k, seed)
+            blob, _ = encode_b16r_py(w_bf16, k_splits=k_splits)
             dec = np.zeros_like(w_bf16)
             rc = lib.bf16_rans_decode_bf16_cpu(
-                N, K,
+                num_n, num_k,
                 (ctypes.c_uint8 * len(blob)).from_buffer_copy(blob),
                 dec.ctypes.data_as(ctypes.POINTER(ctypes.c_uint16)),
             )
             self.assertEqual(rc, 0)
-            self.assertTrue(np.array_equal(dec, w_bf16), f"BF16 mismatch for {(N, K)}")
-            if N >= 256:
-                bpw = (len(blob) - (LUT_OFF + RANS_M * 4)) * 8.0 / (N * K)
+            self.assertTrue(np.array_equal(dec, w_bf16), f"BF16 mismatch for {(num_n, num_k, k_splits)}")
+            if num_n >= 256:
+                bpw = (len(blob) - (LUT_OFF + RANS_M * 4)) * 8.0 / (num_n * num_k)
                 self.assertLess(bpw, 12.0, f"expected B16R v2 compression <12 bpw, got {bpw:.2f}")
+
+    def test_escape_heavy_and_ring_wrap_round_trip(self):
+        lib = load_cpu_lib()
+        _, w_bf16 = make_escape_heavy_case(1, 32, 2048, 99)
+        blob, _ = encode_b16r_py(w_bf16, k_splits=1)
+        dec = np.zeros_like(w_bf16)
+        rc = lib.bf16_rans_decode_bf16_cpu(
+            32, 2048,
+            (ctypes.c_uint8 * len(blob)).from_buffer_copy(blob),
+            dec.ctypes.data_as(ctypes.POINTER(ctypes.c_uint16)),
+        )
+        self.assertEqual(rc, 0)
+        self.assertTrue(np.array_equal(dec, w_bf16), "escape-heavy ring-wrap BF16 mismatch")
 
     def test_cpu_gemm_small_m(self):
         lib = load_cpu_lib()
-        for M, N, K, seed in ((1, 128, 128, 10), (8, 128, 128, 11), (16, 128, 256, 12), (17, 128, 256, 13), (32, 128, 128, 14)):
-            x, w_bf16 = make_bf16_case(M, N, K, seed)
+        cases = (
+            (1, 128, 128, 10),
+            (8, 128, 128, 11),
+            (16, 128, 256, 12),
+            (17, 128, 256, 13),
+            (32, 128, 512, 14),
+        )
+        for num_m, num_n, num_k, seed in cases:
+            input_x, w_bf16 = make_bf16_case(num_m, num_n, num_k, seed)
             blob, _ = encode_b16r_py(w_bf16)
-            out = np.zeros((M, N), dtype=np.float32)
+            out = np.zeros((num_m, num_n), dtype=np.float32)
             lib.bf16_rans_gemm_run(
-                M, N, K,
-                x.ctypes.data_as(ctypes.POINTER(ctypes.c_float)),
+                num_m, num_n, num_k,
+                input_x.ctypes.data_as(ctypes.POINTER(ctypes.c_float)),
                 (ctypes.c_uint8 * len(blob)).from_buffer_copy(blob),
                 out.ctypes.data_as(ctypes.POINTER(ctypes.c_float)),
             )
-            ref = ref_gemm_bf16(x, w_bf16)
-            self.assertTrue(np.allclose(out, ref, atol=1e-3, rtol=1e-3), msg=(M, N, K))
+            ref = ref_gemm_bf16(input_x, w_bf16)
+            self.assertTrue(np.allclose(out, ref, atol=1e-3, rtol=1e-3), msg=(num_m, num_n, num_k))
 
 
 @unittest.skipUnless(has_sm121_gpu(), "nvcc / SM121 device not available")
@@ -249,26 +399,37 @@ class TestGpuSM121(unittest.TestCase):
 
     def test_gpu_bit_exact_decode_and_mma_gemm(self):
         rt = self.rt
-        for M, N, K, seed in ((1, 128, 128, 21), (8, 128, 256, 22), (16, 256, 256, 23), (17, 128, 256, 24), (32, 256, 256, 25)):
-            x, w_bf16 = make_bf16_case(M, N, K, seed)
-            blob, _ = encode_b16r_py(w_bf16)
+        cases = (
+            (1, 128, 128, 21, None, False),
+            (8, 128, 256, 22, 1, False),
+            (16, 256, 512, 23, 2, False),
+            (17, 128, 512, 24, 4, False),
+            (32, 128, 2048, 25, 8, False),
+            (16, 32, 2048, 26, 1, True),
+        )
+        for num_m, num_n, num_k, seed, k_splits, esc_heavy in cases:
+            if esc_heavy:
+                input_x, w_bf16 = make_escape_heavy_case(num_m, num_n, num_k, seed)
+            else:
+                input_x, w_bf16 = make_bf16_case(num_m, num_n, num_k, seed)
+            blob, _ = encode_b16r_py(w_bf16, k_splits=k_splits)
             with (
-                DeviceBuf(rt, x.nbytes) as dx,
+                DeviceBuf(rt, input_x.nbytes) as dx,
                 DeviceBuf(rt, len(blob)) as db,
                 DeviceBuf(rt, w_bf16.nbytes) as dw_out,
-                DeviceBuf(rt, M * N * 4) as dout,
+                DeviceBuf(rt, num_m * num_n * 4) as dout,
             ):
-                dx.copy_from_bytes(x.tobytes())
+                dx.copy_from_bytes(input_x.tobytes())
                 db.copy_from_bytes(blob)
-                rc = self.lib.bf16_rans_decode_bf16_cuda_launch(N, K, db.ptr, dw_out.ptr, None)
+                rc = self.lib.bf16_rans_decode_bf16_cuda_launch(num_n, num_k, db.ptr, dw_out.ptr, None)
                 self.assertEqual(rc, 0)
-                self.lib.bf16_rans_gemm_cuda_launch(M, N, K, dx.ptr, db.ptr, dout.ptr, None)
+                self.lib.bf16_rans_gemm_cuda_launch(num_m, num_n, num_k, dx.ptr, db.ptr, dout.ptr, None)
                 self.assertEqual(rt.cudaStreamSynchronize(None), 0)
-                dec = np.frombuffer(dw_out.copy_to_bytes(), dtype=np.uint16).reshape(N, K)
-                self.assertTrue(np.array_equal(dec, w_bf16), f"GPU BF16 decode mismatch {(M, N, K)}")
-                got = np.frombuffer(dout.copy_to_bytes(), dtype=np.float32).reshape(M, N)
-                ref = ref_gemm_bf16(x, w_bf16)
-                self.assertTrue(np.allclose(got, ref, atol=2e-3, rtol=2e-3), msg=(M, N, K))
+                dec = np.frombuffer(dw_out.copy_to_bytes(), dtype=np.uint16).reshape(num_n, num_k)
+                self.assertTrue(np.array_equal(dec, w_bf16), f"GPU BF16 decode mismatch {(num_m, num_n, num_k)}")
+                got = np.frombuffer(dout.copy_to_bytes(), dtype=np.float32).reshape(num_m, num_n)
+                ref = ref_gemm_bf16(input_x, w_bf16)
+                self.assertTrue(np.allclose(got, ref, atol=2e-3, rtol=2e-3), msg=(num_m, num_n, num_k))
 
 
 if __name__ == "__main__":
