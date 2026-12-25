@@ -1,0 +1,287 @@
+// SPDX-License-Identifier: Apache-2.0
+// Native SM121a mxf4nvf4 block-scaled FP4 small-M GEMM & fused SwiGLU with
+// lossless 15-entry register PRMT palette + per-row escape stream (Pal4+Esc)
+// packed into 136-uint4 (128 code + 8 nibble-scale) tiles: 0 SMEM, 0 barriers.
+#ifndef SRANS_P4E136_CUH
+#define SRANS_P4E136_CUH
+
+#include "srans_mxf4_helpers.cuh"
+
+namespace {
+
+constexpr uint32_t kSr4Version = 4u;
+constexpr int kSr4TileU4 = 136;
+
+__device__ __forceinline__ uint32_t sr4_ld_u32(const uint32_t* ptr, const uint64_t pol) {
+#if defined(__CUDA_ARCH__) && (__CUDA_ARCH__ >= 800)
+    uint32_t val = 0u;
+    asm volatile("ld.global.nc.L1::no_allocate.L2::cache_hint.u32 %0, [%1], %2;\n"
+        : "=r"(val) : "l"(ptr), "l"(pol));
+    return val;
+#else
+    (void)pol;
+    return *ptr;
+#endif
+}
+
+__device__ __forceinline__ uint32_t sr4_has_esc(const uint32_t packed) {
+    const uint32_t pair = packed & (packed >> 1);
+    return pair & (pair >> 2) & 0x11111111u;
+}
+
+__device__ __forceinline__ uint32_t sr4_decode4(
+    const uint32_t nibs, const uint32_t p0, const uint32_t p1, const uint32_t p2, const uint32_t p3
+) {
+    const uint32_t sel = nibs & 0x7777u;
+    const uint32_t lo = __byte_perm(p0, p1, sel);
+    const uint32_t hi = __byte_perm(p2, p3, sel);
+    const uint32_t mask = ((nibs & 0x8u) ? 0x000000FFu : 0u)
+        | ((nibs & 0x80u) ? 0x0000FF00u : 0u)
+        | ((nibs & 0x800u) ? 0x00FF0000u : 0u)
+        | ((nibs & 0x8000u) ? 0xFF000000u : 0u);
+    return (lo & ~mask) | (hi & mask);
+}
+
+__device__ __forceinline__ void sr4_decode_row(
+    const uint32_t packed, const uint4 pal, const uint8_t* __restrict__ esc_bytes,
+    uint32_t& esc_pos, uint32_t& sfb0, uint32_t& sfb1
+) {
+    sfb0 = sr4_decode4(packed & 0xFFFFu, pal.x, pal.y, pal.z, pal.w);
+    sfb1 = sr4_decode4(packed >> 16, pal.x, pal.y, pal.z, pal.w);
+    if (__builtin_expect(sr4_has_esc(packed) != 0u, 0)) {
+        uint32_t pos = esc_pos;
+#pragma unroll
+        for (int j = 0; j < 4; ++j) {
+            if (((packed >> (j * 4)) & 0xFu) == 0xFu) {
+                sfb0 = (sfb0 & ~(0xFFu << (j * 8))) | (static_cast<uint32_t>(__ldg(esc_bytes + pos++)) << (j * 8));
+            }
+        }
+#pragma unroll
+        for (int j = 0; j < 4; ++j) {
+            if (((packed >> (16 + j * 4)) & 0xFu) == 0xFu) {
+                sfb1 = (sfb1 & ~(0xFFu << (j * 8))) | (static_cast<uint32_t>(__ldg(esc_bytes + pos++)) << (j * 8));
+            }
+        }
+        esc_pos = pos;
+    }
+}
+
+__global__ void __launch_bounds__(128) sr4_pack_codes136_kernel(
+    const uint8_t* __restrict__ codes, uint4* __restrict__ out_tiles, const int num_n, const int num_k
+) {
+    const int step = static_cast<int>(blockIdx.x);
+    const int nb = static_cast<int>(blockIdx.y);
+    const int k_steps = num_k >> 7;
+    const int tid = static_cast<int>(threadIdx.x);
+    const int warp = tid >> 5;
+    const int lane = tid & 31;
+    const int gid = lane >> 2;
+    const int lane_t = lane & 3;
+    uint4* tile = out_tiles + (static_cast<size_t>(nb) * k_steps + step) * kSr4TileU4;
+    const int gn = nb * 32 + warp * 8 + gid;
+    if (gn < num_n) {
+        const uint8_t* row = codes + static_cast<size_t>(gn) * (num_k >> 1) + static_cast<size_t>(step) * 64u;
+        tile[tid] = make_uint4(
+            *reinterpret_cast<const uint32_t*>(row + lane_t * 4),
+            *reinterpret_cast<const uint32_t*>(row + 16 + lane_t * 4),
+            *reinterpret_cast<const uint32_t*>(row + 32 + lane_t * 4),
+            *reinterpret_cast<const uint32_t*>(row + 48 + lane_t * 4)
+        );
+    } else {
+        tile[tid] = make_uint4(0u, 0u, 0u, 0u);
+    }
+}
+
+template <int MT, bool OUT_BF16>
+__global__ void __launch_bounds__(128, (MT <= 2) ? 4 : 2)
+sr4_gemm_p4e136_kernel(
+    const uint8_t* __restrict__ xa0, const uint8_t* __restrict__ xsa0,
+    const uint8_t* __restrict__ xa1, const uint8_t* __restrict__ xsa1,
+    const float* __restrict__ xgs, const uint4* __restrict__ tiles136,
+    const float scale2, const uint32_t* __restrict__ esc_off,
+    const uint8_t* __restrict__ esc_bytes, const uint4 pal,
+    void* __restrict__ out_y, const int num_m, const int num_n, const int num_k
+) {
+    const int nb = static_cast<int>(blockIdx.x);
+    const int bn = nb * 32;
+    if (bn >= num_n) return;
+
+    const int tid = static_cast<int>(threadIdx.x);
+    const int warp = tid >> 5;
+    const int lane = tid & 31;
+    const int gid = lane >> 2;
+    const int lane_t = lane & 3;
+    const int sc_off = warp * 8 + gid;
+    const int k_steps = num_k >> 7;
+    const int k_bytes = num_k >> 1;
+    const int groups = num_k >> 4;
+    const uint4* tp = tiles136 + static_cast<size_t>(nb) * static_cast<size_t>(k_steps) * kSr4TileU4;
+    const uint64_t pol = sr3_evict_first_pol();
+    uint32_t esc_pos = (bn + sc_off < num_n) ? esc_off[bn + sc_off] : 0u;
+    float acc[MT][4] = {};
+    uint4 cw = (k_steps > 0) ? sr3_ld4(tp + tid, pol) : make_uint4(0u, 0u, 0u, 0u);
+    uint32_t cs = (k_steps > 0) ? sr4_ld_u32(reinterpret_cast<const uint32_t*>(tp + 128) + sc_off, pol) : 0u;
+
+    for (int step = 0; step < k_steps; ++step) {
+        const int nxt = step + 1;
+        const uint4* tpn = tp + static_cast<size_t>(nxt) * kSr4TileU4;
+        const uint4 nw = (nxt < k_steps) ? sr3_ld4(tpn + tid, pol) : make_uint4(0u, 0u, 0u, 0u);
+        const uint32_t ns = (nxt < k_steps) ? sr4_ld_u32(reinterpret_cast<const uint32_t*>(tpn + 128) + sc_off, pol) : 0u;
+        uint32_t sfb0 = 0u, sfb1 = 0u;
+        sr4_decode_row(cs, pal, esc_bytes, esc_pos, sfb0, sfb1);
+        sr3_step_k<MT>(acc, cw, sfb0, sfb1, step, num_m, k_bytes, groups, gid, lane_t, lane, xa0, xsa0, xa1, xsa1);
+        cw = nw;
+        cs = ns;
+    }
+
+    const int c0 = bn + warp * 8 + lane_t * 2;
+    const int c1 = c0 + 1;
+    if (c0 >= num_n) return;
+#pragma unroll
+    for (int mt = 0; mt < MT; ++mt) {
+        const int r0 = mt * 16 + gid;
+        const int r1 = r0 + 8;
+        const float gs0 = (r0 < num_m ? xgs[r0] : 0.0f) * scale2;
+        const float gs1 = (r1 < num_m ? xgs[r1] : 0.0f) * scale2;
+        auto emit = [&](const int row, const int col, const float val) {
+            if (row < num_m && col < num_n) {
+                const size_t idx = static_cast<size_t>(row) * num_n + col;
+                if constexpr (OUT_BF16) reinterpret_cast<__nv_bfloat16*>(out_y)[idx] = __float2bfloat16_rn(val);
+                else reinterpret_cast<float*>(out_y)[idx] = val;
+            }
+        };
+        emit(r0, c0, acc[mt][0] * gs0);
+        emit(r0, c1, acc[mt][1] * gs0);
+        emit(r1, c0, acc[mt][2] * gs1);
+        emit(r1, c1, acc[mt][3] * gs1);
+    }
+}
+
+template <int MT, bool OUT_BF16>
+__global__ void __launch_bounds__(128, (MT <= 2) ? 4 : 2)
+sr4_swiglu_p4e136_kernel(
+    const uint8_t* __restrict__ xa0, const uint8_t* __restrict__ xsa0,
+    const uint8_t* __restrict__ xa1, const uint8_t* __restrict__ xsa1,
+    const float* __restrict__ xgs,
+    const uint4* __restrict__ g_tiles, const float g_s2, const uint32_t* __restrict__ g_eo,
+    const uint8_t* __restrict__ g_eb, const uint4 g_pal,
+    const uint4* __restrict__ u_tiles, const float u_s2, const uint32_t* __restrict__ u_eo,
+    const uint8_t* __restrict__ u_eb, const uint4 u_pal,
+    void* __restrict__ out_y, const int num_m, const int num_n, const int num_k
+) {
+    const int nb = static_cast<int>(blockIdx.x);
+    const int bn = nb * 32;
+    if (bn >= num_n) return;
+
+    const int tid = static_cast<int>(threadIdx.x);
+    const int warp = tid >> 5;
+    const int lane = tid & 31;
+    const int gid = lane >> 2;
+    const int lane_t = lane & 3;
+    const int sc_off = warp * 8 + gid;
+    const int k_steps = num_k >> 7;
+    const int k_bytes = num_k >> 1;
+    const int groups = num_k >> 4;
+    const uint4* gtp = g_tiles + static_cast<size_t>(nb) * static_cast<size_t>(k_steps) * kSr4TileU4;
+    const uint4* utp = u_tiles + static_cast<size_t>(nb) * static_cast<size_t>(k_steps) * kSr4TileU4;
+    const uint64_t pol = sr3_evict_first_pol();
+    uint32_t g_ep = (bn + sc_off < num_n) ? g_eo[bn + sc_off] : 0u;
+    uint32_t u_ep = (bn + sc_off < num_n) ? u_eo[bn + sc_off] : 0u;
+    float acc_g[MT][4] = {};
+    float acc_u[MT][4] = {};
+    uint4 gw = (k_steps > 0) ? sr3_ld4(gtp + tid, pol) : make_uint4(0u, 0u, 0u, 0u);
+    uint32_t gc = (k_steps > 0) ? sr4_ld_u32(reinterpret_cast<const uint32_t*>(gtp + 128) + sc_off, pol) : 0u;
+
+    for (int step = 0; step < k_steps; ++step) {
+        const uint4* ust = utp + static_cast<size_t>(step) * kSr4TileU4;
+        const uint4 uw = sr3_ld4(ust + tid, pol);
+        const uint32_t uc = sr4_ld_u32(reinterpret_cast<const uint32_t*>(ust + 128) + sc_off, pol);
+        uint32_t gs0 = 0u, gs1 = 0u, us0 = 0u, us1 = 0u;
+        sr4_decode_row(gc, g_pal, g_eb, g_ep, gs0, gs1);
+        sr3_step_k<MT>(acc_g, gw, gs0, gs1, step, num_m, k_bytes, groups, gid, lane_t, lane, xa0, xsa0, xa1, xsa1);
+        const int nxt = step + 1;
+        if (nxt < k_steps) {
+            const uint4* gpn = gtp + static_cast<size_t>(nxt) * kSr4TileU4;
+            gw = sr3_ld4(gpn + tid, pol);
+            gc = sr4_ld_u32(reinterpret_cast<const uint32_t*>(gpn + 128) + sc_off, pol);
+        }
+        sr4_decode_row(uc, u_pal, u_eb, u_ep, us0, us1);
+        sr3_step_k<MT>(acc_u, uw, us0, us1, step, num_m, k_bytes, groups, gid, lane_t, lane, xa0, xsa0, xa1, xsa1);
+    }
+
+    const int c0 = bn + warp * 8 + lane_t * 2;
+    const int c1 = c0 + 1;
+    if (c0 >= num_n) return;
+    auto silu_mul = [](const float g, const float u) { return (g / (1.0f + __expf(-g))) * u; };
+#pragma unroll
+    for (int mt = 0; mt < MT; ++mt) {
+        const int r0 = mt * 16 + gid;
+        const int r1 = r0 + 8;
+        const float x0 = (r0 < num_m) ? xgs[r0] : 0.0f;
+        const float x1 = (r1 < num_m) ? xgs[r1] : 0.0f;
+        auto emit = [&](const int row, const int col, const float val) {
+            if (row < num_m && col < num_n) {
+                const size_t idx = static_cast<size_t>(row) * num_n + col;
+                if constexpr (OUT_BF16) reinterpret_cast<__nv_bfloat16*>(out_y)[idx] = __float2bfloat16_rn(val);
+                else reinterpret_cast<float*>(out_y)[idx] = val;
+            }
+        };
+        emit(r0, c0, silu_mul(acc_g[mt][0] * x0 * g_s2, acc_u[mt][0] * x0 * u_s2));
+        emit(r0, c1, silu_mul(acc_g[mt][1] * x0 * g_s2, acc_u[mt][1] * x0 * u_s2));
+        emit(r1, c0, silu_mul(acc_g[mt][2] * x1 * g_s2, acc_u[mt][2] * x1 * u_s2));
+        emit(r1, c1, silu_mul(acc_g[mt][3] * x1 * g_s2, acc_u[mt][3] * x1 * u_s2));
+    }
+}
+
+}  // namespace
+
+extern "C" int srans_nvfp4_p4e_pack_codes136_cuda_launch(
+    const uint8_t* codes, uint4* out_tiles136, const int num_n, const int num_k, const cudaStream_t stream
+) {
+    if (codes == nullptr || out_tiles136 == nullptr || num_n <= 0 || num_k <= 0 || (num_k & 127) != 0) return -1;
+    const dim3 grid(static_cast<unsigned>(num_k >> 7), static_cast<unsigned>((num_n + 31) / 32));
+    sr4_pack_codes136_kernel<<<grid, 128, 0, stream>>>(codes, out_tiles136, num_n, num_k);
+    return (cudaGetLastError() == cudaSuccess) ? 0 : -2;
+}
+
+extern "C" int srans_nvfp4_p4e_gemm_mxf4_cuda_launch(
+    const uint8_t* xa0, const uint8_t* xsa0, const uint8_t* xa1, const uint8_t* xsa1,
+    const float* xgs, const uint4* tiles136, const float scale2,
+    const uint32_t* esc_off, const uint8_t* esc_bytes, const uint32_t* pal4,
+    void* out_y, const int num_m, const int num_n, const int num_k, const int out_bf16, const cudaStream_t stream
+) {
+    if (num_m <= 0 || num_m > 32 || num_n <= 0 || num_k <= 0 || (num_k & 127) != 0 || pal4 == nullptr) return -1;
+    const uint4 pal = make_uint4(pal4[0], pal4[1], pal4[2], pal4[3]);
+    const unsigned grid_x = static_cast<unsigned>((num_n + 31) / 32);
+    if (out_bf16) {
+        if (num_m <= 16) sr4_gemm_p4e136_kernel<1, true><<<grid_x, 128, 0, stream>>>(xa0, xsa0, xa1, xsa1, xgs, tiles136, scale2, esc_off, esc_bytes, pal, out_y, num_m, num_n, num_k);
+        else sr4_gemm_p4e136_kernel<2, true><<<grid_x, 128, 0, stream>>>(xa0, xsa0, xa1, xsa1, xgs, tiles136, scale2, esc_off, esc_bytes, pal, out_y, num_m, num_n, num_k);
+    } else {
+        if (num_m <= 16) sr4_gemm_p4e136_kernel<1, false><<<grid_x, 128, 0, stream>>>(xa0, xsa0, xa1, xsa1, xgs, tiles136, scale2, esc_off, esc_bytes, pal, out_y, num_m, num_n, num_k);
+        else sr4_gemm_p4e136_kernel<2, false><<<grid_x, 128, 0, stream>>>(xa0, xsa0, xa1, xsa1, xgs, tiles136, scale2, esc_off, esc_bytes, pal, out_y, num_m, num_n, num_k);
+    }
+    return (cudaGetLastError() == cudaSuccess) ? 0 : -2;
+}
+
+extern "C" int srans_nvfp4_p4e_swiglu_mxf4_cuda_launch(
+    const uint8_t* xa0, const uint8_t* xsa0, const uint8_t* xa1, const uint8_t* xsa1,
+    const float* xgs,
+    const uint4* g_tiles, const float g_s2, const uint32_t* g_eo, const uint8_t* g_eb, const uint32_t* g_pal4,
+    const uint4* u_tiles, const float u_s2, const uint32_t* u_eo, const uint8_t* u_eb, const uint32_t* u_pal4,
+    void* out_y, const int num_m, const int num_n, const int num_k, const int out_bf16, const cudaStream_t stream
+) {
+    if (num_m <= 0 || num_m > 32 || num_n <= 0 || num_k <= 0 || (num_k & 127) != 0 || g_pal4 == nullptr || u_pal4 == nullptr) return -1;
+    const uint4 g_pal = make_uint4(g_pal4[0], g_pal4[1], g_pal4[2], g_pal4[3]);
+    const uint4 u_pal = make_uint4(u_pal4[0], u_pal4[1], u_pal4[2], u_pal4[3]);
+    const unsigned grid_x = static_cast<unsigned>((num_n + 31) / 32);
+    if (out_bf16) {
+        if (num_m <= 16) sr4_swiglu_p4e136_kernel<1, true><<<grid_x, 128, 0, stream>>>(xa0, xsa0, xa1, xsa1, xgs, g_tiles, g_s2, g_eo, g_eb, g_pal, u_tiles, u_s2, u_eo, u_eb, u_pal, out_y, num_m, num_n, num_k);
+        else sr4_swiglu_p4e136_kernel<2, true><<<grid_x, 128, 0, stream>>>(xa0, xsa0, xa1, xsa1, xgs, g_tiles, g_s2, g_eo, g_eb, g_pal, u_tiles, u_s2, u_eo, u_eb, u_pal, out_y, num_m, num_n, num_k);
+    } else {
+        if (num_m <= 16) sr4_swiglu_p4e136_kernel<1, false><<<grid_x, 128, 0, stream>>>(xa0, xsa0, xa1, xsa1, xgs, g_tiles, g_s2, g_eo, g_eb, g_pal, u_tiles, u_s2, u_eo, u_eb, u_pal, out_y, num_m, num_n, num_k);
+        else sr4_swiglu_p4e136_kernel<2, false><<<grid_x, 128, 0, stream>>>(xa0, xsa0, xa1, xsa1, xgs, g_tiles, g_s2, g_eo, g_eb, g_pal, u_tiles, u_s2, u_eo, u_eb, u_pal, out_y, num_m, num_n, num_k);
+    }
+    return (cudaGetLastError() == cudaSuccess) ? 0 : -2;
+}
+
+#endif  // SRANS_P4E136_CUH

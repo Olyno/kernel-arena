@@ -8,6 +8,8 @@
 #include <stdint.h>
 
 #include "srans_kns4_helpers.cuh"
+#include "srans_mxf4_kernels.cuh"
+#include "srans_p4e136.cuh"
 
 namespace {
 
