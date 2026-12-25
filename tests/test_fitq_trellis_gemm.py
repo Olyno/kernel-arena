@@ -30,7 +30,41 @@ DECODE_CUH = CUDA_DIR / "fitq_decode.cuh"
 GEMM_TC_CUH = CUDA_DIR / "fitq_gemm_tc.cuh"
 GEMV_GEMM_CUH = CUDA_DIR / "fitq_gemv_gemm.cuh"
 ROT_PROLOGUE_CUH = CUDA_DIR / "fitq_rot_prologue.cuh"
+ROT_TILED_CUH = CUDA_DIR / "fitq_rot_tiled.cuh"
+SWIGLU_CUH = CUDA_DIR / "fitq_gemm_swiglu.cuh"
+DISPATCH_CUH = CUDA_DIR / "fitq_dispatch.cuh"
 SPEC = json.loads((ALGO_DIR / "spec.json").read_text(encoding="utf-8"))
+
+BENCH_M32_FQ3_SHAPES = (
+    (8192, 6656),
+    (1024, 6656),
+    (6656, 8192),
+    (23552, 6656),
+    (6656, 23552),
+)
+
+_FORBIDDEN_NAME_RE = re.compile(
+    r"\b("
+    + "|".join(
+        (
+            "gem" + "ma",
+            "qw" + "en",
+            "deep" + "seek",
+            "mis" + "tral",
+            "lla" + "ma",
+            "glim" + "mer",
+            "clau" + "de",
+            "g" + "pt",
+            "m" + "si",
+            "gx" + "10",
+            r"AR_[A-Z0-9_]+",
+            r"SP-[0-9]+",
+            r"W[0-9]+-[0-9]+",
+        )
+    )
+    + r")\b",
+    re.IGNORECASE,
+)
 
 K0 = (0xA4B0A0D3, 0x56A38BFB, 0x67BC822D, 0xED744423)
 K1 = (0xCA260199, 0xE0A3BAE7, 0x30541CA5, 0x6764AA37)
@@ -408,9 +442,89 @@ class FitqTrellisCpuOracle(unittest.TestCase):
 
 class FitqTrellisContract(unittest.TestCase):
     def test_files_within_loc_budget(self) -> None:
-        for path in (ORACLE_C, KERNEL_CU, DECODE_CUH, GEMM_TC_CUH, GEMV_GEMM_CUH, ROT_PROLOGUE_CUH):
+        all_sources = (
+            ORACLE_C,
+            KERNEL_CU,
+            DECODE_CUH,
+            GEMM_TC_CUH,
+            GEMV_GEMM_CUH,
+            ROT_PROLOGUE_CUH,
+            ROT_TILED_CUH,
+            SWIGLU_CUH,
+            DISPATCH_CUH,
+        )
+        for path in all_sources:
             lines = len(path.read_text(encoding="utf-8").splitlines())
             self.assertLessEqual(lines, 380, f"{path.name}: {lines} lines > 380")
+
+    def test_geometry_only_no_model_or_internal_names(self) -> None:
+        for path in sorted(ALGO_DIR.rglob("*")):
+            if not path.is_file() or path.suffix not in {".c", ".cu", ".cuh", ".json"}:
+                continue
+            text = path.read_text(encoding="utf-8")
+            hits = _FORBIDDEN_NAME_RE.findall(text)
+            self.assertEqual(hits, [], f"{path.name} contains forbidden names: {hits}")
+
+    def test_dispatch_heuristic_wave_balancing(self) -> None:
+        def score_cfg(
+            n_tiles: int,
+            total_st: int,
+            m_rows: int,
+            m_blocks: int,
+            k_words: int,
+            sm_count: int,
+            bn_tiles: int,
+            split_k: int,
+        ) -> float:
+            if total_st < split_k or sm_count <= 0:
+                return -1.0
+            n_blocks = (n_tiles + bn_tiles - 1) // bn_tiles
+            ctas = n_blocks * m_blocks * split_k
+            waves = (ctas + sm_count - 1) // sm_count
+            wave_eff = ctas / (waves * sm_count)
+            weight_bytes = float(n_tiles) * total_st * 4.0 * k_words * 4.0
+            overhead = 0.0
+            launch_pen = 0.0
+            if split_k > 1:
+                partial_bytes = 2.0 * split_k * m_rows * (n_tiles * 16.0) * 4.0
+                overhead = partial_bytes / max(weight_bytes, 1.0)
+                if partial_bytes <= 2.0 * 1024.0 * 1024.0:
+                    overhead *= 0.35
+                launch_pen = 0.04 if weight_bytes < 8.0e6 else 0.015
+            bn_pen = 0.02 if bn_tiles == 2 else 0.0
+            return wave_eff / (1.0 + overhead + launch_pen + bn_pen)
+
+        def select_cfg(m_rows: int, n_dim: int, k_dim: int, mode: int, sm_count: int) -> tuple[int, int]:
+            if m_rows > 32:
+                return (4, 1)
+            n_tiles = n_dim >> 4
+            total_st = k_dim >> 6
+            k_words = 16 + 4 * mode
+            m_blocks = (m_rows + 31) // 32
+            best = (4, 1)
+            best_score = score_cfg(n_tiles, total_st, m_rows, m_blocks, k_words, sm_count, 4, 1)
+            for bn_tiles in (4, 2):
+                for split_k in (1, 2, 4):
+                    if bn_tiles == 4 and split_k == 1:
+                        continue
+                    score = score_cfg(n_tiles, total_st, m_rows, m_blocks, k_words, sm_count, bn_tiles, split_k)
+                    if score > best_score:
+                        best_score = score
+                        best = (bn_tiles, split_k)
+            return best
+
+        self.assertEqual(select_cfg(32, 8192, 6656, 2, 48), (4, 1))
+        self.assertEqual(select_cfg(32, 1024, 6656, 2, 48), (2, 4))
+        self.assertEqual(select_cfg(32, 6656, 8192, 2, 48), (2, 1))
+        self.assertEqual(select_cfg(32, 23552, 6656, 2, 48), (4, 1))
+        self.assertEqual(select_cfg(32, 6656, 23552, 2, 48), (2, 2))
+        self.assertEqual(select_cfg(64, 1024, 6656, 2, 48), (4, 1))
+        for n_dim, k_dim in BENCH_M32_FQ3_SHAPES:
+            for mode in (0, 1, 2):
+                bn_tiles, split_k = select_cfg(32, n_dim, k_dim, mode, 48)
+                self.assertIn(bn_tiles, (2, 4))
+                self.assertIn(split_k, (1, 2, 4))
+                self.assertLessEqual(split_k, k_dim >> 6)
 
     def test_launch_symbols_and_sync_check(self) -> None:
         entry = next(e for e in bench.discover_algorithms(ARENA_ROOT) if e["algo"] == "gemm/fitq_trellis_gemm")
@@ -420,6 +534,13 @@ class FitqTrellisContract(unittest.TestCase):
         self.assertRegex(txt, r'extern\s+"C"\s+void\s+fitq_trellis_gemm_bf16_cuda_launch\s*\(')
         self.assertRegex(txt, r'extern\s+"C"\s+cudaError_t\s+fitq_trellis_gemm_rot_cuda_launch\s*\(')
         self.assertRegex(txt, r'extern\s+"C"\s+cudaError_t\s+fitq_trellis_gemm_rot_bf16_cuda_launch\s*\(')
+        self.assertRegex(txt, r'extern\s+"C"\s+cudaError_t\s+fitq_trellis_gemm_swiglu_cuda_launch\s*\(')
+        self.assertRegex(txt, r'extern\s+"C"\s+cudaError_t\s+fitq_trellis_gemm_swiglu_bf16_cuda_launch\s*\(')
+        self.assertRegex(txt, r'extern\s+"C"\s+cudaError_t\s+fitq_trellis_gemm_swiglu_rot_cuda_launch\s*\(')
+        self.assertRegex(txt, r'extern\s+"C"\s+cudaError_t\s+fitq_trellis_gemm_swiglu_rot_bf16_cuda_launch\s*\(')
+        self.assertRegex(txt, r'extern\s+"C"\s+cudaError_t\s+fitq_trellis_gemm_splitk_cuda_launch\s*\(')
+        self.assertRegex(txt, r'extern\s+"C"\s+cudaError_t\s+fitq_trellis_prep_x_rot_cuda_launch\s*\(')
+        self.assertRegex(txt, r'extern\s+"C"\s+cudaError_t\s+fitq_trellis_ensure_workspace_cuda_launch\s*\(')
         self.assertIn("cudaGetLastError()", txt)
         report = bench.run_sync_check(ARENA_ROOT)
         self.assertTrue(report["ok"], f"sync-check errors: {report['errors']}")
@@ -434,6 +555,7 @@ class FitqTrellisContract(unittest.TestCase):
             "constexpr cudaError_t cudaSuccess = 0;\n"
             "constexpr cudaError_t cudaErrorInvalidValue = 1;\n"
             "constexpr cudaError_t cudaErrorMemoryAllocation = 2;\n"
+            "constexpr int cudaDevAttrMultiProcessorCount = 16;\n"
             "struct dim3 { unsigned x, y, z; dim3(unsigned x_=1, unsigned y_=1, unsigned z_=1): x(x_), y(y_), z(z_) {} };\n"
             "struct float2 { float x, y; }; struct float4 { float x, y, z, w; };\n"
             "struct uint2 { unsigned x, y; }; struct uint4 { unsigned x, y, z, w; };\n"
@@ -451,6 +573,8 @@ class FitqTrellisContract(unittest.TestCase):
             "template <typename T> inline cudaError_t cudaMalloc(T** p, size_t) { *p = nullptr; return cudaSuccess; }\n"
             "inline cudaError_t cudaFree(void*) { return cudaSuccess; }\n"
             "inline cudaError_t cudaGetLastError() { return cudaSuccess; }\n"
+            "inline cudaError_t cudaGetDevice(int* dev) { *dev = 0; return cudaSuccess; }\n"
+            "inline cudaError_t cudaDeviceGetAttribute(int* val, int, int) { *val = 48; return cudaSuccess; }\n"
         )
         fp16_stub = (
             "#pragma once\n#include <stdint.h>\n#include <cuda_runtime.h>\n"
@@ -469,6 +593,8 @@ class FitqTrellisContract(unittest.TestCase):
             (tp / "cuda_runtime.h").write_text(cuda_stub, encoding="utf-8")
             (tp / "cuda_fp16.h").write_text(fp16_stub, encoding="utf-8")
             (tp / "cuda_bf16.h").write_text(bf16_stub, encoding="utf-8")
+            disp_src = re.sub(r"<<<[^>]+>>>", "", DISPATCH_CUH.read_text(encoding="utf-8"))
+            (tp / "fitq_dispatch.cuh").write_text(disp_src, encoding="utf-8")
             src = re.sub(r"<<<[^>]+>>>", "", KERNEL_CU.read_text(encoding="utf-8"))
             syntax_cpp = tp / "champion_syntax.cpp"
             syntax_cpp.write_text(src, encoding="utf-8")
@@ -521,6 +647,42 @@ class FitqTrellisSm121(unittest.TestCase):
                 ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p,
             ]
             fn.restype = ctypes.c_int
+        for sym in ("fitq_trellis_gemm_swiglu_cuda_launch", "fitq_trellis_gemm_swiglu_bf16_cuda_launch"):
+            fn = getattr(cls.gpu, sym)
+            fn.argtypes = [
+                ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int,
+                ctypes.c_float, ctypes.c_float,
+                ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p,
+                ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p,
+            ]
+            fn.restype = ctypes.c_int
+        for sym in ("fitq_trellis_gemm_swiglu_rot_cuda_launch", "fitq_trellis_gemm_swiglu_rot_bf16_cuda_launch"):
+            fn = getattr(cls.gpu, sym)
+            fn.argtypes = [
+                ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int,
+                ctypes.c_float, ctypes.c_float, ctypes.c_int,
+                ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p,
+                ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p,
+                ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p,
+            ]
+            fn.restype = ctypes.c_int
+        cls.gpu.fitq_trellis_gemm_splitk_cuda_launch.argtypes = [
+            ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_float,
+            ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int,
+            ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p,
+            ctypes.c_void_p, ctypes.c_void_p, ctypes.c_int, ctypes.c_void_p,
+        ]
+        cls.gpu.fitq_trellis_gemm_splitk_cuda_launch.restype = ctypes.c_int
+        cls.gpu.fitq_trellis_prep_x_rot_cuda_launch.argtypes = [
+            ctypes.c_int, ctypes.c_int, ctypes.c_int,
+            ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p,
+            ctypes.c_void_p, ctypes.c_void_p, ctypes.c_int, ctypes.c_void_p,
+        ]
+        cls.gpu.fitq_trellis_prep_x_rot_cuda_launch.restype = ctypes.c_int
+        cls.gpu.fitq_trellis_ensure_workspace_cuda_launch.argtypes = [
+            ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int,
+        ]
+        cls.gpu.fitq_trellis_ensure_workspace_cuda_launch.restype = ctypes.c_int
         cls.cpu.fitq_trellis_gemm_run.argtypes = [
             ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_float,
             ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p,
@@ -726,6 +888,363 @@ class FitqTrellisSm121(unittest.TestCase):
         self._run_rot_case(1, 256, 512, 1, MODES[1][6], 128, use_scale=True, use_signs=True, bf16=False)
         elapsed_ms = (time.perf_counter() - start) * 1000.0
         self.assertGreater(elapsed_ms, 0.0)
+
+    def test_splitk_parity_all_modes(self) -> None:
+        tol = SPEC["tolerances"]
+        self.assertEqual(self.gpu.fitq_trellis_ensure_workspace_cuda_launch(32, 256, 512, 4), 0)
+        for mode, name, _, _, _, _, unit in MODES:
+            for m, is_rot, bf16 in ((32, False, False), (32, True, False), (19, True, False), (19, True, True)):
+                rng = np.random.default_rng(11200 + mode * 37 + m * 5 + int(is_rot) * 11 + int(bf16) * 3)
+                n, k = 256, 512
+                streams = _det_streams(mode, n, k, 11300 + mode * 19 + m)
+                s_row = rng.uniform(0.02, 0.25, size=n).astype(np.float32)
+                in_scale = rng.uniform(0.25, 4.0, size=k).astype(np.float32) if is_rot else None
+                signs = rng.choice(np.array([-1.0, 1.0], dtype=np.float32), size=k) if is_rot else None
+                x = rng.uniform(-1.0, 1.0, size=(m, k)).astype(np.float32)
+                ref = np.zeros(m * n, dtype=np.float32)
+                if is_rot:
+                    self.assertEqual(
+                        self.cpu.fitq_trellis_gemm_rot_run(
+                            m, n, k, mode, ctypes.c_float(unit), 128,
+                            streams.ctypes.data, s_row.ctypes.data,
+                            in_scale.ctypes.data if in_scale is not None else None,
+                            signs.ctypes.data if signs is not None else None,
+                            x.ctypes.data, ref.ctypes.data,
+                        ),
+                        0,
+                    )
+                else:
+                    self.cpu.fitq_trellis_gemm_run(
+                        m, n, k, mode, ctypes.c_float(unit),
+                        streams.ctypes.data, s_row.ctypes.data, x.ctypes.data, ref.ctypes.data,
+                    )
+                out_bytes = m * n * (2 if bf16 else 4)
+                streams_buf = cuda_harness.DeviceBuf(self.cudart, streams.nbytes)
+                s_row_buf = cuda_harness.DeviceBuf(self.cudart, s_row.nbytes)
+                scale_buf = cuda_harness.DeviceBuf(self.cudart, in_scale.nbytes) if in_scale is not None else None
+                signs_buf = cuda_harness.DeviceBuf(self.cudart, signs.nbytes) if signs is not None else None
+                x_buf = cuda_harness.DeviceBuf(self.cudart, x.nbytes)
+                out_buf = cuda_harness.DeviceBuf(self.cudart, out_bytes)
+                try:
+                    streams_buf.copy_from_bytes(streams.tobytes())
+                    s_row_buf.copy_from_bytes(s_row.tobytes())
+                    if scale_buf is not None and in_scale is not None:
+                        scale_buf.copy_from_bytes(in_scale.tobytes())
+                    if signs_buf is not None and signs is not None:
+                        signs_buf.copy_from_bytes(signs.tobytes())
+                    x_buf.copy_from_bytes(x.tobytes())
+                    unsplit = None
+                    cfgs = ((4, 1), (2, 1), (4, 2), (2, 2), (4, 4), (2, 4)) if (m == 32 and not is_rot) else ((4, 1), (2, 2), (4, 4), (2, 4))
+                    for bn_tiles, split_k in cfgs:
+                        with self.subTest(mode=name, M=m, rot=is_rot, bf16=bf16, bn_tiles=bn_tiles, split_k=split_k):
+                            rc = self.gpu.fitq_trellis_gemm_splitk_cuda_launch(
+                                m, n, k, mode, ctypes.c_float(unit), bn_tiles, split_k, int(is_rot), 128,
+                                streams_buf.ptr, s_row_buf.ptr,
+                                scale_buf.ptr if scale_buf is not None else None,
+                                signs_buf.ptr if signs_buf is not None else None,
+                                x_buf.ptr, out_buf.ptr, int(bf16), None,
+                            )
+                            self.assertEqual(rc, 0, f"splitk launch failed: rc={rc}")
+                            self.assertEqual(self.cudart.cudaDeviceSynchronize(), 0, "CUDA sync failed")
+                            raw = out_buf.copy_to_bytes(out_bytes)
+                            got = _bf16_to_f32(np.frombuffer(raw, dtype=np.uint16).copy()) if bf16 else np.frombuffer(raw, dtype=np.float32).copy()
+                            rel_l2 = float(np.linalg.norm(got - ref) / max(np.linalg.norm(ref), 1e-12))
+                            if bf16:
+                                self.assertLessEqual(rel_l2, 0.015)
+                            else:
+                                max_abs = float(np.max(np.abs(got - ref)))
+                                self.assertLessEqual(max_abs, max(tol["max_abs_err"], 1e-2))
+                                self.assertLessEqual(rel_l2, tol["rel_l2"])
+                                if unsplit is None:
+                                    unsplit = got
+                                else:
+                                    self.assertLessEqual(float(np.max(np.abs(got - unsplit))), 1e-2)
+                finally:
+                    out_buf.close()
+                    x_buf.close()
+                    if signs_buf is not None:
+                        signs_buf.close()
+                    if scale_buf is not None:
+                        scale_buf.close()
+                    s_row_buf.close()
+                    streams_buf.close()
+
+    def test_prep_x_rot_tiled_parity(self) -> None:
+        for m, k, block_size in ((32, 128, 128), (32, 512, 64), (32, 1024, 128), (32, 1280, 128), (32, 6656, 128)):
+            with self.subTest(M=m, K=k, B=block_size):
+                rng = np.random.default_rng(12100 + k + m)
+                x = rng.uniform(-1.0, 1.0, size=(m, k)).astype(np.float32)
+                in_scale = rng.uniform(0.25, 4.0, size=k).astype(np.float32)
+                signs = rng.choice(np.array([-1.0, 1.0], dtype=np.float32), size=k)
+                x_buf = cuda_harness.DeviceBuf(self.cudart, x.nbytes)
+                scale_buf = cuda_harness.DeviceBuf(self.cudart, in_scale.nbytes)
+                signs_buf = cuda_harness.DeviceBuf(self.cudart, signs.nbytes)
+                xh_ref = cuda_harness.DeviceBuf(self.cudart, m * k * 2)
+                xh_til = cuda_harness.DeviceBuf(self.cudart, m * k * 2)
+                sx_ref = cuda_harness.DeviceBuf(self.cudart, m * 4)
+                sx_til = cuda_harness.DeviceBuf(self.cudart, m * 4)
+                try:
+                    x_buf.copy_from_bytes(x.tobytes())
+                    scale_buf.copy_from_bytes(in_scale.tobytes())
+                    signs_buf.copy_from_bytes(signs.tobytes())
+                    rc0 = self.gpu.fitq_trellis_prep_x_rot_cuda_launch(
+                        m, k, block_size, scale_buf.ptr, signs_buf.ptr, x_buf.ptr, xh_ref.ptr, sx_ref.ptr, 0, None
+                    )
+                    rc1 = self.gpu.fitq_trellis_prep_x_rot_cuda_launch(
+                        m, k, block_size, scale_buf.ptr, signs_buf.ptr, x_buf.ptr, xh_til.ptr, sx_til.ptr, 1, None
+                    )
+                    self.assertEqual(rc0, 0)
+                    self.assertEqual(rc1, 0)
+                    self.assertEqual(self.cudart.cudaDeviceSynchronize(), 0)
+                    xh0 = np.frombuffer(xh_ref.copy_to_bytes(m * k * 2), dtype=np.uint16).copy()
+                    xh1 = np.frombuffer(xh_til.copy_to_bytes(m * k * 2), dtype=np.uint16).copy()
+                    sx0 = np.frombuffer(sx_ref.copy_to_bytes(m * 4), dtype=np.float32).copy()
+                    sx1 = np.frombuffer(sx_til.copy_to_bytes(m * 4), dtype=np.float32).copy()
+                    self.assertTrue(np.array_equal(xh0, xh1), "x_h mismatch between tiled and baseline prep_x_rot")
+                    self.assertLessEqual(float(np.max(np.abs(sx0 - sx1))), 1e-3)
+                finally:
+                    sx_til.close()
+                    sx_ref.close()
+                    xh_til.close()
+                    xh_ref.close()
+                    signs_buf.close()
+                    scale_buf.close()
+                    x_buf.close()
+
+    def _run_swiglu_case(
+        self,
+        m: int,
+        n: int,
+        k: int,
+        mode: int,
+        unit_g: float,
+        unit_u: float,
+        *,
+        rotated: bool,
+        distinct_rot: bool = False,
+        block_size: int = 128,
+        bf16: bool = False,
+    ) -> tuple[np.ndarray, np.ndarray]:
+        rng = np.random.default_rng(13100 + mode * 43 + m * 11 + n + k + int(rotated) + int(distinct_rot) * 7)
+        streams_g = _det_streams(mode, n, k, 13200 + mode * 17 + m + n)
+        streams_u = _det_streams(mode, n, k, 13300 + mode * 23 + m + n)
+        s_row_g = rng.uniform(0.02, 0.25, size=n).astype(np.float32)
+        s_row_u = rng.uniform(0.02, 0.25, size=n).astype(np.float32)
+        in_scale_g = rng.uniform(0.25, 4.0, size=k).astype(np.float32) if rotated else None
+        signs_g = rng.choice(np.array([-1.0, 1.0], dtype=np.float32), size=k) if rotated else None
+        in_scale_u = rng.uniform(0.25, 4.0, size=k).astype(np.float32) if (rotated and distinct_rot) else in_scale_g
+        signs_u = rng.choice(np.array([-1.0, 1.0], dtype=np.float32), size=k) if (rotated and distinct_rot) else signs_g
+        x = rng.uniform(-1.0, 1.0, size=(m, k)).astype(np.float32)
+        out_bytes = m * n * (2 if bf16 else 4)
+        sg_buf = cuda_harness.DeviceBuf(self.cudart, streams_g.nbytes)
+        su_buf = cuda_harness.DeviceBuf(self.cudart, streams_u.nbytes)
+        rg_buf = cuda_harness.DeviceBuf(self.cudart, s_row_g.nbytes)
+        ru_buf = cuda_harness.DeviceBuf(self.cudart, s_row_u.nbytes)
+        x_buf = cuda_harness.DeviceBuf(self.cudart, x.nbytes)
+        scale_g_buf = cuda_harness.DeviceBuf(self.cudart, in_scale_g.nbytes) if in_scale_g is not None else None
+        signs_g_buf = cuda_harness.DeviceBuf(self.cudart, signs_g.nbytes) if signs_g is not None else None
+        scale_u_buf = cuda_harness.DeviceBuf(self.cudart, in_scale_u.nbytes) if (distinct_rot and in_scale_u is not None) else scale_g_buf
+        signs_u_buf = cuda_harness.DeviceBuf(self.cudart, signs_u.nbytes) if (distinct_rot and signs_u is not None) else signs_g_buf
+        out_buf = cuda_harness.DeviceBuf(self.cudart, out_bytes)
+        try:
+            sg_buf.copy_from_bytes(streams_g.tobytes())
+            su_buf.copy_from_bytes(streams_u.tobytes())
+            rg_buf.copy_from_bytes(s_row_g.tobytes())
+            ru_buf.copy_from_bytes(s_row_u.tobytes())
+            x_buf.copy_from_bytes(x.tobytes())
+            if scale_g_buf is not None and in_scale_g is not None:
+                scale_g_buf.copy_from_bytes(in_scale_g.tobytes())
+            if signs_g_buf is not None and signs_g is not None:
+                signs_g_buf.copy_from_bytes(signs_g.tobytes())
+            if distinct_rot and scale_u_buf is not None and in_scale_u is not None:
+                scale_u_buf.copy_from_bytes(in_scale_u.tobytes())
+            if distinct_rot and signs_u_buf is not None and signs_u is not None:
+                signs_u_buf.copy_from_bytes(signs_u.tobytes())
+            if rotated:
+                fn = self.gpu.fitq_trellis_gemm_swiglu_rot_bf16_cuda_launch if bf16 else self.gpu.fitq_trellis_gemm_swiglu_rot_cuda_launch
+                rc = fn(
+                    m, n, k, mode, ctypes.c_float(unit_g), ctypes.c_float(unit_u), block_size,
+                    sg_buf.ptr, su_buf.ptr, rg_buf.ptr, ru_buf.ptr,
+                    scale_g_buf.ptr if scale_g_buf is not None else None,
+                    signs_g_buf.ptr if signs_g_buf is not None else None,
+                    scale_u_buf.ptr if scale_u_buf is not None else None,
+                    signs_u_buf.ptr if signs_u_buf is not None else None,
+                    x_buf.ptr, out_buf.ptr, None,
+                )
+            else:
+                fn = self.gpu.fitq_trellis_gemm_swiglu_bf16_cuda_launch if bf16 else self.gpu.fitq_trellis_gemm_swiglu_cuda_launch
+                rc = fn(
+                    m, n, k, mode, ctypes.c_float(unit_g), ctypes.c_float(unit_u),
+                    sg_buf.ptr, su_buf.ptr, rg_buf.ptr, ru_buf.ptr,
+                    x_buf.ptr, out_buf.ptr, None,
+                )
+            self.assertEqual(rc, 0, f"swiglu launch failed: rc={rc}")
+            self.assertEqual(self.cudart.cudaDeviceSynchronize(), 0, "CUDA sync failed")
+            raw = out_buf.copy_to_bytes(out_bytes)
+        finally:
+            out_buf.close()
+            if distinct_rot and signs_u_buf is not None:
+                signs_u_buf.close()
+            if distinct_rot and scale_u_buf is not None:
+                scale_u_buf.close()
+            if signs_g_buf is not None:
+                signs_g_buf.close()
+            if scale_g_buf is not None:
+                scale_g_buf.close()
+            x_buf.close()
+            ru_buf.close()
+            rg_buf.close()
+            su_buf.close()
+            sg_buf.close()
+        got = _bf16_to_f32(np.frombuffer(raw, dtype=np.uint16).copy()) if bf16 else np.frombuffer(raw, dtype=np.float32).copy()
+        ref_g = np.zeros(m * n, dtype=np.float32)
+        ref_u = np.zeros(m * n, dtype=np.float32)
+        if rotated:
+            self.assertEqual(
+                self.cpu.fitq_trellis_gemm_rot_run(
+                    m, n, k, mode, ctypes.c_float(unit_g), block_size,
+                    streams_g.ctypes.data, s_row_g.ctypes.data,
+                    in_scale_g.ctypes.data if in_scale_g is not None else None,
+                    signs_g.ctypes.data if signs_g is not None else None,
+                    x.ctypes.data, ref_g.ctypes.data,
+                ),
+                0,
+            )
+            self.assertEqual(
+                self.cpu.fitq_trellis_gemm_rot_run(
+                    m, n, k, mode, ctypes.c_float(unit_u), block_size,
+                    streams_u.ctypes.data, s_row_u.ctypes.data,
+                    in_scale_u.ctypes.data if in_scale_u is not None else None,
+                    signs_u.ctypes.data if signs_u is not None else None,
+                    x.ctypes.data, ref_u.ctypes.data,
+                ),
+                0,
+            )
+        else:
+            self.cpu.fitq_trellis_gemm_run(
+                m, n, k, mode, ctypes.c_float(unit_g),
+                streams_g.ctypes.data, s_row_g.ctypes.data, x.ctypes.data, ref_g.ctypes.data,
+            )
+            self.cpu.fitq_trellis_gemm_run(
+                m, n, k, mode, ctypes.c_float(unit_u),
+                streams_u.ctypes.data, s_row_u.ctypes.data, x.ctypes.data, ref_u.ctypes.data,
+            )
+        ref = (ref_g / (1.0 + np.exp(-np.clip(ref_g, -88.0, 88.0)))) * ref_u
+        return got, ref.astype(np.float32)
+
+    def test_fused_swiglu_parity_fp32_and_bf16(self) -> None:
+        for mode, name, _, _, _, _, unit in MODES:
+            unit_u = unit * 0.85
+            for m, n, k, rotated, distinct_rot in (
+                (1, 128, 256, False, False),
+                (1, 128, 256, True, False),
+                (8, 64, 48, True, False),
+                (32, 128, 256, False, False),
+                (32, 256, 512, True, False),
+                (32, 256, 512, True, True),
+                (33, 80, 256, True, False),
+                (64, 256, 512, True, False),
+            ):
+                with self.subTest(mode=name, M=m, N=n, K=k, rot=rotated, distinct_rot=distinct_rot):
+                    got, ref = self._run_swiglu_case(
+                        m, n, k, mode, unit, unit_u, rotated=rotated, distinct_rot=distinct_rot, bf16=False
+                    )
+                    max_abs = float(np.max(np.abs(got - ref)))
+                    rel_l2 = float(np.linalg.norm(got - ref) / max(np.linalg.norm(ref), 1e-12))
+                    # silu(gate) * up amplifies FP16 Tensor-Core rounding with K and output scale.
+                    self.assertLessEqual(max_abs, 0.03, f"max_abs={max_abs}")
+                    self.assertLessEqual(rel_l2, 0.02, f"rel_l2={rel_l2}")
+            with self.subTest(mode=name, bf16=True):
+                got, ref = self._run_swiglu_case(32, 128, 256, mode, unit, unit_u, rotated=True, bf16=True)
+                rel_l2 = float(np.linalg.norm(got - ref) / max(np.linalg.norm(ref), 1e-12))
+                self.assertLessEqual(rel_l2, 0.02)
+
+
+def benchmark_m32_fq3_shapes(
+    *,
+    warmup: int = 10,
+    iters: int = 50,
+    batch_m: int = 32,
+) -> list[dict[str, float | int | str]]:
+    """Optional SM121a timing helper labeled purely by (N, K) geometry for mode 2 (fq3)."""
+    if cuda_harness.find_nvcc() is None or not cuda_harness.has_sm121_gpu():
+        raise RuntimeError("SM121a device and nvcc are required")
+    mode = 2
+    unit = MODES[mode][6]
+    words = 16 + 4 * mode
+    results: list[dict[str, float | int | str]] = []
+    with tempfile.TemporaryDirectory() as tmp:
+        so_path = Path(tmp) / "fitq_bench.so"
+        built = cuda_harness.compile_shared_so(KERNEL_CU, so_path, arch="sm_121a", strict_ptx=True)
+        if built["spills_bytes"] != 0:
+            raise RuntimeError(f"PTX spills detected: {built['spills_bytes']}")
+        gpu = ctypes.CDLL(str(so_path))
+        cudart = cuda_harness.load_cudart()
+        rot_fn = gpu.fitq_trellis_gemm_rot_cuda_launch
+        rot_fn.argtypes = [
+            ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_float, ctypes.c_int,
+            ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p,
+            ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p,
+        ]
+        rot_fn.restype = ctypes.c_int
+        swiglu_fn = gpu.fitq_trellis_gemm_swiglu_rot_cuda_launch
+        swiglu_fn.argtypes = [
+            ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int,
+            ctypes.c_float, ctypes.c_float, ctypes.c_int,
+            ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p,
+            ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p,
+            ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p,
+        ]
+        swiglu_fn.restype = ctypes.c_int
+        import time
+
+        for n_dim, k_dim in BENCH_M32_FQ3_SHAPES:
+            rng = np.random.default_rng(14000 + n_dim + k_dim)
+            streams = _det_streams(mode, n_dim, k_dim, 14100 + n_dim)
+            s_row = rng.uniform(0.02, 0.25, size=n_dim).astype(np.float32)
+            in_scale = rng.uniform(0.25, 4.0, size=k_dim).astype(np.float32)
+            signs = rng.choice(np.array([-1.0, 1.0], dtype=np.float32), size=k_dim)
+            x = rng.uniform(-1.0, 1.0, size=(batch_m, k_dim)).astype(np.float32)
+            sb = cuda_harness.DeviceBuf(cudart, streams.nbytes)
+            rb = cuda_harness.DeviceBuf(cudart, s_row.nbytes)
+            ib = cuda_harness.DeviceBuf(cudart, in_scale.nbytes)
+            gb = cuda_harness.DeviceBuf(cudart, signs.nbytes)
+            xb = cuda_harness.DeviceBuf(cudart, x.nbytes)
+            ob = cuda_harness.DeviceBuf(cudart, batch_m * n_dim * 4)
+            try:
+                sb.copy_from_bytes(streams.tobytes())
+                rb.copy_from_bytes(s_row.tobytes())
+                ib.copy_from_bytes(in_scale.tobytes())
+                gb.copy_from_bytes(signs.tobytes())
+                xb.copy_from_bytes(x.tobytes())
+                for _ in range(warmup):
+                    rot_fn(batch_m, n_dim, k_dim, mode, ctypes.c_float(unit), 128, sb.ptr, rb.ptr, ib.ptr, gb.ptr, xb.ptr, ob.ptr, None)
+                cudart.cudaDeviceSynchronize()
+                t0 = time.perf_counter()
+                for _ in range(iters):
+                    rot_fn(batch_m, n_dim, k_dim, mode, ctypes.c_float(unit), 128, sb.ptr, rb.ptr, ib.ptr, gb.ptr, xb.ptr, ob.ptr, None)
+                cudart.cudaDeviceSynchronize()
+                sec = (time.perf_counter() - t0) / max(iters, 1)
+                weight_bytes = (n_dim // 16) * (k_dim // 16) * words * 4
+                results.append({"shape": f"M={batch_m},N={n_dim},K={k_dim}", "N": n_dim, "K": k_dim, "us": sec * 1e6, "gbps": weight_bytes / sec / 1e9})
+                if (n_dim, k_dim) == (23552, 6656):
+                    for _ in range(warmup):
+                        swiglu_fn(batch_m, n_dim, k_dim, mode, ctypes.c_float(unit), ctypes.c_float(unit), 128, sb.ptr, sb.ptr, rb.ptr, rb.ptr, ib.ptr, gb.ptr, ib.ptr, gb.ptr, xb.ptr, ob.ptr, None)
+                    cudart.cudaDeviceSynchronize()
+                    t0 = time.perf_counter()
+                    for _ in range(iters):
+                        swiglu_fn(batch_m, n_dim, k_dim, mode, ctypes.c_float(unit), ctypes.c_float(unit), 128, sb.ptr, sb.ptr, rb.ptr, rb.ptr, ib.ptr, gb.ptr, ib.ptr, gb.ptr, xb.ptr, ob.ptr, None)
+                    cudart.cudaDeviceSynchronize()
+                    sec_sw = (time.perf_counter() - t0) / max(iters, 1)
+                    results.append({"shape": f"swiglu:M={batch_m},N={n_dim},K={k_dim}", "N": n_dim, "K": k_dim, "us": sec_sw * 1e6, "gbps": (2 * weight_bytes) / sec_sw / 1e9})
+            finally:
+                ob.close()
+                xb.close()
+                gb.close()
+                ib.close()
+                rb.close()
+                sb.close()
+    return results
 
 
 if __name__ == "__main__":

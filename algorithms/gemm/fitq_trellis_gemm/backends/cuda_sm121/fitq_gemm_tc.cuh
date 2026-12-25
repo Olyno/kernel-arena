@@ -8,7 +8,7 @@
 namespace fitq2 {
 
 template <int MODE, int BM_TILES, int BN_TILES, int STAGES, int SPLIT_K, typename OutT>
-__global__ void __launch_bounds__(BN_TILES * 32, (BM_TILES <= 2) ? 4 : 2)
+__global__ void __launch_bounds__(BN_TILES * 32, (BM_TILES <= 2) ? ((BN_TILES <= 2) ? 6 : 4) : 2)
 fitq_gemm_tc_kernel(
     const int M,
     const int N,
@@ -165,8 +165,12 @@ fitq_gemm_tc_kernel(
     for (int ni = 0; ni < 2; ++ni) {
         const int col0 = col_base + ni * 8;
         const int col1 = col0 + 1;
-        const float sc0 = (col0 < N) ? (unit * __ldg(s_row + col0)) : 0.0f;
-        const float sc1 = (col1 < N) ? (unit * __ldg(s_row + col1)) : 0.0f;
+        float sc0 = 0.0f;
+        float sc1 = 0.0f;
+        if constexpr (SPLIT_K == 1) {
+            sc0 = (col0 < N) ? (unit * __ldg(s_row + col0)) : 0.0f;
+            sc1 = (col1 < N) ? (unit * __ldg(s_row + col1)) : 0.0f;
+        }
 
         #pragma unroll
         for (int mt = 0; mt < BM_TILES; ++mt) {
@@ -198,6 +202,36 @@ fitq_gemm_tc_kernel(
             }
         }
     }
+}
+
+// Deterministic SPLIT_K reduction and factored-centre row-scale epilogue (no atomics).
+template <int MODE, int SPLIT_K, typename OutT>
+__global__ void __launch_bounds__(256)
+fitq_splitk_reduce_kernel(
+    const int M,
+    const int N,
+    const float unit,
+    const float* __restrict__ s_row,
+    const float* __restrict__ sum_x,
+    const float* __restrict__ partial_out,
+    OutT* __restrict__ out
+) {
+    const int col = static_cast<int>(blockIdx.x) * 256 + static_cast<int>(threadIdx.x);
+    const int row = static_cast<int>(blockIdx.y);
+    if (col >= N || row >= M) return;
+
+    const size_t total = static_cast<size_t>(M) * static_cast<size_t>(N);
+    const size_t idx = static_cast<size_t>(row) * static_cast<size_t>(N) + static_cast<size_t>(col);
+    float acc = partial_out[idx];
+
+    #pragma unroll
+    for (int kz = 1; kz < SPLIT_K; ++kz) {
+        acc += partial_out[static_cast<size_t>(kz) * total + idx];
+    }
+
+    const float sx = (1024.0f + ModeCfg<MODE>::kCentre) * __ldg(sum_x + row);
+    const float sc = unit * __ldg(s_row + col);
+    store_out(out, idx, (acc - sx) * sc);
 }
 
 }  // namespace fitq2
