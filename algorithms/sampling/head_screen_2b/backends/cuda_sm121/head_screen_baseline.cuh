@@ -78,7 +78,7 @@ __global__ void __launch_bounds__(kHsThreads, MIN_BLK) hs_nvfp4_full_f32_k(
 }
 
 // Fast LUT-accelerated BF16 Tensor-Core NVFP4 baseline (exact E2M1*E4M3 weights).
-template <int NT>
+template <int NT, bool MASKED = false>
 __global__ void __launch_bounds__(128, 3) hs_nvfp4_full_tc_k(
     const int M,
     const int V,
@@ -87,8 +87,14 @@ __global__ void __launch_bounds__(128, 3) hs_nvfp4_full_tc_k(
     const __nv_bfloat16* __restrict__ bx,
     const uint8_t* __restrict__ w_packed,
     const uint8_t* __restrict__ w_scales,
+    const uint8_t* __restrict__ fb_flags,
+    const int32_t* __restrict__ fb_count,
     float* __restrict__ scores_f32
 ) {
+    if constexpr (MASKED) {
+        if (fb_count != nullptr && fb_count[0] == 0) return;
+    }
+
     // 4 warps/CTA, 16 vocab rows/warp = 64 vocab rows/CTA, K_SLAB = 64 (32B sector per row).
     constexpr int kWarps = 4;
     constexpr int kKSlab = 64;
@@ -103,6 +109,24 @@ __global__ void __launch_bounds__(128, 3) hs_nvfp4_full_tc_k(
     const int gid = lane >> 2;
     const int t4 = lane & 3;
     const int v_blk = static_cast<int>(blockIdx.x) * (kWarps * 16) + wid * 16;
+
+    uint32_t active_nt_mask = (1u << NT) - 1u;
+    if constexpr (MASKED) {
+        if (fb_flags != nullptr) {
+            active_nt_mask = 0u;
+#pragma unroll
+            for (int nt = 0; nt < NT; ++nt) {
+                int any = 0;
+#pragma unroll
+                for (int r = 0; r < 8; ++r) {
+                    const int m_row = nt * 8 + r;
+                    if (m_row < M && fb_flags[m_row] != 0u) any = 1;
+                }
+                if (any) active_nt_mask |= (1u << nt);
+            }
+            if (active_nt_mask == 0u) return;
+        }
+    }
 
     for (int i = tid; i < 256; i += 128) {
         const float lo = hs_e2m1_to_f32(static_cast<uint32_t>(i) & 0x0Fu);
@@ -132,7 +156,13 @@ __global__ void __launch_bounds__(128, 3) hs_nvfp4_full_tc_k(
         for (int idx = tid; idx < total_u32; idx += 128) {
             const int mr = idx >> 5;
             const int kc = idx & 31;
-            s_bx[mr][kc] = __ldg(bx_u32 + static_cast<size_t>(mr) * K_u32 + k0_u32 + kc);
+            if constexpr (MASKED) {
+                if (fb_flags == nullptr || fb_flags[mr] != 0u) {
+                    s_bx[mr][kc] = __ldg(bx_u32 + static_cast<size_t>(mr) * K_u32 + k0_u32 + kc);
+                }
+            } else {
+                s_bx[mr][kc] = __ldg(bx_u32 + static_cast<size_t>(mr) * K_u32 + k0_u32 + kc);
+            }
         }
 
         const int r_ld = lane >> 1;
@@ -173,6 +203,9 @@ __global__ void __launch_bounds__(128, 3) hs_nvfp4_full_tc_k(
             const int kx = ks * 8 + t4;
 #pragma unroll
             for (int nt = 0; nt < NT; ++nt) {
+                if constexpr (MASKED) {
+                    if ((active_nt_mask & (1u << nt)) == 0u) continue;
+                }
                 const int m_row = nt * 8 + gid;
                 uint32_t b_frag[2] = {0u, 0u};
                 if (m_row < M) {
@@ -189,12 +222,17 @@ __global__ void __launch_bounds__(128, 3) hs_nvfp4_full_tc_k(
     const int vr1 = v_blk + gid + 8;
 #pragma unroll
     for (int nt = 0; nt < NT; ++nt) {
+        if constexpr (MASKED) {
+            if ((active_nt_mask & (1u << nt)) == 0u) continue;
+        }
         const int mc0 = nt * 8 + t4 * 2;
         const int mc1 = mc0 + 1;
-        if (vr0 < V && mc0 < M) scores_f32[static_cast<size_t>(mc0) * V + vr0] = acc[nt][0];
-        if (vr0 < V && mc1 < M) scores_f32[static_cast<size_t>(mc1) * V + vr0] = acc[nt][1];
-        if (vr1 < V && mc0 < M) scores_f32[static_cast<size_t>(mc0) * V + vr1] = acc[nt][2];
-        if (vr1 < V && mc1 < M) scores_f32[static_cast<size_t>(mc1) * V + vr1] = acc[nt][3];
+        const bool m0_on = (mc0 < M) && (!MASKED || fb_flags == nullptr || fb_flags[mc0] != 0u);
+        const bool m1_on = (mc1 < M) && (!MASKED || fb_flags == nullptr || fb_flags[mc1] != 0u);
+        if (vr0 < V && m0_on) scores_f32[static_cast<size_t>(mc0) * V + vr0] = acc[nt][0];
+        if (vr0 < V && m1_on) scores_f32[static_cast<size_t>(mc1) * V + vr0] = acc[nt][1];
+        if (vr1 < V && m0_on) scores_f32[static_cast<size_t>(mc0) * V + vr1] = acc[nt][2];
+        if (vr1 < V && m1_on) scores_f32[static_cast<size_t>(mc1) * V + vr1] = acc[nt][3];
     }
 }
 

@@ -28,6 +28,10 @@ CUDA_FILES = (
     CUDA_DIR / "head_screen_baseline.cuh",
     CUDA_DIR / "head_screen_kernels.cuh",
     CUDA_DIR / "head_screen_stages.cuh",
+    CUDA_DIR / "head_screen_v2_select.cuh",
+    CUDA_DIR / "head_screen_v2_m1.cuh",
+    CUDA_DIR / "head_screen_v2.cuh",
+    CUDA_DIR / "head_screen_v2_launch.cuh",
 )
 
 E2M1_POS = np.array([0.0, 0.5, 1.0, 1.5, 2.0, 3.0, 4.0, 6.0], dtype=np.float32)
@@ -194,7 +198,7 @@ class TestCpuOracle(unittest.TestCase):
                 ref_ids.ctypes.data_as(ip),
                 ref_vals.ctypes.data_as(fp),
             )
-            for cert_mode in (3, 4):
+            for cert_mode in (3, 4, 5):
                 got_ids = np.zeros((M, k_res), dtype=np.int32)
                 got_vals = np.zeros((M, k_res), dtype=np.float32)
                 lib.head_screen_2b_run(
@@ -211,8 +215,12 @@ class TestCpuOracle(unittest.TestCase):
                     got_ids.ctypes.data_as(ip),
                     got_vals.ctypes.data_as(fp),
                 )
-                self.assertTrue(np.array_equal(got_ids, ref_ids), f"mode={cert_mode} dist={dist}")
-                self.assertTrue(np.allclose(got_vals, ref_vals, atol=1e-5))
+                if cert_mode == 5:
+                    self.assertTrue(np.array_equal(got_ids[:, 0], ref_ids[:, 0]), f"mode=5 dist={dist}")
+                    self.assertTrue(np.allclose(got_vals[:, 0], ref_vals[:, 0], atol=1e-5))
+                else:
+                    self.assertTrue(np.array_equal(got_ids, ref_ids), f"mode={cert_mode} dist={dist}")
+                    self.assertTrue(np.allclose(got_vals, ref_vals, atol=1e-5))
 
 
 def build_cuda_so() -> tuple[Path, str]:
@@ -254,6 +262,16 @@ class TestGpuSM121(unittest.TestCase):
             ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int,
             ctypes.c_float, ctypes.c_int, ctypes.c_int,
             vp, vp, vp, vp, vp, vp, vp, vp, vp, vp, vp, vp, vp, ctypes.c_size_t, vp,
+        ]
+        cls.lib.head_screen_2b_pack_kslab.restype = None
+        cls.lib.head_screen_2b_pack_kslab.argtypes = [ctypes.c_int, ctypes.c_int, vp, vp, vp, vp, vp]
+        cls.lib.head_screen_2b_v2_workspace_bytes.restype = ctypes.c_size_t
+        cls.lib.head_screen_2b_v2_workspace_bytes.argtypes = [ctypes.c_int] * 5
+        cls.lib.head_screen_2b_cuda_launch_v2.restype = None
+        cls.lib.head_screen_2b_cuda_launch_v2.argtypes = [
+            ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int,
+            ctypes.c_int, ctypes.c_float, ctypes.c_int, ctypes.c_int,
+            vp, vp, vp, vp, vp, vp, vp, vp, vp, vp, vp, vp, ctypes.c_size_t, vp,
         ]
 
     def test_gpu_exactness_and_modes_m1_to_64(self):
@@ -320,7 +338,7 @@ class TestGpuSM121(unittest.TestCase):
                         DeviceBuf(rt, M * k_res * 4) as doval,
                     ):
                         dx.copy_from_bytes(x.tobytes())
-                        for mode in (0, 3, 4):
+                        for mode in (0, 3, 4, 5):
                             self.lib.head_screen_2b_cuda_launch_ex(
                                 M, V, K, k_res, mode, s1k, ctypes.c_float(0.01), 3, 10,
                                 dx.ptr, dwp.ptr, dws_arr.ptr, dps.ptr, dpm.ptr,
@@ -336,10 +354,116 @@ class TestGpuSM121(unittest.TestCase):
                                     f"cert mismatch M={M} K={K} dist={dist} mode={mode}",
                                 )
                                 self.assertTrue(np.allclose(got_vals, ref_vals, atol=1e-4, rtol=1e-4))
+                            elif mode == 5:
+                                self.assertTrue(
+                                    np.array_equal(got_ids[:, 0], ref_ids[:, 0]),
+                                    f"cert top-1 mismatch M={M} K={K} dist={dist}",
+                                )
+                                self.assertTrue(np.allclose(got_vals[:, 0], ref_vals[:, 0], atol=1e-4, rtol=1e-4))
                             else:
                                 # mode=0 uses BF16 Tensor Core for M>=8 -> verify top-1 exact & high top-k overlap
                                 top1_ok = np.mean(got_ids[:, 0] == ref_ids[:, 0])
                                 self.assertGreaterEqual(top1_ok, 1.0, f"mode=0 top1 mismatch M={M} dist={dist}")
+
+    def test_gpu_v2_kslab_fused_topk_and_cert_top1(self):
+        cpu = load_cpu_lib()
+        rt = self.rt
+        rng = np.random.default_rng(456)
+        fp = ctypes.POINTER(ctypes.c_float)
+        up = ctypes.POINTER(ctypes.c_uint8)
+        ip = ctypes.POINTER(ctypes.c_int32)
+
+        for M, V, K, k_cand, top_k in (
+            (1, 512, 256, 64, 16),
+            (16, 512, 256, 64, 16),
+            (32, 512, 256, 64, 16),
+            (64, 512, 256, 128, 32),
+        ):
+            w = rng.normal(0.0, 0.05, (V, K)).astype(np.float32)
+            enc = quantize_nvfp4_and_bitplanes(w)
+            ws_bytes = self.lib.head_screen_2b_v2_workspace_bytes(M, V, K, k_cand, top_k)
+            with (
+                DeviceBuf(rt, enc["w_packed"].nbytes) as dwp,
+                DeviceBuf(rt, enc["w_scales"].nbytes) as dws_arr,
+                DeviceBuf(rt, enc["plane_sign"].nbytes) as dps,
+                DeviceBuf(rt, enc["plane_mag"].nbytes) as dpm,
+                DeviceBuf(rt, enc["plane_sign"].nbytes) as dts,
+                DeviceBuf(rt, enc["plane_mag"].nbytes) as dtm,
+                DeviceBuf(rt, enc["row_scale"].nbytes) as drs,
+                DeviceBuf(rt, enc["row_norm"].nbytes) as drn,
+                DeviceBuf(rt, enc["row_err_2b"].nbytes) as de2,
+                DeviceBuf(rt, ws_bytes) as dws,
+                DeviceBuf(rt, 4) as dfb,
+            ):
+                dwp.copy_from_bytes(enc["w_packed"].tobytes())
+                dws_arr.copy_from_bytes(enc["w_scales"].tobytes())
+                dps.copy_from_bytes(enc["plane_sign"].tobytes())
+                dpm.copy_from_bytes(enc["plane_mag"].tobytes())
+                drs.copy_from_bytes(enc["row_scale"].tobytes())
+                drn.copy_from_bytes(enc["row_norm"].tobytes())
+                de2.copy_from_bytes(enc["row_err_2b"].tobytes())
+                self.lib.head_screen_2b_pack_kslab(V, K, dps.ptr, dpm.ptr, dts.ptr, dtm.ptr, None)
+                self.assertEqual(rt.cudaStreamSynchronize(None), 0)
+
+                for dist in ("flat", "skewed", "peaked"):
+                    x = make_synthetic_x(rng, enc["w_deq"], M, dist)
+                    ref_ids = np.zeros((M, top_k), dtype=np.int32)
+                    ref_vals = np.zeros((M, top_k), dtype=np.float32)
+                    cpu.head_screen_2b_run(
+                        M, V, K, top_k, 0, k_cand, ctypes.c_float(0.01), 3, 10,
+                        x.ctypes.data_as(fp),
+                        enc["w_packed"].ctypes.data_as(up),
+                        enc["w_scales"].ctypes.data_as(up),
+                        enc["plane_sign"].ctypes.data_as(up),
+                        enc["plane_mag"].ctypes.data_as(up),
+                        enc["row_scale"].ctypes.data_as(fp),
+                        enc["row_norm"].ctypes.data_as(fp),
+                        enc["row_err_2b"].ctypes.data_as(fp),
+                        enc["row_err_1b"].ctypes.data_as(fp),
+                        ref_ids.ctypes.data_as(ip),
+                        ref_vals.ctypes.data_as(fp),
+                    )
+                    with (
+                        DeviceBuf(rt, x.nbytes) as dx,
+                        DeviceBuf(rt, M * top_k * 4) as doid,
+                        DeviceBuf(rt, M * top_k * 4) as doval,
+                    ):
+                        dx.copy_from_bytes(x.tobytes())
+                        # Test mode=5 certified exact top-1 (100.00% exact top-1).
+                        self.lib.head_screen_2b_cuda_launch_v2(
+                            M, V, K, k_cand, top_k, 5, 1, ctypes.c_float(0.01), 3, 10,
+                            dx.ptr, dwp.ptr, dws_arr.ptr, dts.ptr, dtm.ptr,
+                            drs.ptr, drn.ptr, de2.ptr,
+                            doid.ptr, doval.ptr, dfb.ptr, dws.ptr, ws_bytes, None,
+                        )
+                        self.assertEqual(rt.cudaStreamSynchronize(None), 0)
+                        got_ids = np.frombuffer(doid.copy_to_bytes(), dtype=np.int32).reshape(M, top_k)
+                        got_vals = np.frombuffer(doval.copy_to_bytes(), dtype=np.float32).reshape(M, top_k)
+                        self.assertTrue(
+                            np.array_equal(got_ids[:, 0], ref_ids[:, 0]),
+                            f"v2 mode=5 top-1 mismatch M={M} dist={dist}",
+                        )
+                        self.assertTrue(np.allclose(got_vals[:, 0], ref_vals[:, 0], atol=1e-4, rtol=1e-4))
+                        fb = int(np.frombuffer(dfb.copy_to_bytes(), dtype=np.int32)[0])
+                        if dist == "peaked":
+                            self.assertEqual(fb, 0, f"expected 0 fallbacks on peaked M={M}, got {fb}")
+
+                        # Test mode=1 fused K-slab top-k_cand -> rescore -> top_k.
+                        self.lib.head_screen_2b_cuda_launch_v2(
+                            M, V, K, k_cand, top_k, 1, 1, ctypes.c_float(0.01), 3, 10,
+                            dx.ptr, dwp.ptr, dws_arr.ptr, dts.ptr, dtm.ptr,
+                            drs.ptr, drn.ptr, de2.ptr,
+                            doid.ptr, doval.ptr, dfb.ptr, dws.ptr, ws_bytes, None,
+                        )
+                        self.assertEqual(rt.cudaStreamSynchronize(None), 0)
+                        got_ids = np.frombuffer(doid.copy_to_bytes(), dtype=np.int32).reshape(M, top_k)
+                        got_vals = np.frombuffer(doval.copy_to_bytes(), dtype=np.float32).reshape(M, top_k)
+                        if dist in ("skewed", "peaked"):
+                            self.assertGreaterEqual(
+                                float(np.mean(got_ids[:, 0] == ref_ids[:, 0])), 1.0,
+                                f"v2 mode=1 top-1 mismatch M={M} dist={dist}",
+                            )
+                        self.assertTrue(np.all(np.diff(got_vals, axis=1) <= 1e-6))
 
 
 if __name__ == "__main__":

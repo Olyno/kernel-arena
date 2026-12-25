@@ -6,6 +6,7 @@
  *   2: 2-stage cascade (1-bit sign -> top-stage1_k -> 2-bit refine -> top-k_rescore exact rescore)
  *   3: certified exact mode 1 (falls back to exact NVFP4 per row when bound exceeds kth logit)
  *   4: certified exact mode 2 (falls back to exact NVFP4 per row when bound exceeds kth logit)
+ *   5: certified exact top-1 (per-row Cauchy-Schwarz residual bound vs exact top-1 score)
  */
 #include <math.h>
 #include <stddef.h>
@@ -184,22 +185,61 @@ void head_screen_2b_run(
     const size_t bp_stride = (size_t)(K / 8);
     const int use_cascade = (mode == 2 || mode == 4);
     const int certify = (mode == 3 || mode == 4);
+    const int certify_top1 = (mode == 5);
 
     if (mode == 0) {
         for (int row = 0; row < M; ++row) {
             hs_exact_row_cpu(
-                V,
-                K,
-                eff_k,
-                scale2,
+                V, K, eff_k, scale2,
                 x + (size_t)row * (size_t)K,
-                w_packed,
-                w_scales,
+                w_packed, w_scales,
                 out_ids + (size_t)row * (size_t)k_rescore,
                 out_vals + (size_t)row * (size_t)k_rescore
             );
         }
+        return;
+    }
 
+    if (certify_top1) {
+        for (int row = 0; row < M; ++row) {
+            const float* x_row = x + (size_t)row * (size_t)K;
+            int32_t* oid = out_ids + (size_t)row * (size_t)k_rescore;
+            float* oval = out_vals + (size_t)row * (size_t)k_rescore;
+            double x_norm_sq = 0.0;
+            for (int i = 0; i < K; ++i) x_norm_sq += (double)x_row[i] * (double)x_row[i];
+            const float x_norm = (float)sqrt(x_norm_sq);
+
+            int best_id = -1;
+            float best_s = -INFINITY;
+            float best_hi = -INFINITY;
+            float second_hi = -INFINITY;
+            for (int v = 0; v < V; ++v) {
+                const float sc = hs_bitplane_dot_cpu(
+                    K, 1, c0_int, c1_int, row_scale[v], x_row,
+                    plane_sign + (size_t)v * bp_stride, plane_mag + (size_t)v * bp_stride
+                );
+                const float err_v = row_err_2b ? row_err_2b[v] : 0.0f;
+                const float hi = sc + err_v * x_norm;
+                if (best_id < 0 || sc > best_s || (sc == best_s && v < best_id)) {
+                    if (best_id >= 0 && best_hi > second_hi) second_hi = best_hi;
+                    best_id = v;
+                    best_s = sc;
+                    best_hi = hi;
+                } else if (hi > second_hi) {
+                    second_hi = hi;
+                }
+            }
+            const float exact = hs_nvfp4_dot_cpu(
+                K, scale2, x_row,
+                w_packed + (size_t)best_id * wp_stride,
+                w_scales + (size_t)best_id * ws_stride
+            );
+            oid[0] = best_id;
+            oval[0] = exact;
+            if (!(exact > second_hi)) {
+                hs_exact_row_cpu(V, K, eff_k, scale2, x_row, w_packed, w_scales, oid, oval);
+            }
+        }
         return;
     }
 
