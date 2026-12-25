@@ -1,0 +1,131 @@
+{
+  "id": "gqa_verify_tree",
+  "category": "attention",
+  "title": "GQA Tree-Verify Attention (5-Bit Packed Remap)",
+  "priority": "sm121_priority",
+  "summary": "Geometry-parameterized GQA speculative tree-verify attention (M=1..32) with 5-bit packed ancestor remap table (int32[1+3*max_q], sentinel -1, up to 32 physical slots, depth 1..6), optional sliding window, and exact FA2-style online softmax.",
+  "shapes": {
+    "target": {
+      "q_tokens": 32,
+      "Q_heads": 32,
+      "KV_heads": 2,
+      "D": 128,
+      "prefix_len": 2048,
+      "window_left": -1
+    },
+    "verify": {
+      "q_tokens": 8,
+      "Q_heads": 8,
+      "KV_heads": 2,
+      "D": 64,
+      "prefix_len": 64,
+      "window_left": -1
+    }
+  },
+  "seed": 4514,
+  "bytes_moved_target": 5308804,
+  "tolerances": {
+    "max_abs_err": 0.0001,
+    "rel_l2": 0.0001
+  },
+  "metric_unit": "GB/s",
+  "c_abi": {
+    "symbol": "gqa_verify_tree_run",
+    "cuda_symbol": "gqa_verify_tree_cuda_launch",
+    "args": [
+      {
+        "name": "q_tokens",
+        "type": "int"
+      },
+      {
+        "name": "Q_heads",
+        "type": "int"
+      },
+      {
+        "name": "KV_heads",
+        "type": "int"
+      },
+      {
+        "name": "D",
+        "type": "int"
+      },
+      {
+        "name": "prefix_len",
+        "type": "int"
+      },
+      {
+        "name": "window_left",
+        "type": "int"
+      },
+      {
+        "name": "q",
+        "type": "float*",
+        "len_expr": "q_tokens*Q_heads*D",
+        "init": {
+          "kind": "uniform",
+          "low": -0.5,
+          "high": 0.5
+        }
+      },
+      {
+        "name": "k_prefix",
+        "type": "float*",
+        "len_expr": "prefix_len*KV_heads*D",
+        "init": {
+          "kind": "uniform",
+          "low": -0.5,
+          "high": 0.5
+        }
+      },
+      {
+        "name": "v_prefix",
+        "type": "float*",
+        "len_expr": "prefix_len*KV_heads*D",
+        "init": {
+          "kind": "uniform",
+          "low": -0.5,
+          "high": 0.5
+        }
+      },
+      {
+        "name": "k_draft",
+        "type": "float*",
+        "len_expr": "q_tokens*KV_heads*D",
+        "init": {
+          "kind": "uniform",
+          "low": -0.5,
+          "high": 0.5
+        }
+      },
+      {
+        "name": "v_draft",
+        "type": "float*",
+        "len_expr": "q_tokens*KV_heads*D",
+        "init": {
+          "kind": "uniform",
+          "low": -0.5,
+          "high": 0.5
+        }
+      },
+      {
+        "name": "tree_remap",
+        "type": "int32*",
+        "len_expr": "1+3*q_tokens",
+        "init": {
+          "kind": "mod_range",
+          "mod": 1
+        }
+      },
+      {
+        "name": "out",
+        "type": "float*",
+        "role": "output",
+        "len_expr": "q_tokens*Q_heads*D"
+      }
+    ]
+  },
+  "target_backends": [
+    "cuda_sm121",
+    "cpu"
+  ]
+}

@@ -2284,5 +2284,35 @@
       "cpu": "champion.c"
     },
     "baselines": {}
+  },
+  {
+    "id": "gqa_verify_tree",
+    "algo": "attention/gqa_verify_tree",
+    "issue": "CH-56",
+    "title": "GQA Tree-Verify Attention (5-Bit Packed Remap)",
+    "subtitle": "Geometry-parameterized GQA speculative tree-verify attention (M=1..32) with 5-bit packed ancestor remap table (int32[1+3*max_q], sentinel -1, up to 32 physical slots, depth 1..6), optional sliding window, and exact FA2-style online softmax.",
+    "category": "attention",
+    "category_label": "Attention",
+    "priority": "sm121_priority",
+    "metric_unit": "GB/s",
+    "geometry": {
+      "q_tokens": 32,
+      "Q_heads": 32,
+      "KV_heads": 2,
+      "D": 128,
+      "prefix_len": 2048,
+      "window_left": -1
+    },
+    "tolerances": {
+      "max_abs_err": 0.0001,
+      "rel_l2": 0.0001
+    },
+    "roofline_target": "85% Peak Bandwidth",
+    "accent": "vermilion",
+    "champion_files": {
+      "cuda_sm121": "champion.cu",
+      "cpu": "champion.c"
+    },
+    "baselines": {}
   }
 ]

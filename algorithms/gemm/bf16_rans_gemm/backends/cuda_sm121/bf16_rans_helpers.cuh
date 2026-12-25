@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Adapted from the B16R v2 exponent-pair rANS BF16 design by Layr Labs.
-// Helper header: B16R v2 constants, lop3.b32(0xEA) bit-exact BF16 reconstruction,
-// mma.sync.aligned.m16n8k16.row.col.f32.bf16.bf16.f32 wrapper, and raw fallback kernel.
+// Helper header: B16R v2 constants, buffered 16-bit rANS word reader,
+// lop3.b32(0xEA) bit-exact BF16 reconstruction, MMA m16n8k16 wrapper, and raw fallback.
 #ifndef BF16_RANS_HELPERS_CUH
 #define BF16_RANS_HELPERS_CUH
 
@@ -19,9 +19,9 @@ constexpr uint32_t kBrRansL = 65536u;
 constexpr size_t kBrLutOff = 32u;
 constexpr size_t kBrMetaOff = kBrLutOff + static_cast<size_t>(kBrRansM) * 4u;
 constexpr uint32_t kBrEscSym = 15u;
-constexpr int kBrTileN = 128;
+constexpr int kBrTileN = 32;
 constexpr int kBrStepK = 32;
-constexpr int kBrRowStride = kBrStepK + 2;
+constexpr int kBrRowStride = kBrStepK + 4;
 
 __host__ __device__ __forceinline__ uint32_t br_load_u32(const uint8_t* ptr) {
     return static_cast<uint32_t>(ptr[0])
@@ -35,10 +35,7 @@ __device__ __forceinline__ uint16_t br_load_u16(const uint8_t* ptr) {
 }
 
 __device__ __forceinline__ uint32_t br_pack_bf16x2_lop3(
-    uint8_t sm0,
-    uint8_t sm1,
-    uint32_t exp0,
-    uint32_t exp1
+    uint8_t sm0, uint8_t sm1, uint32_t exp0, uint32_t exp1
 ) {
     const uint32_t sm_packed = (static_cast<uint32_t>(sm0 & 0x80u) << 8)
         | static_cast<uint32_t>(sm0 & 0x7Fu)
@@ -63,14 +60,11 @@ __device__ __forceinline__ uint32_t br_f2bf16x2(float lo, float hi) {
 }
 
 __device__ __forceinline__ uint32_t br_unmap_exp(
-    uint32_t sym4,
-    uint32_t base_exp,
-    const uint8_t* esc_bytes,
-    uint32_t& epos
+    uint32_t sym4, uint32_t base_exp, const uint8_t* esc_bytes, uint32_t& epos
 ) {
     if (sym4 == 0u) return 0u;
     if (sym4 == kBrEscSym) {
-        const uint32_t raw = static_cast<uint32_t>(esc_bytes[epos]);
+        const uint32_t raw = static_cast<uint32_t>(__ldg(esc_bytes + epos));
         ++epos;
         return raw;
     }
@@ -95,6 +89,61 @@ __device__ __forceinline__ void br_mma_m16n8k16_bf16(
 #endif
 }
 
+// 4-word (64-bit) register lookahead reader for 16-bit rANS words (cuts GMEM loads 4x).
+struct BrWordReader {
+    const uint16_t* base;
+    uint32_t pos;
+    uint32_t end;
+    uint64_t buf;
+    int avail;
+
+    __device__ __forceinline__ void init(const uint8_t* rans_words, uint32_t p, uint32_t e) {
+        base = reinterpret_cast<const uint16_t*>(rans_words);
+        pos = p;
+        end = e;
+        buf = 0ull;
+        avail = 0;
+        refill();
+    }
+
+    __device__ __forceinline__ void refill() {
+        while (avail < 4 && pos < end) {
+            const uint32_t w = static_cast<uint32_t>(__ldg(base + pos));
+            buf |= static_cast<uint64_t>(w) << (avail * 16);
+            ++pos;
+            ++avail;
+        }
+    }
+
+    __device__ __forceinline__ uint32_t next_u16() {
+        if (avail == 0) refill();
+        if (avail == 0) return 0u;
+        const uint32_t w = static_cast<uint32_t>(buf & 0xFFFFu);
+        buf >>= 16;
+        --avail;
+        return w;
+    }
+
+    __device__ __forceinline__ bool has_more() const {
+        return avail > 0 || pos < end;
+    }
+};
+
+__device__ __forceinline__ uint32_t br_rans_decode_pair_buf(
+    const uint32_t* lut, uint32_t& state, BrWordReader& rd
+) {
+    const uint32_t slot = state & (kBrRansM - 1u);
+    const uint32_t entry = lut[slot];
+    const uint32_t pair_sym = entry & 0xFFu;
+    const uint32_t freq = ((entry >> 8) & 0xFFFu) + 1u;
+    const uint32_t bias = entry >> 20;
+    state = freq * (state >> 12) + bias;
+    if (state < kBrRansL && rd.has_more()) {
+        state = (state << 16) | rd.next_u16();
+    }
+    return pair_sym;
+}
+
 __device__ __forceinline__ uint32_t br_rans_decode_pair(
     const uint32_t* lut,
     const uint8_t* rans_words,
@@ -116,9 +165,7 @@ __device__ __forceinline__ uint32_t br_rans_decode_pair(
 }
 
 __global__ void __launch_bounds__(128) br_raw_fallback_kernel(
-    int M,
-    int N,
-    int K,
+    int M, int N, int K,
     const float* __restrict__ x,
     const uint8_t* __restrict__ blob,
     float* __restrict__ out
