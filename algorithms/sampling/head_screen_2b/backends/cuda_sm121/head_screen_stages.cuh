@@ -223,9 +223,9 @@ __global__ void __launch_bounds__(kHsThreads) hs_stage3_rescore_k(
     const uint8_t* __restrict__ w_packed,
     const uint8_t* __restrict__ w_scales,
     const int32_t* __restrict__ s1_ids,
-    const int32_t* __restrict__ s2_ids,
+    const int32_t* s2_ids,
     const int stage1_k,
-    int32_t* __restrict__ out_ids,
+    int32_t* out_ids,
     float* __restrict__ out_vals
 ) {
     const int row = static_cast<int>(blockIdx.y);

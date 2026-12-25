@@ -1,0 +1,16 @@
+{
+  "algo": "sampling/head_screen_2b",
+  "backend": "cuda_sm121",
+  "handle": "lloyd_max_2b",
+  "entry_point": "challenger.cu",
+  "symbol": "head_screen_2b_cuda_launch",
+  "language": "cuda",
+  "compile_flags": [
+    "-O3",
+    "-std=c++17",
+    "-gencode",
+    "arch=compute_121a,code=sm_121a",
+    "-Xptxas=-v,-Werror"
+  ],
+  "summary": "Geometry-parameterized SM121a 2-bit Lloyd-Max and 1-bit MSB split-bitplane vocabulary head pre-screener with carry-safe branchless INT8 expansion, evict-first streaming loads, exact NVFP4 rescore, and per-row Cauchy-Schwarz certified exact fallback."
+}

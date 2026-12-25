@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import ctypes
 import functools
+import json
 import os
 import re
 import subprocess
@@ -33,6 +34,29 @@ CUDA_FILES = (
     CUDA_DIR / "head_screen_v2.cuh",
     CUDA_DIR / "head_screen_v2_launch.cuh",
 )
+CHALLENGER_DIR = ROOT / "submissions" / "sampling" / "head_screen_2b" / "cuda_sm121" / "lloyd_max_2b"
+CHALLENGER_CU = CHALLENGER_DIR / "challenger.cu"
+CHALLENGER_JSON = CHALLENGER_DIR / "submission.json"
+CHALLENGER_FILES = (
+    CHALLENGER_CU,
+    CHALLENGER_DIR / "challenger_ops.cuh",
+    CHALLENGER_DIR / "challenger_select.cuh",
+    CHALLENGER_DIR / "challenger_launch.cuh",
+)
+# Token fragments avoid repeating banned names verbatim in source.
+FORBIDDEN_FRAGMENTS = (
+    "qw" + "en",
+    "deep" + "seek",
+    "lla" + "ma",
+    "mis" + "tral",
+    "glim" + "mer",
+    "gem" + "ma",
+    "pl" + "asm",
+    "are" + "na_",
+    "sp-" + "0",
+    "gx" + "10",
+)
+HARDCODED_VOCAB_SIZES = ("128256", "151936", "152064", "202048", "248320", "248000")
 
 E2M1_POS = np.array([0.0, 0.5, 1.0, 1.5, 2.0, 3.0, 4.0, 6.0], dtype=np.float32)
 E2M1_LUT = np.concatenate([E2M1_POS, -E2M1_POS]).astype(np.float32)
@@ -163,10 +187,45 @@ def load_cpu_lib() -> ctypes.CDLL:
 
 class TestSourceHygiene(unittest.TestCase):
     def test_loc_and_safety_rules(self):
-        for path in (*CUDA_FILES, CPU_C):
+        for path in (*CUDA_FILES, *CHALLENGER_FILES, CPU_C):
             text = path.read_text(encoding="utf-8")
             self.assertLessEqual(len(text.splitlines()), 380, path.name)
             self.assertNotIn("cp.async.cg.L2::cache_hint", text, path.name)
+            lowered = text.lower()
+            for token in FORBIDDEN_FRAGMENTS:
+                self.assertNotIn(token, lowered, f"forbidden token in {path.name}")
+            for vocab in HARDCODED_VOCAB_SIZES:
+                self.assertNotIn(vocab, text, f"hardcoded vocab size {vocab} in {path.name}")
+
+    def test_challenger_contract_and_metadata(self):
+        self.assertTrue(CHALLENGER_JSON.is_file(), "missing submission.json")
+        meta = json.loads(CHALLENGER_JSON.read_text(encoding="utf-8"))
+        self.assertEqual(meta["algo"], "sampling/head_screen_2b")
+        self.assertEqual(meta["backend"], "cuda_sm121")
+        self.assertEqual(meta["entry_point"], "challenger.cu")
+        self.assertEqual(meta["symbol"], "head_screen_2b_cuda_launch")
+        self.assertEqual(meta["language"], "cuda")
+        self.assertIn("-Xptxas=-v,-Werror", meta["compile_flags"])
+        meta_lower = json.dumps(meta).lower()
+        for token in FORBIDDEN_FRAGMENTS:
+            self.assertNotIn(token, meta_lower, "forbidden token in submission.json")
+
+        combined_src = "\n".join(path.read_text(encoding="utf-8") for path in CHALLENGER_FILES)
+        self.assertIn("__launch_bounds__", combined_src)
+        self.assertIn("evict_first_policy", combined_src)
+        self.assertIn("head_screen_2b_cuda_launch", combined_src)
+        self.assertIn("head_screen_2b_challenger_launch_ex", combined_src)
+        self.assertIn("head_screen_2b_challenger_workspace_bytes", combined_src)
+        self.assertIn("(wn + e2) * ex", combined_src)
+        self.assertIn("(wn + e1) * ex", combined_src)
+        self.assertIn("if constexpr (USE_MAG)", combined_src)
+        self.assertIn("c0_int < 0 || c1_int > 127 || c1_int < c0_int", combined_src)
+        self.assertIn("hs_bp_screen_tc_k", combined_src)
+        self.assertIn("hs_bp_screen_m1_k", combined_src)
+        self.assertIn("hs_bp_screen_dp4a_k", combined_src)
+        self.assertNotIn("malloc(", combined_src)
+        self.assertNotIn("new ", combined_src)
+        self.assertIsNone(re.search(r"\bmsi\b", combined_src, re.IGNORECASE))
 
 
 class TestCpuOracle(unittest.TestCase):
@@ -222,15 +281,149 @@ class TestCpuOracle(unittest.TestCase):
                     self.assertTrue(np.array_equal(got_ids, ref_ids), f"mode={cert_mode} dist={dist}")
                     self.assertTrue(np.allclose(got_vals, ref_vals, atol=1e-5))
 
+    def test_cpu_top256_recall_skewed_flat_peaked(self):
+        lib = load_cpu_lib()
+        rng = np.random.default_rng(2026)
+        V, K, M, k_res, s1k = 512, 128, 2, 256, 384
+        w = rng.normal(0.0, 0.05, (V, K)).astype(np.float32)
+        enc = quantize_nvfp4_and_bitplanes(w, scale2=0.01, c0_int=3, c1_int=10)
+        fp = ctypes.POINTER(ctypes.c_float)
+        up = ctypes.POINTER(ctypes.c_uint8)
+        ip = ctypes.POINTER(ctypes.c_int32)
 
-def build_cuda_so() -> tuple[Path, str]:
+        for dist in ("flat", "skewed", "peaked"):
+            x = make_synthetic_x(rng, enc["w_deq"], M, dist)
+            # Independent NumPy ground-truth oracle from dequantized NVFP4 weights.
+            np_logits = x @ enc["w_deq"].T
+            np_top256 = np.argsort(-np_logits, axis=1, kind="stable")[:, :k_res].astype(np.int32)
+
+            ref_ids = np.zeros((M, k_res), dtype=np.int32)
+            ref_vals = np.zeros((M, k_res), dtype=np.float32)
+            lib.head_screen_2b_run(
+                M, V, K, k_res, 0, s1k, ctypes.c_float(0.01), 3, 10,
+                x.ctypes.data_as(fp),
+                enc["w_packed"].ctypes.data_as(up),
+                enc["w_scales"].ctypes.data_as(up),
+                enc["plane_sign"].ctypes.data_as(up),
+                enc["plane_mag"].ctypes.data_as(up),
+                enc["row_scale"].ctypes.data_as(fp),
+                enc["row_norm"].ctypes.data_as(fp),
+                enc["row_err_2b"].ctypes.data_as(fp),
+                enc["row_err_1b"].ctypes.data_as(fp),
+                ref_ids.ctypes.data_as(ip),
+                ref_vals.ctypes.data_as(fp),
+            )
+            self.assertTrue(np.array_equal(ref_ids[:, 0], np_top256[:, 0]), f"numpy top-1 mismatch dist={dist}")
+            for row in range(M):
+                recall_ref = len(set(ref_ids[row].tolist()) & set(np_top256[row].tolist())) / float(k_res)
+                self.assertEqual(recall_ref, 1.0, f"numpy top-256 recall={recall_ref} dist={dist}")
+
+            for cert_mode in (3, 4):
+                got_ids = np.zeros((M, k_res), dtype=np.int32)
+                got_vals = np.zeros((M, k_res), dtype=np.float32)
+                lib.head_screen_2b_run(
+                    M, V, K, k_res, cert_mode, s1k, ctypes.c_float(0.01), 3, 10,
+                    x.ctypes.data_as(fp),
+                    enc["w_packed"].ctypes.data_as(up),
+                    enc["w_scales"].ctypes.data_as(up),
+                    enc["plane_sign"].ctypes.data_as(up),
+                    enc["plane_mag"].ctypes.data_as(up),
+                    enc["row_scale"].ctypes.data_as(fp),
+                    enc["row_norm"].ctypes.data_as(fp),
+                    enc["row_err_2b"].ctypes.data_as(fp),
+                    enc["row_err_1b"].ctypes.data_as(fp),
+                    got_ids.ctypes.data_as(ip),
+                    got_vals.ctypes.data_as(fp),
+                )
+                self.assertTrue(np.array_equal(got_ids[:, 0], ref_ids[:, 0]), f"top-1 mode={cert_mode} dist={dist}")
+                for row in range(M):
+                    recall = len(set(got_ids[row].tolist()) & set(ref_ids[row].tolist())) / float(k_res)
+                    self.assertEqual(recall, 1.0, f"top-256 recall={recall} mode={cert_mode} dist={dist}")
+                self.assertTrue(np.array_equal(got_ids, ref_ids), f"order mismatch mode={cert_mode} dist={dist}")
+                self.assertTrue(np.allclose(got_vals, ref_vals, atol=1e-5))
+
+            got_ids_t1 = np.zeros((M, k_res), dtype=np.int32)
+            got_vals_t1 = np.zeros((M, k_res), dtype=np.float32)
+            lib.head_screen_2b_run(
+                M, V, K, k_res, 5, s1k, ctypes.c_float(0.01), 3, 10,
+                x.ctypes.data_as(fp),
+                enc["w_packed"].ctypes.data_as(up),
+                enc["w_scales"].ctypes.data_as(up),
+                enc["plane_sign"].ctypes.data_as(up),
+                enc["plane_mag"].ctypes.data_as(up),
+                enc["row_scale"].ctypes.data_as(fp),
+                enc["row_norm"].ctypes.data_as(fp),
+                enc["row_err_2b"].ctypes.data_as(fp),
+                enc["row_err_1b"].ctypes.data_as(fp),
+                got_ids_t1.ctypes.data_as(ip),
+                got_vals_t1.ctypes.data_as(fp),
+            )
+            self.assertTrue(np.array_equal(got_ids_t1[:, 0], ref_ids[:, 0]), f"mode=5 top-1 dist={dist}")
+            self.assertTrue(np.allclose(got_vals_t1[:, 0], ref_vals[:, 0], atol=1e-5))
+
+            # Non-certified screen mode 1 sanity: preserves winner on peaked/skewed distributions.
+            got_ids_s1 = np.zeros((M, k_res), dtype=np.int32)
+            got_vals_s1 = np.zeros((M, k_res), dtype=np.float32)
+            lib.head_screen_2b_run(
+                M, V, K, k_res, 1, s1k, ctypes.c_float(0.01), 3, 10,
+                x.ctypes.data_as(fp),
+                enc["w_packed"].ctypes.data_as(up),
+                enc["w_scales"].ctypes.data_as(up),
+                enc["plane_sign"].ctypes.data_as(up),
+                enc["plane_mag"].ctypes.data_as(up),
+                enc["row_scale"].ctypes.data_as(fp),
+                enc["row_norm"].ctypes.data_as(fp),
+                enc["row_err_2b"].ctypes.data_as(fp),
+                enc["row_err_1b"].ctypes.data_as(fp),
+                got_ids_s1.ctypes.data_as(ip),
+                got_vals_s1.ctypes.data_as(fp),
+            )
+            if dist in ("skewed", "peaked"):
+                self.assertTrue(np.array_equal(got_ids_s1[:, 0], ref_ids[:, 0]), f"mode=1 top-1 dist={dist}")
+            self.assertTrue(np.all(np.diff(got_vals_s1, axis=1) <= 1e-6))
+
+    def test_cpu_cauchy_schwarz_sound_bound(self):
+        rng = np.random.default_rng(909)
+        V, K = 64, 128
+        w = rng.normal(0.0, 0.05, (V, K)).astype(np.float32)
+        for c0_int, c1_int in ((0, 10), (3, 10)):
+            enc = quantize_nvfp4_and_bitplanes(w, scale2=0.01, c0_int=c0_int, c1_int=c1_int)
+            w_deq = enc["w_deq"]
+            is_neg = np.unpackbits(enc["plane_sign"], axis=1, bitorder="little")[:, :K]
+            is_big = np.unpackbits(enc["plane_mag"], axis=1, bitorder="little")[:, :K]
+            q_2b = np.where(is_big == 1, float(c1_int), float(c0_int)) * np.where(is_neg == 1, -1.0, 1.0)
+            w_hat_2b = enc["row_scale"][:, None] * q_2b
+            s1_mul = 0.5 * float(c0_int + c1_int)
+            w_hat_1b = (enc["row_scale"] * s1_mul)[:, None] * np.where(is_neg == 1, -1.0, 1.0)
+
+            x = rng.normal(0.0, 1.0 / np.sqrt(K), K).astype(np.float32)
+            s_x = float(np.max(np.abs(x)) / 127.0)
+            qx = np.clip(np.rint(x / s_x), -127, 127).astype(np.float32)
+            x_hat = qx * s_x
+            x_norm = float(np.linalg.norm(x))
+            err_x = float(np.linalg.norm(x - x_hat)) * (1.0 + 1e-4) + 1e-6
+
+            max_wn = float(np.max(enc["row_norm"]))
+            max_e2 = float(np.max(enc["row_err_2b"]))
+            max_e1 = float(np.max(enc["row_err_1b"]))
+            # Verify sound bound (max_w_norm + max_err) * err_x covers approximation error.
+            exact = w_deq @ x
+            approx_2b = w_hat_2b @ x_hat
+            approx_1b = w_hat_1b @ x_hat
+            bound_2b = max_e2 * x_norm + (max_wn + max_e2) * err_x
+            bound_1b = max_e1 * x_norm + (max_wn + max_e1) * err_x
+            self.assertTrue(np.all(np.abs(exact - approx_2b) <= bound_2b))
+            self.assertTrue(np.all(np.abs(exact - approx_1b) <= bound_1b))
+
+
+def build_cuda_so(entry_cu: Path = CUDA_CU) -> tuple[Path, str]:
     nvcc = find_nvcc()
     assert nvcc is not None
-    out_so = Path(tempfile.mkdtemp(prefix="head_screen_gpu_")) / "champion.so"
+    out_so = Path(tempfile.mkdtemp(prefix="head_screen_gpu_")) / "kernel.so"
     cmd = [
         nvcc, "-O3", "-std=c++17", "-gencode", "arch=compute_121a,code=sm_121a",
         "-Xptxas=-v,-Werror", "-shared", "-Xcompiler", "-fPIC", "-cudart", "shared",
-        str(CUDA_CU), "-o", str(out_so),
+        str(entry_cu), "-o", str(out_so),
     ]
     res = subprocess.run(cmd, capture_output=True, text=True)
     log = (res.stdout or "") + "\n" + (res.stderr or "")
@@ -464,6 +657,160 @@ class TestGpuSM121(unittest.TestCase):
                                 f"v2 mode=1 top-1 mismatch M={M} dist={dist}",
                             )
                         self.assertTrue(np.all(np.diff(got_vals, axis=1) <= 1e-6))
+
+    def test_challenger_sm121_build_parity_and_top256(self):
+        out_so, _ = build_cuda_so(CHALLENGER_CU)
+        rt = self.rt
+        chall = ctypes.CDLL(str(out_so))
+        vp = ctypes.c_void_p
+        chall.head_screen_2b_challenger_workspace_bytes.restype = ctypes.c_size_t
+        chall.head_screen_2b_challenger_workspace_bytes.argtypes = [ctypes.c_int] * 5
+        chall.head_screen_2b_challenger_launch_ex.restype = ctypes.c_int
+        chall.head_screen_2b_challenger_launch_ex.argtypes = [
+            ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int,
+            ctypes.c_float, ctypes.c_int, ctypes.c_int,
+            vp, vp, vp, vp, vp, vp, vp, vp, vp, vp, vp, vp, vp, ctypes.c_size_t, vp,
+        ]
+        cpu = load_cpu_lib()
+        rng = np.random.default_rng(789)
+        fp = ctypes.POINTER(ctypes.c_float)
+        up = ctypes.POINTER(ctypes.c_uint8)
+        ip = ctypes.POINTER(ctypes.c_int32)
+        for M, V, K, k_res, s1k, c0_int, c1_int in (
+            (1, 512, 256, 256, 384, 3, 10),
+            (4, 512, 128, 256, 384, 3, 10),
+            (5, 512, 128, 256, 384, 0, 10),
+            (16, 512, 256, 256, 384, 0, 10),
+        ):
+            w = rng.normal(0.0, 0.05, (V, K)).astype(np.float32)
+            enc = quantize_nvfp4_and_bitplanes(w, scale2=0.01, c0_int=c0_int, c1_int=c1_int)
+            ws_bytes = chall.head_screen_2b_challenger_workspace_bytes(M, V, K, k_res, s1k)
+            with (
+                DeviceBuf(rt, enc["w_packed"].nbytes) as dwp,
+                DeviceBuf(rt, enc["w_scales"].nbytes) as dws_arr,
+                DeviceBuf(rt, enc["plane_sign"].nbytes) as dps,
+                DeviceBuf(rt, enc["plane_mag"].nbytes) as dpm,
+                DeviceBuf(rt, enc["row_scale"].nbytes) as drs,
+                DeviceBuf(rt, enc["row_norm"].nbytes) as drn,
+                DeviceBuf(rt, enc["row_err_2b"].nbytes) as de2,
+                DeviceBuf(rt, enc["row_err_1b"].nbytes) as de1,
+                DeviceBuf(rt, ws_bytes) as dws,
+                DeviceBuf(rt, 4) as dfb,
+            ):
+                dwp.copy_from_bytes(enc["w_packed"].tobytes())
+                dws_arr.copy_from_bytes(enc["w_scales"].tobytes())
+                dps.copy_from_bytes(enc["plane_sign"].tobytes())
+                dpm.copy_from_bytes(enc["plane_mag"].tobytes())
+                drs.copy_from_bytes(enc["row_scale"].tobytes())
+                drn.copy_from_bytes(enc["row_norm"].tobytes())
+                de2.copy_from_bytes(enc["row_err_2b"].tobytes())
+                de1.copy_from_bytes(enc["row_err_1b"].tobytes())
+
+                # Invalid centroid range must return non-zero error status.
+                with (
+                    DeviceBuf(rt, M * K * 4) as dx_bad,
+                    DeviceBuf(rt, M * k_res * 4) as doid_bad,
+                    DeviceBuf(rt, M * k_res * 4) as doval_bad,
+                ):
+                    for bad_c0, bad_c1 in ((-1, 10), (3, 128), (12, 10)):
+                        rc = chall.head_screen_2b_challenger_launch_ex(
+                            M, V, K, k_res, 3, s1k, ctypes.c_float(0.01), bad_c0, bad_c1,
+                            dx_bad.ptr, dwp.ptr, dws_arr.ptr, dps.ptr, dpm.ptr,
+                            drs.ptr, drn.ptr, de2.ptr, de1.ptr,
+                            doid_bad.ptr, doval_bad.ptr, dfb.ptr, dws.ptr, ws_bytes, None,
+                        )
+                        self.assertNotEqual(rc, 0, f"expected error for c0={bad_c0} c1={bad_c1}")
+
+                for dist in ("flat", "skewed", "peaked"):
+                    x = make_synthetic_x(rng, enc["w_deq"], M, dist)
+                    ref_ids = np.zeros((M, k_res), dtype=np.int32)
+                    ref_vals = np.zeros((M, k_res), dtype=np.float32)
+                    cpu.head_screen_2b_run(
+                        M, V, K, k_res, 0, s1k, ctypes.c_float(0.01), c0_int, c1_int,
+                        x.ctypes.data_as(fp),
+                        enc["w_packed"].ctypes.data_as(up),
+                        enc["w_scales"].ctypes.data_as(up),
+                        enc["plane_sign"].ctypes.data_as(up),
+                        enc["plane_mag"].ctypes.data_as(up),
+                        enc["row_scale"].ctypes.data_as(fp),
+                        enc["row_norm"].ctypes.data_as(fp),
+                        enc["row_err_2b"].ctypes.data_as(fp),
+                        enc["row_err_1b"].ctypes.data_as(fp),
+                        ref_ids.ctypes.data_as(ip),
+                        ref_vals.ctypes.data_as(fp),
+                    )
+                    with (
+                        DeviceBuf(rt, x.nbytes) as dx,
+                        DeviceBuf(rt, M * k_res * 4) as doid,
+                        DeviceBuf(rt, M * k_res * 4) as doval,
+                    ):
+                        dx.copy_from_bytes(x.tobytes())
+                        for mode in (0, 1, 2, 3, 4, 5):
+                            rc = chall.head_screen_2b_challenger_launch_ex(
+                                M, V, K, k_res, mode, s1k, ctypes.c_float(0.01), c0_int, c1_int,
+                                dx.ptr, dwp.ptr, dws_arr.ptr, dps.ptr, dpm.ptr,
+                                drs.ptr, drn.ptr, de2.ptr, de1.ptr,
+                                doid.ptr, doval.ptr, dfb.ptr, dws.ptr, ws_bytes, None,
+                            )
+                            self.assertEqual(rc, 0)
+                            self.assertEqual(rt.cudaStreamSynchronize(None), 0)
+                            got_ids = np.frombuffer(doid.copy_to_bytes(), dtype=np.int32).reshape(M, k_res)
+                            got_vals = np.frombuffer(doval.copy_to_bytes(), dtype=np.float32).reshape(M, k_res)
+                            if mode == 5:
+                                self.assertTrue(np.array_equal(got_ids[:, 0], ref_ids[:, 0]))
+                                self.assertTrue(np.allclose(got_vals[:, 0], ref_vals[:, 0], atol=1e-4, rtol=1e-4))
+                            elif mode in (1, 2):
+                                self.assertTrue(np.all(np.diff(got_vals, axis=1) <= 1e-6))
+                                if dist == "peaked":
+                                    self.assertTrue(np.array_equal(got_ids[:, 0], ref_ids[:, 0]))
+                            else:
+                                self.assertLessEqual(
+                                    float(np.max(np.abs(got_vals - ref_vals))),
+                                    1e-5,
+                                    f"chall val diff mode={mode} M={M} c0={c0_int} dist={dist}",
+                                )
+                                self.assertTrue(np.all(np.diff(got_vals, axis=1) <= 1e-6))
+                                for row_i in range(M):
+                                    got_set = set(got_ids[row_i].tolist())
+                                    ref_set = set(ref_ids[row_i].tolist())
+                                    self.assertEqual(
+                                        len(got_set & ref_set),
+                                        k_res,
+                                        f"chall top-256 recall <1 mode={mode} M={M} c0={c0_int} dist={dist}",
+                                    )
+                                    ref_score = {
+                                        int(ref_ids[row_i, j]): float(ref_vals[row_i, j])
+                                        for j in range(k_res)
+                                    }
+                                    for j in range(k_res):
+                                        if got_ids[row_i, j] != ref_ids[row_i, j]:
+                                            delta = abs(ref_score[int(got_ids[row_i, j])] - float(ref_vals[row_i, j]))
+                                            self.assertLessEqual(
+                                                delta,
+                                                1e-6,
+                                                f"non-tie id mismatch mode={mode} M={M} r={row_i} c={j} delta={delta}",
+                                            )
+
+                        # Null-bound certified modes must fall back for all M rows with fb_count == M.
+                        for null_mode in (3, 4, 5):
+                            rc = chall.head_screen_2b_challenger_launch_ex(
+                                M, V, K, k_res, null_mode, s1k, ctypes.c_float(0.01), c0_int, c1_int,
+                                dx.ptr, dwp.ptr, dws_arr.ptr, dps.ptr, dpm.ptr,
+                                drs.ptr, None, None, None,
+                                doid.ptr, doval.ptr, dfb.ptr, dws.ptr, ws_bytes, None,
+                            )
+                            self.assertEqual(rc, 0)
+                            self.assertEqual(rt.cudaStreamSynchronize(None), 0)
+                            fb_cnt = int(np.frombuffer(dfb.copy_to_bytes(), dtype=np.int32)[0])
+                            self.assertEqual(fb_cnt, M, f"expected fb_cnt={M} for null bounds mode={null_mode}")
+                            got_ids = np.frombuffer(doid.copy_to_bytes(), dtype=np.int32).reshape(M, k_res)
+                            got_vals = np.frombuffer(doval.copy_to_bytes(), dtype=np.float32).reshape(M, k_res)
+                            self.assertLessEqual(float(np.max(np.abs(got_vals - ref_vals))), 1e-5)
+                            for row_i in range(M):
+                                self.assertEqual(
+                                    len(set(got_ids[row_i].tolist()) & set(ref_ids[row_i].tolist())),
+                                    k_res,
+                                )
 
 
 if __name__ == "__main__":

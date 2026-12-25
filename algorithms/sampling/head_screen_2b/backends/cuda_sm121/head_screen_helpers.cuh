@@ -90,6 +90,7 @@ __device__ __forceinline__ uint32_t hs_exp1_s8(const uint32_t s_nib) {
 }
 
 // Expand 4 (sign, mag) bits into 4 packed signed int8 bytes in {-c1, -c0, +c0, +c1}.
+// Carry-safe for all c0, c1 in [0..127] (including c0 == 0).
 __device__ __forceinline__ uint32_t hs_exp2_s8(
     const uint32_t s_nib,
     const uint32_t m_nib,
@@ -99,8 +100,10 @@ __device__ __forceinline__ uint32_t hs_exp2_s8(
     const uint32_t ms = ((s_nib & 0x0Fu) * 0x00204081u) & 0x01010101u;
     const uint32_t mm = ((m_nib & 0x0Fu) * 0x00204081u) & 0x01010101u;
     const uint32_t wpos = mm * d_mag + c0_splat;
-    const uint32_t mask = ms * 0xFFu;
-    return (wpos ^ mask) + ms;
+    const uint32_t nz = ((wpos + 0x7F7F7F7Fu) & 0x80808080u) >> 7;
+    const uint32_t neg = ms & nz;
+    const uint32_t mask = neg * 0xFFu;
+    return (wpos ^ mask) + neg;
 }
 
 __device__ __forceinline__ void hs_mma_s8_m16n8k32(
