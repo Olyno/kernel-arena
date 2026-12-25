@@ -16,6 +16,7 @@
 #include <cuda_runtime.h>
 #include <math.h>
 #include <stdint.h>
+#include <stdio.h>
 
 #define SANDWICH_PDL_KERNEL (defined(__CUDA_ARCH__) && (__CUDA_ARCH__ >= 900))
 
@@ -271,7 +272,10 @@ void sandwich_dispatch(int B, const SandwichArgs& a, cudaStream_t stream) {
     cfg.stream = stream;
     cfg.attrs = attrs;
     cfg.numAttrs = 1;
-    cudaLaunchKernelExC(&cfg, fn, kargs);
+    const cudaError_t launch_err = cudaLaunchKernelExC(&cfg, fn, kargs);
+    if (launch_err != cudaSuccess) {
+        fprintf(stderr, "sandwich_dispatch: cudaLaunchKernelExC failed: %s\n", cudaGetErrorString(launch_err));
+    }
 #else
     (void)fn;
     (void)kargs;

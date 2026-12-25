@@ -277,7 +277,7 @@ class CptcXorTrellisContract(unittest.TestCase):
             self.assertRegex(txt, r'extern\s+"C"\s+void\s+' + fn + r'\s*\(')
     def test_tensor_core_cptc_and_pdl_features_present(self) -> None:
         txt = KERNEL_CU.read_text(encoding="utf-8")
-        for marker in (r"mma\.sync\.aligned\.m16n8k16\.row\.col\.f32\.f16\.f16\.f32", r"ldmatrix\.sync\.aligned\.m8n8\.x4\.shared\.b16", r"ld\.global\.nc\.L2::evict_first", r"\(45u \* s\) & 63u", r"\(53u \* b\) & 63u", r"cudaTriggerProgrammaticLaunchCompletion\(\)", r"cudaGridDependencySynchronize\(\)", r"cudaLaunchAttributeProgrammaticStreamSerialization", r"cudaLaunchKernelExC\("):
+        for marker in (r"mma\.sync\.aligned\.m16n8k16\.row\.col\.f32\.f16\.f16\.f32", r"ldmatrix\.sync\.aligned\.m8n8\.x4\.shared\.b16", r"createpolicy\.fractional\.L2::evict_first\.b64", r"ld\.global\.nc\.L1::no_allocate\.L2::cache_hint\.v4\.u32", r"\(45u \* s\) & 63u", r"\(53u \* b\) & 63u", r"cudaTriggerProgrammaticLaunchCompletion\(\)", r"cudaGridDependencySynchronize\(\)", r"cudaLaunchAttributeProgrammaticStreamSerialization", r"cudaLaunchKernelExC\(", r"if \(launch_err != cudaSuccess\)"):
             self.assertRegex(txt, marker)
     def test_kernel_is_rotation_free(self) -> None:
         for path in (KERNEL_CU, ORACLE_C):

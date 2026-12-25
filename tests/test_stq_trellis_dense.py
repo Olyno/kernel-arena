@@ -166,12 +166,14 @@ class StqTrellisContract(unittest.TestCase):
         txt = KERNEL_CU.read_text(encoding="utf-8")
         for marker in (
             r"mma\.sync\.aligned\.m16n8k16\.row\.col\.f32\.f16\.f16\.f32",
-            r"ld\.global\.nc\.L2::evict_first",
+            r"createpolicy\.fractional\.L2::evict_first\.b64",
+            r"ld\.global\.nc\.L1::no_allocate\.L2::cache_hint\.v4\.u32",
             r"cvt\.rn\.f16x2\.e2m1x2",
             r"cudaTriggerProgrammaticLaunchCompletion\(\)",
             r"cudaGridDependencySynchronize\(\)",
             r"cudaLaunchAttributeProgrammaticStreamSerialization",
             r"cudaLaunchKernelExC\(",
+            r"if \(launch_err != cudaSuccess\)",
         ):
             self.assertRegex(txt, marker)
 

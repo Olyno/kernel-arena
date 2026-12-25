@@ -18,6 +18,7 @@
 #include <cuda_runtime.h>
 #include <math.h>
 #include <stdint.h>
+#include <stdio.h>
 #include <string.h>
 
 namespace {
@@ -44,15 +45,28 @@ __device__ __forceinline__ int cxt_swz(int row, int hcol) {
     return hcol ^ ((row & 7) << 3);
 }
 
-__device__ __forceinline__ uint4 cxt_ldg_evict_first(const uint8_t* p) {
-#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 800
-    uint4 v;
-    asm("ld.global.nc.L2::evict_first.v4.u32 {%0, %1, %2, %3}, [%4];"
-        : "=r"(v.x), "=r"(v.y), "=r"(v.z), "=r"(v.w)
-        : "l"(p));
-    return v;
+__device__ __forceinline__ uint64_t cxt_evict_first_pol() {
+#if defined(__CUDA_ARCH__) && (__CUDA_ARCH__ >= 800)
+    uint64_t pol = 0ull;
+    asm volatile("createpolicy.fractional.L2::evict_first.b64 %0, 1.0;\n" : "=l"(pol));
+    return pol;
 #else
-    return *reinterpret_cast<const uint4*>(p);
+    return 0ull;
+#endif
+}
+
+__device__ __forceinline__ uint4 cxt_ldg_evict_first(const uint8_t* ptr, const uint64_t pol) {
+#if defined(__CUDA_ARCH__) && (__CUDA_ARCH__ >= 800)
+    uint4 out;
+    asm volatile(
+        "ld.global.nc.L1::no_allocate.L2::cache_hint.v4.u32 {%0, %1, %2, %3}, [%4], %5;\n"
+        : "=r"(out.x), "=r"(out.y), "=r"(out.z), "=r"(out.w)
+        : "l"(ptr), "l"(pol)
+    );
+    return out;
+#else
+    (void)pol;
+    return *reinterpret_cast<const uint4*>(ptr);
 #endif
 }
 
@@ -157,12 +171,13 @@ __global__ void __launch_bounds__(kThreads) cxt_pair1_kernel(
     sm.sLut[tid & 63] = kCxtLut[tid & 63];
     __syncthreads();
 
+    const uint64_t evict_pol = cxt_evict_first_pol();
     float acc_g[2][4] = {};
     float acc_u[2][4] = {};
 
     for (int st = 0; st < nslab; ++st) {
         {
-            const uint4 w = cxt_ldg_evict_first(sp + st * kSlabBytes);
+            const uint4 w = cxt_ldg_evict_first(sp + st * kSlabBytes, evict_pol);
             const uint32_t word[4] = {w.x, w.y, w.z, w.w};
 #pragma unroll
             for (int j = 0; j < kSlab; ++j) {
@@ -237,7 +252,7 @@ __global__ void __launch_bounds__(kThreads) cxt_pair1_kernel(
         __syncthreads();
     }
 
-    if (!FUSED) {
+    if constexpr (!FUSED) {
 #pragma unroll
         for (int ni = 0; ni < 2; ++ni) {
             const int col = i0 + wf * 16 + ni * 8 + t4 * 2;
@@ -258,27 +273,26 @@ __global__ void __launch_bounds__(kThreads) cxt_pair1_kernel(
                     make_float2(acc_u[ni][2], acc_u[ni][3]);
             }
         }
-        return;
-    }
-
-    /* Fused epilogue: silu(gate)*up straight to out[T, N/2] in registers --
-     * no transform, no intermediate global buffer, zero activation rotations. */
+    } else {
+        /* Fused epilogue: silu(gate)*up straight to out[T, N/2] in registers --
+         * no transform, no intermediate global buffer, zero activation rotations. */
 #pragma unroll
-    for (int ni = 0; ni < 2; ++ni) {
-        const int col = i0 + wf * 16 + ni * 8 + t4 * 2;
-        const int r0 = m0 + gid;
-        const int r1 = r0 + 8;
-        if (r0 < T) {
-            float* o0 = out + static_cast<size_t>(r0) * half + col;
-            *reinterpret_cast<float2*>(o0) = make_float2(
-                cxt_silu(acc_g[ni][0]) * acc_u[ni][0],
-                cxt_silu(acc_g[ni][1]) * acc_u[ni][1]);
-        }
-        if (r1 < T) {
-            float* o1 = out + static_cast<size_t>(r1) * half + col;
-            *reinterpret_cast<float2*>(o1) = make_float2(
-                cxt_silu(acc_g[ni][2]) * acc_u[ni][2],
-                cxt_silu(acc_g[ni][3]) * acc_u[ni][3]);
+        for (int ni = 0; ni < 2; ++ni) {
+            const int col = i0 + wf * 16 + ni * 8 + t4 * 2;
+            const int r0 = m0 + gid;
+            const int r1 = r0 + 8;
+            if (r0 < T) {
+                float* o0 = out + static_cast<size_t>(r0) * half + col;
+                *reinterpret_cast<float2*>(o0) = make_float2(
+                    cxt_silu(acc_g[ni][0]) * acc_u[ni][0],
+                    cxt_silu(acc_g[ni][1]) * acc_u[ni][1]);
+            }
+            if (r1 < T) {
+                float* o1 = out + static_cast<size_t>(r1) * half + col;
+                *reinterpret_cast<float2*>(o1) = make_float2(
+                    cxt_silu(acc_g[ni][2]) * acc_u[ni][2],
+                    cxt_silu(acc_g[ni][3]) * acc_u[ni][3]);
+            }
         }
     }
 }
@@ -313,7 +327,10 @@ void cxt_launch_pair1(
     cfg.stream = stream;
     cfg.attrs = attrs;
     cfg.numAttrs = 1;
-    cudaLaunchKernelExC(&cfg, fn, kargs);
+    const cudaError_t launch_err = cudaLaunchKernelExC(&cfg, fn, kargs);
+    if (launch_err != cudaSuccess) {
+        fprintf(stderr, "cxt_launch_pair1: cudaLaunchKernelExC failed: %s\n", cudaGetErrorString(launch_err));
+    }
 #else
     (void)grid; (void)fn; (void)kargs; (void)stream;
 #endif
