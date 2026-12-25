@@ -2344,5 +2344,34 @@
       "cpu": "champion.c"
     },
     "baselines": {}
+  },
+  {
+    "id": "fitq_trellis_gemm",
+    "algo": "gemm/fitq_trellis_gemm",
+    "issue": "CH-58",
+    "title": "FITQ 2.0 LUT-Free Trellis GEMM (fq2 / fq2p5 / fq3)",
+    "subtitle": "SM121a LUT-free trellis GEMV and Tensor-Core GEMM over input-major 16x16 streams with circular SHF.L state extraction, integer-multiply coarse decode, and factored-centre FP32/BF16 row-scale epilogue.",
+    "category": "gemm",
+    "category_label": "GEMM",
+    "priority": "sm121_priority",
+    "metric_unit": "GB/s",
+    "geometry": {
+      "M": 32,
+      "N": 6656,
+      "K": 6656,
+      "mode": 1,
+      "unit": 0.13025465607643127
+    },
+    "tolerances": {
+      "max_abs_err": 0.05,
+      "rel_l2": 0.002
+    },
+    "roofline_target": "1.5x-2.25x DRAM reduction over NVFP4 via LUT-free trellis decode into m16n8k16 Tensor Cores.",
+    "accent": "cyan",
+    "champion_files": {
+      "cuda_sm121": "champion.cu",
+      "cpu": "champion.c"
+    },
+    "baselines": {}
   }
 ]

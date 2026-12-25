@@ -1,0 +1,96 @@
+{
+  "id": "fitq_trellis_gemm",
+  "category": "gemm",
+  "title": "FITQ 2.0 LUT-Free Trellis GEMM (fq2 / fq2p5 / fq3)",
+  "priority": "sm121_priority",
+  "summary": "Geometry-parameterized SM121a LUT-free trellis-quantized GEMV and Tensor-Core GEMM over input-major 16x16 streams (modes: 0=fq2 2.0 bpw Q3, 1=fq2p5 2.5 bpw Q3, 2=fq3 3.0 bpw Q2+1f) using circular SHF.L state extraction, integer multiply coarse reconstruction, branch-free byte_perm+f16x2 conversion, warp-shuffle m16n8k16 fragment assembly, and factored-centre FP32/BF16 row-scale epilogue.",
+  "shapes": {
+    "target": {
+      "M": 32,
+      "N": 6656,
+      "K": 6656,
+      "mode": 1,
+      "unit": 0.13025465607643127
+    },
+    "verify": {
+      "M": 4,
+      "N": 64,
+      "K": 128,
+      "mode": 1,
+      "unit": 0.13025465607643127
+    }
+  },
+  "seed": 4801,
+  "bytes_moved_target": 15575040,
+  "tolerances": {
+    "max_abs_err": 0.05,
+    "rel_l2": 0.002
+  },
+  "metric_unit": "GB/s",
+  "c_abi": {
+    "symbol": "fitq_trellis_gemm_run",
+    "cuda_symbol": "fitq_trellis_gemm_cuda_launch",
+    "args": [
+      {
+        "name": "M",
+        "type": "int"
+      },
+      {
+        "name": "N",
+        "type": "int"
+      },
+      {
+        "name": "K",
+        "type": "int"
+      },
+      {
+        "name": "mode",
+        "type": "int"
+      },
+      {
+        "name": "unit",
+        "type": "float"
+      },
+      {
+        "name": "streams",
+        "type": "int32*",
+        "len_expr": "(K/16)*(N/16)*(16+4*mode)",
+        "init": {
+          "kind": "randint",
+          "low": 0,
+          "high": 2147483647
+        }
+      },
+      {
+        "name": "s_row",
+        "type": "float*",
+        "len_expr": "N",
+        "init": {
+          "kind": "uniform",
+          "low": 0.02,
+          "high": 0.25
+        }
+      },
+      {
+        "name": "x",
+        "type": "float*",
+        "len_expr": "M*K",
+        "init": {
+          "kind": "uniform",
+          "low": -1.0,
+          "high": 1.0
+        }
+      },
+      {
+        "name": "out",
+        "type": "float*",
+        "role": "output",
+        "len_expr": "M*N"
+      }
+    ]
+  },
+  "target_backends": [
+    "cuda_sm121",
+    "cpu"
+  ]
+}
