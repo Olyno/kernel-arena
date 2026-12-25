@@ -177,6 +177,71 @@ class StqTrellisContract(unittest.TestCase):
         ):
             self.assertRegex(txt, marker)
 
+    def test_cuda_prev_hi_nibble_extracted_at_chunk_boundary(self) -> None:
+        txt = KERNEL_CU.read_text(encoding="utf-8")
+        self.assertRegex(txt, r"const uint8_t pg = rb \? static_cast<uint8_t>\(__ldg\(gp - 1\) >> 4\) : 0u;")
+        self.assertRegex(txt, r"const uint8_t pu = rb \? static_cast<uint8_t>\(__ldg\(up - 1\) >> 4\) : 0u;")
+
+        gxx = shutil.which("g++")
+        if not gxx:
+            self.skipTest("no C++ compiler for the stq_fold4 regression check")
+
+        driver = textwrap.dedent(
+            """
+            #include <stdint.h>
+            #include <stdio.h>
+            #include <string.h>
+            #include "champion_cpu.cpp"
+
+            int main(void) {
+                uint8_t row[64];
+                for (int i = 0; i < 64; ++i) {
+                    row[i] = static_cast<uint8_t>(((i * 7 + 3) & 15) | (((i * 11 + 5) & 15) << 4));
+                }
+                row[15] = 0x5Au;  // distinct high (5) and low (10) nibbles at chunk boundary rb=16
+                row[31] = 0x2Du;  // distinct high (2) and low (13) nibbles at slab boundary rb=32
+
+                uint8_t got[64];
+                uint8_t prev_hi = 0u;
+                for (int rb = 0; rb < 64; rb += 16) {
+                    uint4 in_vec;
+                    memcpy(&in_vec, row + rb, 16);
+                    prev_hi = rb ? static_cast<uint8_t>(row[rb - 1] >> 4) : 0u;
+                    const uint4 out_vec = stq_fold4(in_vec, prev_hi);
+                    memcpy(got + rb, &out_vec, 16);
+                }
+
+                for (int k = 0; k < 128; ++k) {
+                    const uint8_t cur_byte = row[k >> 1];
+                    const uint8_t cur = static_cast<uint8_t>((k & 1) ? (cur_byte >> 4) : (cur_byte & 15u));
+                    const uint8_t prev_byte = (k == 0) ? 0u : row[(k - 1) >> 1];
+                    const uint8_t prev = (k == 0) ? 0u : static_cast<uint8_t>(((k - 1) & 1) ? (prev_byte >> 4) : (prev_byte & 15u));
+                    const uint8_t want_q = static_cast<uint8_t>((cur + prev) & 15u);
+                    const uint8_t got_byte = got[k >> 1];
+                    const uint8_t got_q = static_cast<uint8_t>((k & 1) ? (got_byte >> 4) : (got_byte & 15u));
+                    if (got_q != want_q) {
+                        fprintf(stderr, "chunk-boundary fold mismatch at k=%d: got=%u want=%u\\n", k, got_q, want_q);
+                        return 1;
+                    }
+                }
+                return 0;
+            }
+            """
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            (tmp_path / "cuda_runtime.h").write_text(CUDA_STUB_H, encoding="utf-8")
+            (tmp_path / "cuda_fp16.h").write_text(CUDA_FP16_STUB_H, encoding="utf-8")
+            champ = tmp_path / "champion_cpu.cpp"
+            champ.write_text(txt.replace("namespace {", "", 1).replace("}  // namespace", "", 1), encoding="utf-8")
+            drv = tmp_path / "fold_test.cpp"
+            drv.write_text(driver, encoding="utf-8")
+            exe = tmp_path / "fold_test"
+            build = subprocess.run([gxx, "-std=c++17", "-O2", "-I", str(tmp_path), str(drv), "-o", str(exe)], capture_output=True, text=True, env=_env())
+            self.assertEqual(build.returncode, 0, f"fold regression build failed:\n{build.stderr}")
+            run = subprocess.run([str(exe)], capture_output=True, text=True, timeout=60)
+            self.assertEqual(run.returncode, 0, f"fold regression failed:\n{run.stdout}{run.stderr}")
+
     def test_cuda_champion_cxx_syntax_with_runtime_stubs(self) -> None:
         gxx = shutil.which("g++")
         if not gxx:

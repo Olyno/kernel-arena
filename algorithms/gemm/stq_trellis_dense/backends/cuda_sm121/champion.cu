@@ -183,8 +183,8 @@ __global__ void __launch_bounds__(kThreads) stq_pair1_kernel(
             const uint8_t* gp = sym + static_cast<size_t>(i0 + rr) * halfk + rb;
             const uint8_t* up = sym
                 + static_cast<size_t>(half + i0 + rr) * halfk + rb;
-            const uint8_t pg = rb ? __ldg(gp - 1) : 0u;
-            const uint8_t pu = rb ? __ldg(up - 1) : 0u;
+            const uint8_t pg = rb ? static_cast<uint8_t>(__ldg(gp - 1) >> 4) : 0u;
+            const uint8_t pu = rb ? static_cast<uint8_t>(__ldg(up - 1) >> 4) : 0u;
             *reinterpret_cast<uint4*>(&sm.sBg[rr][chunk * 16]) =
                 stq_fold4(stq_ldg_evict_first(gp, evict_pol), pg);
             *reinterpret_cast<uint4*>(&sm.sBu[rr][chunk * 16]) =
