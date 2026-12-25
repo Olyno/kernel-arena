@@ -1,6 +1,7 @@
 #include <math.h>
 #include <stddef.h>
 #include <stdint.h>
+#include <stdlib.h>
 
 /* C99 CPU oracle for FITQ 2.0 LUT-free trellis GEMM (fq2, fq2p5, fq3).
  *
@@ -11,11 +12,13 @@
  *   y[m, r] = (sum_k q[r, k] * x[m, k] - centre * sum_k x[m, k]) * (unit * s_row[r])
  */
 
-#define FITQ_MODE_FQ2   0
-#define FITQ_MODE_FQ2P5 1
-#define FITQ_MODE_FQ3   2
-#define FITQ_TILE_DIM   16
-#define FITQ_N_STEPS    64
+#define FITQ_MODE_FQ2       0
+#define FITQ_MODE_FQ2P5     1
+#define FITQ_MODE_FQ3       2
+#define FITQ_TILE_DIM       16
+#define FITQ_N_STEPS        64
+#define FITQ_ROT_MAX_BLOCK  128
+#define FITQ_ROT_SCALE_EPS  1e-8f
 
 static const uint32_t FITQ_K0[4] = {
     0xA4B0A0D3u, 0x56A38BFBu, 0x67BC822Du, 0xED744423u
@@ -98,6 +101,118 @@ void fitq_trellis_decode_tile_q(
     }
 }
 
+static void fitq_gemm_row_run(
+    const int N,
+    const int K,
+    const int mode,
+    const float unit,
+    const uint32_t *u_streams,
+    const float *s_row,
+    const float *x_row,
+    float *out_row
+) {
+    const int n_tiles = N / FITQ_TILE_DIM;
+    const int k_tiles = K / FITQ_TILE_DIM;
+    const int w_tile = fitq_words_per_tile(mode);
+    const float centre = fitq_centre(mode);
+
+    double sum_x = 0.0;
+    for (int col = 0; col < K; ++col) {
+        sum_x += (double)x_row[col];
+    }
+
+    for (int col_base = 0; col_base < N; ++col_base) {
+        out_row[col_base] = 0.0f;
+    }
+
+    for (int kt = 0; kt < k_tiles; ++kt) {
+        const int k0 = kt * FITQ_TILE_DIM;
+        for (int nt = 0; nt < n_tiles; ++nt) {
+            const size_t tile_off =
+                ((size_t)kt * (size_t)n_tiles + (size_t)nt) * (size_t)w_tile;
+            uint8_t tile_q[256];
+            fitq_trellis_decode_tile_q(mode, u_streams + tile_off, tile_q);
+
+            const int n0 = nt * FITQ_TILE_DIM;
+            for (int row = 0; row < FITQ_TILE_DIM; ++row) {
+                float acc = out_row[n0 + row];
+                const uint8_t *q_row = tile_q + row * FITQ_TILE_DIM;
+                for (int col = 0; col < FITQ_TILE_DIM; ++col) {
+                    acc = fmaf((float)q_row[col], x_row[k0 + col], acc);
+                }
+                out_row[n0 + row] = acc;
+            }
+        }
+    }
+
+    for (int row = 0; row < N; ++row) {
+        const float centered = out_row[row] - centre * (float)sum_x;
+        out_row[row] = centered * (unit * s_row[row]);
+    }
+}
+
+static int fitq_block_size_valid(const int block_size) {
+    return block_size > 0 && (block_size & (block_size - 1)) == 0 && block_size <= FITQ_ROT_MAX_BLOCK;
+}
+
+int fitq_effective_block_size(const int K, const int max_block) {
+    if (K <= 0 || !fitq_block_size_valid(max_block)) return 0;
+
+    int block = 1;
+    while (block * 2 <= max_block && (K % (block * 2)) == 0) {
+        block *= 2;
+    }
+    return block;
+}
+
+int fitq_rotate_activations_row(
+    const int K,
+    const int block_size,
+    const float *in_scale,
+    const float *signs,
+    const float *x_in,
+    float *x_out
+) {
+    if (K <= 0 || !fitq_block_size_valid(block_size) || x_in == NULL || x_out == NULL) return -1;
+
+    const int eff_block = fitq_effective_block_size(K, block_size);
+    const float scale_norm = (eff_block >= 2) ? (1.0f / sqrtf((float)eff_block)) : 1.0f;
+    for (int base = 0; base < K; base += eff_block) {
+        for (int i = 0; i < eff_block; ++i) {
+            const int col = base + i;
+            float val = x_in[col];
+            if (in_scale != NULL) {
+                const float raw = in_scale[col];
+                const float denom = (raw > FITQ_ROT_SCALE_EPS) ? raw : FITQ_ROT_SCALE_EPS;
+                val /= denom;
+            }
+
+            if (signs != NULL && eff_block >= 2) {
+                val *= signs[col];
+            }
+            x_out[col] = val;
+        }
+
+        if (eff_block < 2) continue;
+
+        for (int stride = 1; stride < eff_block; stride <<= 1) {
+            for (int i = 0; i < eff_block; i += stride * 2) {
+                for (int off = 0; off < stride; ++off) {
+                    const float lhs = x_out[base + i + off];
+                    const float rhs = x_out[base + i + off + stride];
+                    x_out[base + i + off] = lhs + rhs;
+                    x_out[base + i + off + stride] = lhs - rhs;
+                }
+            }
+        }
+
+        for (int i = 0; i < eff_block; ++i) {
+            x_out[base + i] *= scale_norm;
+        }
+    }
+    return 0;
+}
+
 void fitq_trellis_gemm_run(
     const int M,
     const int N,
@@ -120,47 +235,58 @@ void fitq_trellis_gemm_run(
         return;
     }
 
-    const int n_tiles = N / FITQ_TILE_DIM;
-    const int k_tiles = K / FITQ_TILE_DIM;
-    const int w_tile = fitq_words_per_tile(mode);
-    const float centre = fitq_centre(mode);
     const uint32_t *u_streams = (const uint32_t *)streams;
-
     for (int i = 0; i < M; ++i) {
         const float *x_row = x + (size_t)i * (size_t)K;
         float *out_row = out + (size_t)i * (size_t)N;
-        double sum_x = 0.0;
-        for (int col = 0; col < K; ++col) {
-            sum_x += (double)x_row[col];
-        }
-
-        for (int col_base = 0; col_base < N; ++col_base) {
-            out_row[col_base] = 0.0f;
-        }
-
-        for (int kt = 0; kt < k_tiles; ++kt) {
-            const int k0 = kt * FITQ_TILE_DIM;
-            for (int nt = 0; nt < n_tiles; ++nt) {
-                const size_t tile_off =
-                    ((size_t)kt * (size_t)n_tiles + (size_t)nt) * (size_t)w_tile;
-                uint8_t tile_q[256];
-                fitq_trellis_decode_tile_q(mode, u_streams + tile_off, tile_q);
-
-                const int n0 = nt * FITQ_TILE_DIM;
-                for (int r = 0; r < FITQ_TILE_DIM; ++r) {
-                    float acc = out_row[n0 + r];
-                    const uint8_t *q_row = tile_q + r * FITQ_TILE_DIM;
-                    for (int c = 0; c < FITQ_TILE_DIM; ++c) {
-                        acc = fmaf((float)q_row[c], x_row[k0 + c], acc);
-                    }
-                    out_row[n0 + r] = acc;
-                }
-            }
-        }
-
-        for (int row = 0; row < N; ++row) {
-            const float centered = out_row[row] - centre * (float)sum_x;
-            out_row[row] = centered * (unit * s_row[row]);
-        }
+        fitq_gemm_row_run(N, K, mode, unit, u_streams, s_row, x_row, out_row);
     }
+}
+
+int fitq_trellis_gemm_rot_run(
+    const int M,
+    const int N,
+    const int K,
+    const int mode,
+    const float unit,
+    const int block_size,
+    const int32_t *streams,
+    const float *s_row,
+    const float *in_scale,
+    const float *signs,
+    const float *x,
+    float *out
+) {
+    if (
+        M <= 0
+        || N <= 0
+        || K <= 0
+        || (N & 15) != 0
+        || (K & 15) != 0
+        || !fitq_mode_valid(mode)
+        || !fitq_block_size_valid(block_size)
+        || streams == NULL
+        || s_row == NULL
+        || x == NULL
+        || out == NULL
+    ) {
+        return -1;
+    }
+
+    float *x_rot = (float *)malloc((size_t)K * sizeof(float));
+    if (x_rot == NULL) return -1;
+
+    const uint32_t *u_streams = (const uint32_t *)streams;
+    for (int i = 0; i < M; ++i) {
+        const float *x_row = x + (size_t)i * (size_t)K;
+        float *out_row = out + (size_t)i * (size_t)N;
+        if (fitq_rotate_activations_row(K, block_size, in_scale, signs, x_row, x_rot) != 0) {
+            free(x_rot);
+            return -1;
+        }
+        fitq_gemm_row_run(N, K, mode, unit, u_streams, s_row, x_rot, out_row);
+    }
+
+    free(x_rot);
+    return 0;
 }
