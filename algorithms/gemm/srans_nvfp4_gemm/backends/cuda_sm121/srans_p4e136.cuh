@@ -32,6 +32,16 @@ __device__ __forceinline__ uint32_t sr4_has_esc(const uint32_t packed) {
 __device__ __forceinline__ uint32_t sr4_decode4(
     const uint32_t nibs, const uint32_t p0, const uint32_t p1, const uint32_t p2, const uint32_t p3
 ) {
+#if defined(__CUDA_ARCH__)
+    // Default PTX prmt.b32 replicates bit 7 when selector bit 3 is 1.
+    // Sanitized ue4m3 scale bytes in pal[0..14] have bit 7 == 0 and pal[15] == 0,
+    // so unselected lanes evaluate to 0x00 and combine via one OR with zero mask.
+    uint32_t lo = 0u;
+    uint32_t hi = 0u;
+    asm("prmt.b32 %0, %1, %2, %3;" : "=r"(lo) : "r"(p0), "r"(p1), "r"(nibs));
+    asm("prmt.b32 %0, %1, %2, %3;" : "=r"(hi) : "r"(p2), "r"(p3), "r"(nibs ^ 0x8888u));
+    return lo | hi;
+#else
     const uint32_t sel = nibs & 0x7777u;
     const uint32_t lo = __byte_perm(p0, p1, sel);
     const uint32_t hi = __byte_perm(p2, p3, sel);
@@ -40,6 +50,7 @@ __device__ __forceinline__ uint32_t sr4_decode4(
         | ((nibs & 0x800u) ? 0x00FF0000u : 0u)
         | ((nibs & 0x8000u) ? 0xFF000000u : 0u);
     return (lo & ~mask) | (hi & mask);
+#endif
 }
 
 __device__ __forceinline__ void sr4_decode_row(
@@ -48,21 +59,29 @@ __device__ __forceinline__ void sr4_decode_row(
 ) {
     sfb0 = sr4_decode4(packed & 0xFFFFu, pal.x, pal.y, pal.z, pal.w);
     sfb1 = sr4_decode4(packed >> 16, pal.x, pal.y, pal.z, pal.w);
-    if (__builtin_expect(sr4_has_esc(packed) != 0u, 0)) {
-        uint32_t pos = esc_pos;
+    const uint32_t esc_mask = sr4_has_esc(packed);
+    if (__any_sync(0xFFFFFFFFu, esc_mask != 0u)) {
+        if (esc_mask != 0u) {
+            uint32_t pos = esc_pos;
+            if ((esc_mask & 0xFFFFu) != 0u) {
 #pragma unroll
-        for (int j = 0; j < 4; ++j) {
-            if (((packed >> (j * 4)) & 0xFu) == 0xFu) {
-                sfb0 = (sfb0 & ~(0xFFu << (j * 8))) | (static_cast<uint32_t>(__ldg(esc_bytes + pos++)) << (j * 8));
+                for (int i = 0; i < 4; ++i) {
+                    if ((esc_mask & (1u << (i * 4))) != 0u) {
+                        sfb0 |= static_cast<uint32_t>(__ldg(esc_bytes + pos++)) << (i * 8);
+                    }
+                }
             }
-        }
+
+            if ((esc_mask >> 16) != 0u) {
 #pragma unroll
-        for (int j = 0; j < 4; ++j) {
-            if (((packed >> (16 + j * 4)) & 0xFu) == 0xFu) {
-                sfb1 = (sfb1 & ~(0xFFu << (j * 8))) | (static_cast<uint32_t>(__ldg(esc_bytes + pos++)) << (j * 8));
+                for (int i = 0; i < 4; ++i) {
+                    if ((esc_mask & (1u << (16 + i * 4))) != 0u) {
+                        sfb1 |= static_cast<uint32_t>(__ldg(esc_bytes + pos++)) << (i * 8);
+                    }
+                }
             }
+            esc_pos = pos;
         }
-        esc_pos = pos;
     }
 }
 

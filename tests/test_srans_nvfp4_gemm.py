@@ -458,12 +458,24 @@ class TestCpuCodecAndGemm(unittest.TestCase):
 
     def test_p4e_encode_decode_bit_exact_and_compression(self):
         lib = load_cpu_lib()
-        for N, K, n_uniq, seed in ((128, 128, 65, 301), (256, 512, 96, 302), (512, 2048, 65, 303)):
+        for N, K, n_uniq, seed in (
+            (128, 128, 1, 300),
+            (128, 128, 15, 304),
+            (128, 128, 16, 305),
+            (128, 128, 65, 301),
+            (256, 512, 96, 302),
+            (256, 512, 128, 306),
+            (256, 512, 256, 307),
+            (512, 2048, 65, 303),
+        ):
             rng = np.random.default_rng(seed)
-            probs = np.exp(-0.45 * np.arange(n_uniq))
-            probs /= probs.sum()
-            raw = rng.choice(np.arange(62, 62 + n_uniq, dtype=np.uint8), size=(N, K // GROUP), p=probs).astype(np.uint8)
-            raw = np.where((raw & 0x7F) == 0x7F, np.uint8(0), raw & 0x7F)
+            if n_uniq == 256:
+                raw = rng.integers(0, 256, size=(N, K // GROUP), dtype=np.uint8)
+            else:
+                probs = np.exp(-0.45 * np.arange(n_uniq))
+                probs /= probs.sum()
+                raw = rng.choice(np.arange(0, n_uniq, dtype=np.uint8), size=(N, K // GROUP), p=probs).astype(np.uint8)
+            expected = np.where((raw & 0x7F) == 0x7F, np.uint8(0), raw & 0x7F)
             pal4 = np.zeros(4, dtype=np.uint32)
             n4 = np.zeros((N // 32) * (K // 128) * 32, dtype=np.uint32)
             esc_off = np.zeros(N, dtype=np.uint32)
@@ -491,7 +503,7 @@ class TestCpuCodecAndGemm(unittest.TestCase):
                 ),
                 0,
             )
-            self.assertTrue(np.array_equal(dec, raw))
+            self.assertTrue(np.array_equal(dec, expected), msg=("p4e_cpu_roundtrip", N, K, n_uniq))
             if N >= 512:
                 self.assertLess(n4.nbytes + esc_off.nbytes + esc_len.value, int(raw.nbytes * 0.6))
 
