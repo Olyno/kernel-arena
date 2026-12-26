@@ -2,8 +2,8 @@
 // Adapted from the gqa16_decode tree-verify remap design by Layr Labs.
 // SM121a champion: geometry-parameterized GQA tree-verify attention (M=1..32).
 // Double-buffered cp.async.cg KV staging shared across grouped Q-heads in registers,
-// 5-bit packed ancestor remap table (depth 1..6, up to 32 physical slots), exact
-// FA2-style online softmax. Zero PTX spills, zero odd-UR descriptors.
+// vectorized D=64/128/256 fast paths, 5-bit packed ancestor remap + arbitrary-depth
+// parent-index mode, and exact FA2-style online softmax. Zero PTX spills, zero odd-UR.
 #include <cuda_runtime.h>
 #include <math.h>
 #include <stdint.h>
@@ -12,10 +12,14 @@
 
 namespace {
 
-template <int HEAD_DIM, int Q_PER_WARP>
+template <int HEAD_DIM, int Q_PER_WARP, int TILE_K, int VEC_W>
 __global__ void __launch_bounds__(kGvtThreads) gvt_vec_kernel(
-    int q_tokens, int Q_heads, int KV_heads,
-    int prefix_len, int window_left, float scale,
+    const int q_tokens,
+    const int Q_heads,
+    const int KV_heads,
+    const int prefix_len,
+    const int window_left,
+    const float scale,
     const float* __restrict__ q,
     const float* __restrict__ k_prefix,
     const float* __restrict__ v_prefix,
@@ -24,198 +28,317 @@ __global__ void __launch_bounds__(kGvtThreads) gvt_vec_kernel(
     const int32_t* __restrict__ tree_remap,
     float* __restrict__ out
 ) {
-    constexpr int kVec = HEAD_DIM / 128; // float4 vectors per lane (32 lanes * 4 * kVec == HEAD_DIM)
-    static_assert(kVec >= 1 && kVec * 128 == HEAD_DIM, "HEAD_DIM must be 128 * kVec");
+    using Traits = GvtVecTraits<VEC_W>;
+    using Vec = typename Traits::Vec;
 
-    __shared__ __align__(16) float sK[2][kGvtTileK][HEAD_DIM];
-    __shared__ __align__(16) float sV[2][kGvtTileK][HEAD_DIM];
+    constexpr int kVec = HEAD_DIM / (32 * VEC_W);
+    constexpr int kF4PerRow = HEAD_DIM / 4;
+    constexpr int kTotalF4 = TILE_K * kF4PerRow;
+    static_assert(kVec >= 1 && kVec * 32 * VEC_W == HEAD_DIM, "HEAD_DIM must match lane vector width");
+    static_assert(kF4PerRow * 4 == HEAD_DIM, "HEAD_DIM must be a multiple of 4 for cp.async.cg");
+
+    __shared__ __align__(16) float sK[2][TILE_K][HEAD_DIM];
+    __shared__ __align__(16) float sV[2][TILE_K][HEAD_DIM];
+    __shared__ int shared_slots[kGvtMaxQ];
+    __shared__ int shared_seq_sub;
 
     const int tid = static_cast<int>(threadIdx.x);
     const int warp = tid >> 5;
     const int lane = tid & 31;
     const int qt = static_cast<int>(blockIdx.x);
     const int kvh = static_cast<int>(blockIdx.y);
-    const int gqa = Q_heads / KV_heads;
+    const int gqa_ratio = Q_heads / KV_heads;
     const int q_group_base = warp * Q_PER_WARP;
-    const int qh_base = kvh * gqa + q_group_base;
+    const int qh_base = kvh * gqa_ratio + q_group_base;
 
-    int use_tree = 0, seq_sub = 0, base_sub = 0, pos_q = 0, prefix_start = 0;
+    int tree_mode = 0;
+    int seq_sub = 0;
+    int base_sub = 0;
+    int pos_q = 0;
+    int prefix_start = 0;
     uint32_t remap_packed = 0u;
-    gvt_decode_tree_row(qt, prefix_len, window_left, tree_remap,
-                        use_tree, seq_sub, base_sub, remap_packed, pos_q, prefix_start);
+    gvt_decode_tree_row(
+        qt, prefix_len, window_left, tree_remap,
+        tree_mode, seq_sub, base_sub, remap_packed, pos_q, prefix_start
+    );
 
-    float4 q_reg[Q_PER_WARP][kVec];
-    float4 o_reg[Q_PER_WARP][kVec];
+    if (tree_mode == 2) {
+        if (tid == 0) {
+            shared_seq_sub = gvt_decode_parent_chain(qt, q_tokens, tree_remap, shared_slots);
+        }
+
+        __syncthreads();
+        seq_sub = shared_seq_sub;
+        pos_q = prefix_len + (seq_sub > 0 ? seq_sub - 1 : 0);
+        prefix_start = gvt_prefix_start(pos_q, prefix_len, window_left);
+    }
+
+    Vec q_reg[Q_PER_WARP][kVec];
+    Vec o_reg[Q_PER_WARP][kVec];
     float m_reg[Q_PER_WARP];
     float l_reg[Q_PER_WARP];
     bool h_valid[Q_PER_WARP];
 
 #pragma unroll
-    for (int h = 0; h < Q_PER_WARP; ++h) {
-        const int g_off = q_group_base + h;
-        h_valid[h] = (g_off < gqa);
-        m_reg[h] = -1e30f;
-        l_reg[h] = 0.0f;
-        const float* qp = q + (static_cast<size_t>(qt) * Q_heads + (qh_base + h)) * HEAD_DIM;
+    for (int head_idx = 0; head_idx < Q_PER_WARP; ++head_idx) {
+        const int g_off = q_group_base + head_idx;
+        h_valid[head_idx] = (g_off < gqa_ratio);
+        m_reg[head_idx] = -1e30f;
+        l_reg[head_idx] = 0.0f;
+
+        const float* const query_ptr = q + (static_cast<size_t>(qt) * static_cast<size_t>(Q_heads) + static_cast<size_t>(qh_base + head_idx)) * static_cast<size_t>(HEAD_DIM);
+
 #pragma unroll
-        for (int v = 0; v < kVec; ++v) {
-            o_reg[h][v] = make_float4(0.0f, 0.0f, 0.0f, 0.0f);
-            if (h_valid[h]) {
-                q_reg[h][v] = __ldg(reinterpret_cast<const float4*>(qp) + v * 32 + lane);
-            } else {
-                q_reg[h][v] = make_float4(0.0f, 0.0f, 0.0f, 0.0f);
-            }
+        for (int vec_idx = 0; vec_idx < kVec; ++vec_idx) {
+            o_reg[head_idx][vec_idx] = Traits::zero();
+            q_reg[head_idx][vec_idx] = h_valid[head_idx]
+                ? __ldg(reinterpret_cast<const Vec*>(query_ptr) + vec_idx * 32 + lane)
+                : Traits::zero();
         }
     }
 
-    const size_t kv_tok_stride = static_cast<size_t>(KV_heads) * HEAD_DIM;
+    const size_t kv_tok_stride = static_cast<size_t>(KV_heads) * static_cast<size_t>(HEAD_DIM);
     const int total_prefix = prefix_len - prefix_start;
-    const int n_tiles = (total_prefix + kGvtTileK - 1) / kGvtTileK;
-    constexpr int kTotalF4 = kGvtTileK * (HEAD_DIM / 4);
+    const int num_tiles = (total_prefix + TILE_K - 1) / TILE_K;
 
-    auto load_tile = [&](int buf, int tile_idx) {
-        const int pk_base = prefix_start + tile_idx * kGvtTileK;
+    auto load_tile = [&](const int buf, const int tile_idx) {
+        const int pk_base = prefix_start + tile_idx * TILE_K;
+
 #pragma unroll
         for (int idx = tid; idx < kTotalF4; idx += kGvtThreads) {
-            const int tk = idx / (HEAD_DIM / 4);
-            const int c4 = (idx % (HEAD_DIM / 4)) << 2;
+            const int tk = idx / kF4PerRow;
+            const int col = (idx % kF4PerRow) << 2;
             const int pk = pk_base + tk;
+
             if (pk < prefix_len) {
-                const size_t off = static_cast<size_t>(pk) * kv_tok_stride + static_cast<size_t>(kvh) * HEAD_DIM + c4;
-                gvt_cp16(&sK[buf][tk][c4], k_prefix + off);
-                gvt_cp16(&sV[buf][tk][c4], v_prefix + off);
+                const size_t off = static_cast<size_t>(pk) * kv_tok_stride + static_cast<size_t>(kvh) * static_cast<size_t>(HEAD_DIM) + static_cast<size_t>(col);
+                gvt_cp16(&sK[buf][tk][col], k_prefix + off);
+                gvt_cp16(&sV[buf][tk][col], v_prefix + off);
             } else {
-                *reinterpret_cast<float4*>(&sK[buf][tk][c4]) = make_float4(0.0f, 0.0f, 0.0f, 0.0f);
-                *reinterpret_cast<float4*>(&sV[buf][tk][c4]) = make_float4(0.0f, 0.0f, 0.0f, 0.0f);
+                *reinterpret_cast<float4*>(&sK[buf][tk][col]) = make_float4(0.0f, 0.0f, 0.0f, 0.0f);
+                *reinterpret_cast<float4*>(&sV[buf][tk][col]) = make_float4(0.0f, 0.0f, 0.0f, 0.0f);
             }
         }
+
         gvt_cp_commit();
     };
 
-    auto attend_f4 = [&](const float4* kv_in, const float4* vv_in) {
+    auto attend_vec = [&](const Vec* const key_in, const Vec* const val_in) {
 #pragma unroll
-        for (int h = 0; h < Q_PER_WARP; ++h) {
-            if (!h_valid[h]) continue;
+        for (int head_idx = 0; head_idx < Q_PER_WARP; ++head_idx) {
+            if (!h_valid[head_idx]) continue;
+
             float dot = 0.0f;
+
 #pragma unroll
-            for (int v = 0; v < kVec; ++v) {
-                dot = fmaf(q_reg[h][v].x, kv_in[v].x, dot);
-                dot = fmaf(q_reg[h][v].y, kv_in[v].y, dot);
-                dot = fmaf(q_reg[h][v].z, kv_in[v].z, dot);
-                dot = fmaf(q_reg[h][v].w, kv_in[v].w, dot);
+            for (int vec_idx = 0; vec_idx < kVec; ++vec_idx) {
+                dot = Traits::dot(q_reg[head_idx][vec_idx], key_in[vec_idx], dot);
             }
-            const float sc = gvt_warp_sum_f32(dot) * scale;
-            const float m_new = fmaxf(sc, m_reg[h]);
-            const float alpha = (l_reg[h] > 0.0f) ? expf(m_reg[h] - m_new) : 0.0f;
-            const float p = expf(sc - m_new);
-            l_reg[h] = l_reg[h] * alpha + p;
-            m_reg[h] = m_new;
+
+            const float score = gvt_warp_sum_f32(dot) * scale;
+            const float max_new = fmaxf(score, m_reg[head_idx]);
+            const float alpha = (l_reg[head_idx] > 0.0f) ? expf(m_reg[head_idx] - max_new) : 0.0f;
+            const float prob = expf(score - max_new);
+            l_reg[head_idx] = l_reg[head_idx] * alpha + prob;
+            m_reg[head_idx] = max_new;
+
 #pragma unroll
-            for (int v = 0; v < kVec; ++v) {
-                o_reg[h][v].x = fmaf(p, vv_in[v].x, o_reg[h][v].x * alpha);
-                o_reg[h][v].y = fmaf(p, vv_in[v].y, o_reg[h][v].y * alpha);
-                o_reg[h][v].z = fmaf(p, vv_in[v].z, o_reg[h][v].z * alpha);
-                o_reg[h][v].w = fmaf(p, vv_in[v].w, o_reg[h][v].w * alpha);
+            for (int vec_idx = 0; vec_idx < kVec; ++vec_idx) {
+                Traits::accum(o_reg[head_idx][vec_idx], val_in[vec_idx], prob, alpha);
             }
         }
     };
 
-    if (n_tiles > 0) load_tile(0, 0);
-    for (int t = 0; t < n_tiles; ++t) {
-        const int cur = t & 1;
-        if (t + 1 < n_tiles) {
-            load_tile(cur ^ 1, t + 1);
+    if (num_tiles > 0) load_tile(0, 0);
+
+    for (int tile_idx = 0; tile_idx < num_tiles; ++tile_idx) {
+        const int cur = tile_idx & 1;
+
+        if (tile_idx + 1 < num_tiles) {
+            load_tile(cur ^ 1, tile_idx + 1);
             gvt_cp_wait<1>();
         } else {
             gvt_cp_wait<0>();
         }
+
         __syncthreads();
 
-        const int valid_k = (prefix_len - (prefix_start + t * kGvtTileK) < kGvtTileK)
-            ? (prefix_len - (prefix_start + t * kGvtTileK)) : kGvtTileK;
+        const int rem_k = prefix_len - (prefix_start + tile_idx * TILE_K);
+        const int valid_k = (rem_k < TILE_K) ? rem_k : TILE_K;
+
         for (int tk = 0; tk < valid_k; ++tk) {
-            float4 kv_in[kVec], vv_in[kVec];
+            Vec key_in[kVec];
+            Vec val_in[kVec];
+
 #pragma unroll
-            for (int v = 0; v < kVec; ++v) {
-                kv_in[v] = *reinterpret_cast<const float4*>(&sK[cur][tk][(v * 32 + lane) * 4]);
-                vv_in[v] = *reinterpret_cast<const float4*>(&sV[cur][tk][(v * 32 + lane) * 4]);
+            for (int vec_idx = 0; vec_idx < kVec; ++vec_idx) {
+                const int col = (vec_idx * 32 + lane) * VEC_W;
+                key_in[vec_idx] = *reinterpret_cast<const Vec*>(&sK[cur][tk][col]);
+                val_in[vec_idx] = *reinterpret_cast<const Vec*>(&sV[cur][tk][col]);
             }
-            attend_f4(kv_in, vv_in);
+
+            attend_vec(key_in, val_in);
         }
+
         __syncthreads();
     }
 
-    const int n_draft = use_tree ? seq_sub : (qt + 1);
-    for (int j = 0; j < n_draft; ++j) {
-        const int pos_k = prefix_len + j;
+    for (int step_idx = 0; step_idx < seq_sub; ++step_idx) {
+        const int pos_k = prefix_len + step_idx;
         if (window_left >= 0 && pos_k < pos_q - window_left) continue;
-        const int slot = gvt_draft_slot(j, use_tree, base_sub, remap_packed, q_tokens);
+        const int slot = gvt_draft_slot(step_idx, tree_mode, base_sub, remap_packed, shared_slots, q_tokens);
         if (slot < 0) continue;
-        const size_t off = static_cast<size_t>(slot) * kv_tok_stride + static_cast<size_t>(kvh) * HEAD_DIM;
-        float4 kv_in[kVec], vv_in[kVec];
+
+        const size_t off = static_cast<size_t>(slot) * kv_tok_stride + static_cast<size_t>(kvh) * static_cast<size_t>(HEAD_DIM);
+        Vec key_in[kVec];
+        Vec val_in[kVec];
+
 #pragma unroll
-        for (int v = 0; v < kVec; ++v) {
-            kv_in[v] = __ldg(reinterpret_cast<const float4*>(k_draft + off) + v * 32 + lane);
-            vv_in[v] = __ldg(reinterpret_cast<const float4*>(v_draft + off) + v * 32 + lane);
+        for (int vec_idx = 0; vec_idx < kVec; ++vec_idx) {
+            key_in[vec_idx] = __ldg(reinterpret_cast<const Vec*>(k_draft + off) + vec_idx * 32 + lane);
+            val_in[vec_idx] = __ldg(reinterpret_cast<const Vec*>(v_draft + off) + vec_idx * 32 + lane);
         }
-        attend_f4(kv_in, vv_in);
+
+        attend_vec(key_in, val_in);
     }
 
 #pragma unroll
-    for (int h = 0; h < Q_PER_WARP; ++h) {
-        if (!h_valid[h]) continue;
-        const float inv_l = (l_reg[h] > 0.0f) ? (1.0f / l_reg[h]) : 0.0f;
-        float4* op = reinterpret_cast<float4*>(
-            out + (static_cast<size_t>(qt) * Q_heads + (qh_base + h)) * HEAD_DIM);
+    for (int head_idx = 0; head_idx < Q_PER_WARP; ++head_idx) {
+        if (!h_valid[head_idx]) continue;
+
+        const float inv_l = (l_reg[head_idx] > 0.0f) ? (1.0f / l_reg[head_idx]) : 0.0f;
+        Vec* const out_vec_ptr = reinterpret_cast<Vec*>(
+            out + (static_cast<size_t>(qt) * static_cast<size_t>(Q_heads) + static_cast<size_t>(qh_base + head_idx)) * static_cast<size_t>(HEAD_DIM)
+        );
+
 #pragma unroll
-        for (int v = 0; v < kVec; ++v) {
-            op[v * 32 + lane] = make_float4(
-                o_reg[h][v].x * inv_l, o_reg[h][v].y * inv_l,
-                o_reg[h][v].z * inv_l, o_reg[h][v].w * inv_l);
+        for (int vec_idx = 0; vec_idx < kVec; ++vec_idx) {
+            out_vec_ptr[vec_idx * 32 + lane] = Traits::scale(o_reg[head_idx][vec_idx], inv_l);
         }
+    }
+}
+
+template <int HEAD_DIM, int TILE_K, int VEC_W>
+void gvt_launch_vec_for_gqa(
+    const dim3 grid,
+    const int gqa_ratio,
+    const int q_tokens,
+    const int Q_heads,
+    const int KV_heads,
+    const int prefix_len,
+    const int window_left,
+    const float scale,
+    const float* const q,
+    const float* const k_prefix,
+    const float* const v_prefix,
+    const float* const k_draft,
+    const float* const v_draft,
+    const int32_t* const tree_remap,
+    float* const out,
+    cudaStream_t stream
+) {
+    if (gqa_ratio <= 4) {
+        gvt_vec_kernel<HEAD_DIM, 1, TILE_K, VEC_W><<<grid, kGvtThreads, 0, stream>>>(
+            q_tokens, Q_heads, KV_heads, prefix_len, window_left, scale,
+            q, k_prefix, v_prefix, k_draft, v_draft, tree_remap, out
+        );
+    } else if (gqa_ratio <= 8) {
+        gvt_vec_kernel<HEAD_DIM, 2, TILE_K, VEC_W><<<grid, kGvtThreads, 0, stream>>>(
+            q_tokens, Q_heads, KV_heads, prefix_len, window_left, scale,
+            q, k_prefix, v_prefix, k_draft, v_draft, tree_remap, out
+        );
+    } else {
+        gvt_vec_kernel<HEAD_DIM, 4, TILE_K, VEC_W><<<grid, kGvtThreads, 0, stream>>>(
+            q_tokens, Q_heads, KV_heads, prefix_len, window_left, scale,
+            q, k_prefix, v_prefix, k_draft, v_draft, tree_remap, out
+        );
     }
 }
 
 }  // namespace
 
 extern "C" void gqa_verify_tree_cuda_launch(
-    int q_tokens, int Q_heads, int KV_heads, int D,
-    int prefix_len, int window_left,
-    const float* q, const float* k_prefix, const float* v_prefix,
-    const float* k_draft, const float* v_draft,
-    const int32_t* tree_remap, float* out,
+    int q_tokens,
+    int Q_heads,
+    int KV_heads,
+    int D,
+    int prefix_len,
+    int window_left,
+    const float* q,
+    const float* k_prefix,
+    const float* v_prefix,
+    const float* k_draft,
+    const float* v_draft,
+    const int32_t* tree_remap,
+    float* out,
     cudaStream_t stream
 ) {
-    if (q_tokens <= 0 || q_tokens > kGvtMaxQ || Q_heads <= 0 || KV_heads <= 0 || D <= 0) return;
-    if ((Q_heads % KV_heads) != 0 || prefix_len < 0) return;
-    if (!q || !k_draft || !v_draft || !out) return;
-    if (prefix_len > 0 && (!k_prefix || !v_prefix)) return;
-
-    const float scale = 1.0f / sqrtf(static_cast<float>(D));
-    const int gqa = Q_heads / KV_heads;
-    const bool aligned16 = ((((uintptr_t)q | (uintptr_t)k_draft | (uintptr_t)v_draft | (uintptr_t)out) & 15u) == 0u)
-        && (prefix_len == 0 || ((((uintptr_t)k_prefix | (uintptr_t)v_prefix) & 15u) == 0u));
-
-    if (aligned16 && D == 128 && gqa <= 16) {
-        dim3 grid(static_cast<unsigned>(q_tokens), static_cast<unsigned>(KV_heads));
-        if (gqa <= 4) {
-            gvt_vec_kernel<128, 1><<<grid, kGvtThreads, 0, stream>>>(
-                q_tokens, Q_heads, KV_heads, prefix_len, window_left, scale,
-                q, k_prefix, v_prefix, k_draft, v_draft, tree_remap, out);
-        } else if (gqa <= 8) {
-            gvt_vec_kernel<128, 2><<<grid, kGvtThreads, 0, stream>>>(
-                q_tokens, Q_heads, KV_heads, prefix_len, window_left, scale,
-                q, k_prefix, v_prefix, k_draft, v_draft, tree_remap, out);
-        } else {
-            gvt_vec_kernel<128, 4><<<grid, kGvtThreads, 0, stream>>>(
-                q_tokens, Q_heads, KV_heads, prefix_len, window_left, scale,
-                q, k_prefix, v_prefix, k_draft, v_draft, tree_remap, out);
-        }
+    if (
+        q_tokens <= 0
+        || q_tokens > kGvtMaxQ
+        || Q_heads <= 0
+        || KV_heads <= 0
+        || D <= 0
+    ) {
         return;
     }
 
-    dim3 grid(static_cast<unsigned>((Q_heads + kGvtWarps - 1) / kGvtWarps), static_cast<unsigned>(q_tokens));
+    if ((Q_heads % KV_heads) != 0 || prefix_len < 0) return;
+
+    if (
+        q == nullptr
+        || k_draft == nullptr
+        || v_draft == nullptr
+        || out == nullptr
+    ) {
+        return;
+    }
+
+    if (prefix_len > 0 && (k_prefix == nullptr || v_prefix == nullptr)) return;
+
+    const float scale = 1.0f / sqrtf(static_cast<float>(D));
+    const int gqa_ratio = Q_heads / KV_heads;
+    const uintptr_t base_mask =
+        reinterpret_cast<uintptr_t>(q)
+        | reinterpret_cast<uintptr_t>(k_draft)
+        | reinterpret_cast<uintptr_t>(v_draft)
+        | reinterpret_cast<uintptr_t>(out);
+    const uintptr_t prefix_mask = (prefix_len == 0)
+        ? 0u
+        : (reinterpret_cast<uintptr_t>(k_prefix) | reinterpret_cast<uintptr_t>(v_prefix));
+    const bool aligned16 = ((base_mask | prefix_mask) & 15u) == 0u;
+
+    if (aligned16 && gqa_ratio <= 16) {
+        const dim3 grid(static_cast<unsigned>(q_tokens), static_cast<unsigned>(KV_heads));
+
+        if (D == 64) {
+            gvt_launch_vec_for_gqa<64, 16, 2>(
+                grid, gqa_ratio, q_tokens, Q_heads, KV_heads, prefix_len, window_left, scale,
+                q, k_prefix, v_prefix, k_draft, v_draft, tree_remap, out, stream
+            );
+            return;
+        }
+
+        if (D == 128) {
+            gvt_launch_vec_for_gqa<128, 16, 4>(
+                grid, gqa_ratio, q_tokens, Q_heads, KV_heads, prefix_len, window_left, scale,
+                q, k_prefix, v_prefix, k_draft, v_draft, tree_remap, out, stream
+            );
+            return;
+        }
+
+        if (D == 256) {
+            gvt_launch_vec_for_gqa<256, 8, 4>(
+                grid, gqa_ratio, q_tokens, Q_heads, KV_heads, prefix_len, window_left, scale,
+                q, k_prefix, v_prefix, k_draft, v_draft, tree_remap, out, stream
+            );
+            return;
+        }
+    }
+
+    const dim3 grid(static_cast<unsigned>((Q_heads + kGvtWarps - 1) / kGvtWarps), static_cast<unsigned>(q_tokens));
     gvt_generic_kernel<<<grid, kGvtThreads, 0, stream>>>(
         q_tokens, Q_heads, KV_heads, D, prefix_len, window_left, scale,
-        q, k_prefix, v_prefix, k_draft, v_draft, tree_remap, out);
+        q, k_prefix, v_prefix, k_draft, v_draft, tree_remap, out
+    );
 }
