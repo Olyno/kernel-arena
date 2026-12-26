@@ -2427,5 +2427,36 @@
       "cpu": "champion.c"
     },
     "baselines": {}
+  },
+  {
+    "id": "turboquant_kv",
+    "algo": "attention/turboquant_kv",
+    "issue": "CH-61",
+    "title": "TurboQuant 2.5-3.5-bit Unbiased Hadamard-Rotated KV Attention",
+    "subtitle": "Geometry-parameterized fused decode attention over 2.5/3.0/3.5-bit TurboQuant (arXiv:2504.19874) Hadamard-rotated KV caches: online warp FWHT-32/64/128 rotation (zero matrix materialize), optimal Gaussian Lloyd-Max MSE codebooks, and 1-bit unbiased QJL-style residual directional sign correction for zero inner-product bias across arbitrary head dimensions divisible by 32.",
+    "category": "attention",
+    "category_label": "Attention",
+    "priority": "sm121_priority",
+    "metric_unit": "GB/s",
+    "geometry": {
+      "M": 1,
+      "S": 2048,
+      "H_q": 32,
+      "H_kv": 2,
+      "D": 128,
+      "mode": 1,
+      "seed": 20250419
+    },
+    "tolerances": {
+      "max_abs_err": 0.0005,
+      "rel_l2": 0.0005
+    },
+    "roofline_target": "85% Peak Bandwidth",
+    "accent": "vermilion",
+    "champion_files": {
+      "cuda_sm121": "champion.cu",
+      "cpu": "champion.c"
+    },
+    "baselines": {}
   }
 ]
