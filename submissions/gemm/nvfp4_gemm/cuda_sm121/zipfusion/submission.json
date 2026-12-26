@@ -1,0 +1,16 @@
+{
+  "algo": "gemm/nvfp4_gemm",
+  "backend": "cuda_sm121",
+  "handle": "zipfusion",
+  "entry_point": "challenger.cu",
+  "symbol": "zipfusion_nvfp4_gemm_launch",
+  "language": "cuda",
+  "compile_flags": [
+    "-O3",
+    "-std=c++17",
+    "-gencode",
+    "arch=compute_121a,code=sm_121a",
+    "-Xptxas=-v,-Werror"
+  ],
+  "summary": "ZipFusion-NVFP4 lossless entropy-coded NVFP4 weights (10-bit table rANS for E2M1 nibbles + adaptive 0/2/4/8-bit delta coding for E4M3 group-16 scales, 128B-aligned header) with fused branch-free in-register decode and warp-reduced FP32 accumulation."
+}
