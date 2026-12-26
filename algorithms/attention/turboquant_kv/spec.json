@@ -1,0 +1,138 @@
+{
+  "id": "turboquant_kv",
+  "category": "attention",
+  "title": "TurboQuant 2.5-3.5-bit Unbiased Hadamard-Rotated KV Attention",
+  "priority": "sm121_priority",
+  "summary": "Geometry-parameterized fused decode attention over 2.5/3.0/3.5-bit TurboQuant (arXiv:2504.19874) Hadamard-rotated KV caches: online warp FWHT-32/64/128 rotation (zero matrix materialize), optimal Gaussian Lloyd-Max MSE codebooks, and 1-bit unbiased QJL-style residual directional sign correction for zero inner-product bias across arbitrary head dimensions divisible by 32.",
+  "shapes": {
+    "target": {
+      "M": 1,
+      "S": 2048,
+      "H_q": 32,
+      "H_kv": 2,
+      "D": 128,
+      "mode": 1,
+      "seed": 20250419
+    },
+    "verify": {
+      "M": 2,
+      "S": 64,
+      "H_q": 8,
+      "H_kv": 2,
+      "D": 64,
+      "mode": 1,
+      "seed": 20250419
+    }
+  },
+  "seed": 4719,
+  "bytes_moved_target": 524288,
+  "tolerances": {
+    "max_abs_err": 0.0005,
+    "rel_l2": 0.0005
+  },
+  "metric_unit": "GB/s",
+  "c_abi": {
+    "symbol": "turboquant_kv_attention_run",
+    "cuda_symbol": "turboquant_kv_attention_cuda_launch",
+    "args": [
+      {
+        "name": "M",
+        "type": "int"
+      },
+      {
+        "name": "S",
+        "type": "int"
+      },
+      {
+        "name": "H_q",
+        "type": "int"
+      },
+      {
+        "name": "H_kv",
+        "type": "int"
+      },
+      {
+        "name": "D",
+        "type": "int"
+      },
+      {
+        "name": "mode",
+        "type": "int"
+      },
+      {
+        "name": "seed",
+        "type": "uint32"
+      },
+      {
+        "name": "q",
+        "type": "float*",
+        "len_expr": "M*H_q*D",
+        "init": {
+          "kind": "uniform",
+          "low": -0.5,
+          "high": 0.5
+        }
+      },
+      {
+        "name": "k_mse_packed",
+        "type": "uint8*",
+        "len_expr": "S*H_kv*D*5/16",
+        "init": {
+          "kind": "randint",
+          "low": 0,
+          "high": 255
+        }
+      },
+      {
+        "name": "k_qjl_packed",
+        "type": "uint8*",
+        "len_expr": "S*H_kv*D/8",
+        "init": {
+          "kind": "randint",
+          "low": 0,
+          "high": 255
+        }
+      },
+      {
+        "name": "k_params",
+        "type": "float*",
+        "len_expr": "S*H_kv*2",
+        "init": {
+          "kind": "uniform",
+          "low": 0.1,
+          "high": 1.5
+        }
+      },
+      {
+        "name": "v_code_packed",
+        "type": "uint8*",
+        "len_expr": "S*H_kv*D*7/16",
+        "init": {
+          "kind": "randint",
+          "low": 0,
+          "high": 255
+        }
+      },
+      {
+        "name": "v_norms",
+        "type": "float*",
+        "len_expr": "S*H_kv",
+        "init": {
+          "kind": "uniform",
+          "low": 0.1,
+          "high": 1.5
+        }
+      },
+      {
+        "name": "out",
+        "type": "float*",
+        "role": "output",
+        "len_expr": "M*H_q*D"
+      }
+    ]
+  },
+  "target_backends": [
+    "cuda_sm121",
+    "cpu"
+  ]
+}
