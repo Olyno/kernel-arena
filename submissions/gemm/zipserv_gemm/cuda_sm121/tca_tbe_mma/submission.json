@@ -1,0 +1,16 @@
+{
+  "algo": "gemm/zipserv_gemm",
+  "backend": "cuda_sm121",
+  "handle": "tca_tbe_mma",
+  "entry_point": "challenger.cu",
+  "symbol": "zipserv_gemm_cuda_launch",
+  "language": "cuda",
+  "compile_flags": [
+    "-O3",
+    "-std=c++17",
+    "-gencode",
+    "arch=compute_121a,code=sm_121a",
+    "-Xptxas=-v,-Werror"
+  ],
+  "summary": "Direct register-to-MMA m16n8k16 ZipServ TCA-TBE BF16 Tensor Core GEMM challenger with warp-shuffle escape prefix scan and lop3.b32(0xEA) BF16x2 packing (zero sW shared memory)."
+}

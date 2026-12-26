@@ -1,0 +1,74 @@
+{
+  "id": "zipserv_gemm",
+  "category": "gemm",
+  "title": "ZipServ TCA-TBE Lossless Compressed BF16/FP8 ZipGEMM",
+  "priority": "sm121_priority",
+  "summary": "Lossless Tensor-Core-Aware Triple-Bitmap Exponent (TCA-TBE) compression with branch-free register-level decompression for BF16, FP8 E4M3FN, and FP8 E5M2 matrices (lm_head, routers, shared MLP). Packs skewed exponents into 3-bit or adaptive 2-bit bitmaps with popcount escape ranking for 0-ULP bit-exact weight reconstruction and ~25-31% bandwidth reduction across M=1..64 GEMM.",
+  "shapes": {
+    "target": {
+      "M": 16,
+      "N": 4096,
+      "K": 4096
+    },
+    "verify": {
+      "M": 8,
+      "N": 64,
+      "K": 128
+    }
+  },
+  "seed": 4608,
+  "bytes_moved_target": 23658564,
+  "tolerances": {
+    "max_abs_err": 0.05,
+    "rel_l2": 0.005
+  },
+  "metric_unit": "GB/s",
+  "c_abi": {
+    "symbol": "zipserv_gemm_run",
+    "cuda_symbol": "zipserv_gemm_cuda_launch",
+    "args": [
+      {
+        "name": "M",
+        "type": "int"
+      },
+      {
+        "name": "N",
+        "type": "int"
+      },
+      {
+        "name": "K",
+        "type": "int"
+      },
+      {
+        "name": "x",
+        "type": "float*",
+        "len_expr": "M*K",
+        "init": {
+          "kind": "uniform",
+          "low": -0.5,
+          "high": 0.5
+        }
+      },
+      {
+        "name": "blob",
+        "type": "uint8*",
+        "len_expr": "64+N*K*2",
+        "init": {
+          "kind": "randint",
+          "low": 0,
+          "high": 255
+        }
+      },
+      {
+        "name": "out",
+        "type": "float*",
+        "role": "output",
+        "len_expr": "M*N"
+      }
+    ]
+  },
+  "target_backends": [
+    "cuda_sm121",
+    "cpu"
+  ]
+}
