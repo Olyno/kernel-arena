@@ -7,6 +7,7 @@
 // rotation parameters (x_h_g == x_h_u, sum_x_g == sum_x_u) with zero extra SMEM/regs.
 // DUAL_X=true reads separate (x_h_g, sum_x_g) and (x_h_u, sum_x_u) in one fused pass.
 
+#include "fitq_cache_hints.cuh"
 #include "fitq_decode.cuh"
 
 namespace fitq2 {
@@ -15,7 +16,7 @@ __device__ __forceinline__ float fitq_silu(const float val) {
     return val / (1.0f + expf(-val));
 }
 
-template <int MODE, int BM_TILES, int BN_TILES, int STAGES, bool DUAL_X, typename OutT>
+template <int MODE, int BM_TILES, int BN_TILES, int STAGES, bool DUAL_X, typename OutT, int CACHE_HINT = 0>
 __global__ void __launch_bounds__(BN_TILES * 32, (BN_TILES <= 2) ? 4 : 3)
 fitq_gemm_tc_swiglu_kernel(
     const int M,
@@ -67,6 +68,9 @@ fitq_gemm_tc_swiglu_kernel(
     const StepMeta meta0 = make_step_meta<MODE>((gid << 2) | tid);
     const StepMeta meta1 = make_step_meta<MODE>(((8 + gid) << 2) | tid);
     const size_t stride_k = static_cast<size_t>(n_tiles) * kTileWords;
+    const uint64_t l2_pol = (CACHE_HINT == CACHE_HINT_EVICT_FIRST || CACHE_HINT == CACHE_HINT_EVICT_128B)
+        ? fitq_evict_first_pol()
+        : 0ull;
 
     auto load_b_slab = [&](
         uint32_t (*dst_b)[BN_TILES][kSmemWords],
@@ -85,7 +89,7 @@ fitq_gemm_tc_swiglu_kernel(
                     + static_cast<size_t>(kt_base + kt_loc) * stride_k
                     + static_cast<size_t>(nt_glb) * kTileWords
                     + vec_in_tile * 4;
-                cp_async16_cg(&dst_b[kt_loc][nt_loc][vec_in_tile * 4], src);
+                cp_async16_cg_hint<CACHE_HINT>(&dst_b[kt_loc][nt_loc][vec_in_tile * 4], src, l2_pol);
             } else {
                 *reinterpret_cast<uint4*>(&dst_b[kt_loc][nt_loc][vec_in_tile * 4]) =
                     make_uint4(0u, 0u, 0u, 0u);

@@ -3,11 +3,12 @@
 // Pipelined SM121a m16n8k16 Tensor-Core GEMM with hoisted StepMeta warp decode.
 // BN = BN_TILES * 16 (1 warp per 16x16 N-tile), BM = BM_TILES * 16, K_SLAB = 64.
 
+#include "fitq_cache_hints.cuh"
 #include "fitq_decode.cuh"
 
 namespace fitq2 {
 
-template <int MODE, int BM_TILES, int BN_TILES, int STAGES, int SPLIT_K, typename OutT>
+template <int MODE, int BM_TILES, int BN_TILES, int STAGES, int SPLIT_K, typename OutT, int CACHE_HINT = 0>
 __global__ void __launch_bounds__(BN_TILES * 32, (BM_TILES <= 2) ? ((BN_TILES <= 2) ? 6 : 4) : 2)
 fitq_gemm_tc_kernel(
     const int M,
@@ -51,6 +52,9 @@ fitq_gemm_tc_kernel(
 
     const StepMeta meta0 = make_step_meta<MODE>((gid << 2) | tid);
     const StepMeta meta1 = make_step_meta<MODE>(((8 + gid) << 2) | tid);
+    const uint64_t l2_pol = (CACHE_HINT == CACHE_HINT_EVICT_FIRST || CACHE_HINT == CACHE_HINT_EVICT_128B)
+        ? fitq_evict_first_pol()
+        : 0ull;
 
     const size_t stride_k = static_cast<size_t>(n_tiles) * kTileWords;
     constexpr int kAChunks = (kBm * kSlab) / 8;
@@ -87,7 +91,7 @@ fitq_gemm_tc_kernel(
                     + static_cast<size_t>(kt_base + kt_loc) * stride_k
                     + static_cast<size_t>(nt_glb) * kTileWords
                     + vec_in_tile * 4;
-                cp_async16_cg(&sB[buf][kt_loc][nt_loc][vec_in_tile * 4], src);
+                cp_async16_cg_hint<CACHE_HINT>(&sB[buf][kt_loc][nt_loc][vec_in_tile * 4], src, l2_pol);
             } else {
                 *reinterpret_cast<uint4*>(&sB[buf][kt_loc][nt_loc][vec_in_tile * 4]) =
                     make_uint4(0u, 0u, 0u, 0u);

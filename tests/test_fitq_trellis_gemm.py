@@ -33,7 +33,21 @@ ROT_PROLOGUE_CUH = CUDA_DIR / "fitq_rot_prologue.cuh"
 ROT_TILED_CUH = CUDA_DIR / "fitq_rot_tiled.cuh"
 SWIGLU_CUH = CUDA_DIR / "fitq_gemm_swiglu.cuh"
 DISPATCH_CUH = CUDA_DIR / "fitq_dispatch.cuh"
+CACHE_HINTS_CUH = CUDA_DIR / "fitq_cache_hints.cuh"
+M16_SWEEP_CU = CUDA_DIR / "fitq_m16_sweep.cu"
 SPEC = json.loads((ALGO_DIR / "spec.json").read_text(encoding="utf-8"))
+
+M16_SWEEP_TC_SHAPES = (
+    (19968, 6656),
+    (6656, 19968),
+    (6656, 6656),
+    (4096, 6656),
+    (1024, 6656),
+)
+M16_SWEEP_SWIGLU_SHAPES = (
+    (19968, 6656),
+    (16384, 4096),
+)
 
 BENCH_M32_FQ3_SHAPES = (
     (8192, 6656),
@@ -452,6 +466,8 @@ class FitqTrellisContract(unittest.TestCase):
             ROT_TILED_CUH,
             SWIGLU_CUH,
             DISPATCH_CUH,
+            CACHE_HINTS_CUH,
+            M16_SWEEP_CU,
         )
         for path in all_sources:
             lines = len(path.read_text(encoding="utf-8").splitlines())
@@ -499,6 +515,13 @@ class FitqTrellisContract(unittest.TestCase):
                 return (4, 1)
             n_tiles = n_dim >> 4
             total_st = k_dim >> 6
+            if m_rows <= 16:
+                n_blocks = (n_tiles + 3) // 4
+                if n_blocks < sm_count and total_st >= 4:
+                    return (4, 4)
+                if total_st >= 2 and (n_blocks * 2) >= sm_count:
+                    return (4, 2)
+                return (4, 1)
             k_words = 16 + 4 * mode
             m_blocks = (m_rows + 31) // 32
             best = (4, 1)
@@ -513,6 +536,12 @@ class FitqTrellisContract(unittest.TestCase):
                         best = (bn_tiles, split_k)
             return best
 
+        self.assertEqual(select_cfg(16, 19968, 6656, 2, 48), (4, 2))
+        self.assertEqual(select_cfg(16, 6656, 19968, 2, 48), (4, 2))
+        self.assertEqual(select_cfg(16, 6656, 6656, 2, 48), (4, 2))
+        self.assertEqual(select_cfg(16, 4096, 6656, 2, 48), (4, 2))
+        self.assertEqual(select_cfg(16, 1024, 6656, 2, 48), (4, 4))
+        self.assertEqual(select_cfg(16, 64, 64, 2, 48), (4, 1))
         self.assertEqual(select_cfg(32, 8192, 6656, 2, 48), (4, 1))
         self.assertEqual(select_cfg(32, 1024, 6656, 2, 48), (2, 4))
         self.assertEqual(select_cfg(32, 6656, 8192, 2, 48), (2, 1))
@@ -1334,6 +1363,150 @@ def benchmark_m32_fq3_shapes(
                 rb.close()
                 sb.close()
     return results
+
+
+def run_m16_bw_sweep(
+    *,
+    warmup: int = 3,
+    iters: int = 10,
+    batch_m: int = 16,
+    flush_mb: int = 64,
+) -> dict[str, list[dict[str, float | int | str]]]:
+    """Cold-DRAM SM121a sweep for M=16 fq3 SwiGLU (DUAL_X=0/1) and TC GEMM configs."""
+    if cuda_harness.find_nvcc() is None or not cuda_harness.has_sm121_gpu():
+        raise RuntimeError("SM121a device and nvcc are required")
+    mode = 2
+    unit = MODES[mode][6]
+    words = 16 + 4 * mode
+    flush_vecs = (flush_mb * 1024 * 1024) // 16
+    tc_cfgs = (
+        (2, 2, 3, 1, 0), (2, 2, 3, 2, 0), (2, 2, 3, 4, 0),
+        (2, 4, 3, 1, 0), (2, 4, 3, 2, 0), (2, 4, 3, 4, 0),
+        (1, 2, 2, 1, 0), (1, 2, 3, 1, 0), (1, 2, 4, 1, 0),
+        (1, 2, 2, 2, 0), (1, 2, 3, 2, 0), (1, 2, 4, 2, 0),
+        (1, 2, 2, 4, 0), (1, 2, 3, 4, 0), (1, 2, 4, 4, 0),
+        (1, 2, 3, 8, 0),
+        (1, 4, 2, 1, 0), (1, 4, 3, 1, 0), (1, 4, 4, 1, 0),
+        (1, 4, 2, 2, 0), (1, 4, 3, 2, 0), (1, 4, 4, 2, 0),
+        (1, 4, 2, 4, 0), (1, 4, 3, 4, 0), (1, 4, 4, 4, 0),
+        (1, 4, 3, 8, 0),
+        (1, 2, 3, 1, 1), (1, 2, 3, 2, 1), (1, 2, 3, 4, 1),
+        (1, 4, 3, 1, 1), (1, 4, 3, 2, 1), (1, 4, 3, 4, 1),
+        (1, 2, 3, 1, 2), (1, 2, 3, 2, 2), (1, 2, 3, 4, 2),
+        (1, 4, 3, 1, 2), (1, 4, 3, 2, 2), (1, 4, 3, 4, 2),
+        (1, 2, 3, 1, 3), (1, 2, 3, 2, 3), (1, 2, 3, 4, 3),
+        (1, 4, 3, 1, 3), (1, 4, 3, 2, 3), (1, 4, 3, 4, 3),
+        (1, 4, 3, 8, 1), (1, 4, 3, 8, 3),
+        (1, 2, 4, 2, 1), (1, 2, 4, 4, 1), (1, 4, 4, 2, 1), (1, 4, 4, 4, 1),
+    )
+    sw_cfgs = (
+        (2, 2, 1, 0), (2, 3, 1, 0), (2, 4, 1, 0),
+        (4, 2, 1, 0), (4, 3, 1, 0), (4, 4, 1, 0),
+        (2, 3, 1, 1), (2, 3, 1, 2), (2, 3, 1, 3),
+        (4, 3, 1, 1), (4, 3, 1, 2), (4, 3, 1, 3),
+        (4, 2, 1, 1), (4, 4, 1, 1), (4, 2, 1, 3), (4, 4, 1, 3),
+        (2, 2, 0, 0), (2, 3, 0, 0), (2, 4, 0, 0),
+        (4, 2, 0, 0), (4, 3, 0, 0), (4, 4, 0, 0),
+        (2, 3, 0, 1), (4, 3, 0, 1),
+        (4, 3, 0, 2), (4, 3, 0, 3), (4, 4, 0, 1),
+    )
+    tc_rows: list[dict[str, float | int | str]] = []
+    sw_rows: list[dict[str, float | int | str]] = []
+    with tempfile.TemporaryDirectory() as tmp:
+        so_path = Path(tmp) / "fitq_m16_sweep.so"
+        built = cuda_harness.compile_shared_so(M16_SWEEP_CU, so_path, arch="sm_121a", strict_ptx=True)
+        if built["spills_bytes"] != 0:
+            raise RuntimeError(f"PTX spills detected: {built['spills_bytes']}")
+        gpu = ctypes.CDLL(str(so_path))
+        cudart = cuda_harness.load_cudart()
+        tc_fn = gpu.fitq_m16_sweep_tc_ms
+        tc_fn.argtypes = [
+            ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int,
+            ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_float,
+            ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p,
+            ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_size_t,
+            ctypes.c_int, ctypes.c_int, ctypes.POINTER(ctypes.c_float), ctypes.c_void_p,
+        ]
+        tc_fn.restype = ctypes.c_int
+        sw_fn = gpu.fitq_m16_sweep_swiglu_ms
+        sw_fn.argtypes = [
+            ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int,
+            ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_float,
+            ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p,
+            ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p,
+            ctypes.c_void_p, ctypes.c_void_p, ctypes.c_size_t,
+            ctypes.c_int, ctypes.c_int, ctypes.POINTER(ctypes.c_float), ctypes.c_void_p,
+        ]
+        sw_fn.restype = ctypes.c_int
+        flush_buf = cuda_harness.DeviceBuf(cudart, flush_vecs * 16)
+        try:
+            for n_dim, k_dim in M16_SWEEP_SWIGLU_SHAPES:
+                rng = np.random.default_rng(16000 + n_dim + k_dim)
+                sg = _det_streams(mode, n_dim, k_dim, 16100 + n_dim)
+                su = _det_streams(mode, n_dim, k_dim, 16200 + n_dim)
+                srg = rng.uniform(0.02, 0.25, size=n_dim).astype(np.float32)
+                sru = rng.uniform(0.02, 0.25, size=n_dim).astype(np.float32)
+                xhg = rng.uniform(-1.0, 1.0, size=(batch_m, k_dim)).astype(np.float16)
+                xhu = rng.uniform(-1.0, 1.0, size=(batch_m, k_dim)).astype(np.float16)
+                sxg = rng.uniform(-1.0, 1.0, size=batch_m).astype(np.float32)
+                sxu = rng.uniform(-1.0, 1.0, size=batch_m).astype(np.float32)
+                bufs = [cuda_harness.DeviceBuf(cudart, a.nbytes) for a in (sg, su, srg, sru, xhg, xhu, sxg, sxu)]
+                ob = cuda_harness.DeviceBuf(cudart, batch_m * n_dim * 4)
+                try:
+                    for b, a in zip(bufs, (sg, su, srg, sru, xhg, xhu, sxg, sxu)):
+                        b.copy_from_bytes(a.tobytes())
+                    wbytes = 2 * (n_dim // 16) * (k_dim // 16) * words * 4
+                    for bn, st, dx, ch in sw_cfgs:
+                        ms = ctypes.c_float(0.0)
+                        rc = sw_fn(
+                            bn, st, dx, ch, batch_m, n_dim, k_dim, ctypes.c_float(unit),
+                            bufs[0].ptr, bufs[1].ptr, bufs[2].ptr, bufs[3].ptr,
+                            bufs[4].ptr, bufs[5 if dx else 4].ptr, bufs[6].ptr, bufs[7 if dx else 6].ptr,
+                            ob.ptr, flush_buf.ptr, flush_vecs, warmup, iters, ctypes.byref(ms), None,
+                        )
+                        if rc == 0 and ms.value > 0.0:
+                            sw_rows.append({
+                                "N": n_dim, "K": k_dim, "bn": bn, "st": st, "dual_x": dx, "ch": ch,
+                                "us": float(ms.value) * 1e3, "gbps": wbytes / (float(ms.value) * 1e-3) / 1e9,
+                            })
+                finally:
+                    ob.close()
+                    for b in reversed(bufs):
+                        b.close()
+
+            for n_dim, k_dim in M16_SWEEP_TC_SHAPES:
+                rng = np.random.default_rng(17000 + n_dim + k_dim)
+                st_arr = _det_streams(mode, n_dim, k_dim, 17100 + n_dim + k_dim)
+                sr = rng.uniform(0.02, 0.25, size=n_dim).astype(np.float32)
+                xh = rng.uniform(-1.0, 1.0, size=(batch_m, k_dim)).astype(np.float16)
+                sx = rng.uniform(-1.0, 1.0, size=batch_m).astype(np.float32)
+                bufs = [cuda_harness.DeviceBuf(cudart, a.nbytes) for a in (st_arr, sr, xh, sx)]
+                pb = cuda_harness.DeviceBuf(cudart, 8 * batch_m * n_dim * 4)
+                ob = cuda_harness.DeviceBuf(cudart, batch_m * n_dim * 4)
+                try:
+                    for b, a in zip(bufs, (st_arr, sr, xh, sx)):
+                        b.copy_from_bytes(a.tobytes())
+                    wbytes = (n_dim // 16) * (k_dim // 16) * words * 4
+                    for bm, bn, st, sk, ch in tc_cfgs:
+                        ms = ctypes.c_float(0.0)
+                        rc = tc_fn(
+                            bm, bn, st, sk, ch, batch_m, n_dim, k_dim, ctypes.c_float(unit),
+                            bufs[0].ptr, bufs[1].ptr, bufs[2].ptr, bufs[3].ptr,
+                            pb.ptr, ob.ptr, flush_buf.ptr, flush_vecs, warmup, iters, ctypes.byref(ms), None,
+                        )
+                        if rc == 0 and ms.value > 0.0:
+                            tc_rows.append({
+                                "N": n_dim, "K": k_dim, "bm": bm, "bn": bn, "st": st, "sk": sk, "ch": ch,
+                                "us": float(ms.value) * 1e3, "gbps": wbytes / (float(ms.value) * 1e-3) / 1e9,
+                            })
+                finally:
+                    ob.close()
+                    pb.close()
+                    for b in reversed(bufs):
+                        b.close()
+        finally:
+            flush_buf.close()
+    return {"swiglu": sw_rows, "tc": tc_rows}
 
 
 if __name__ == "__main__":

@@ -93,6 +93,14 @@ static inline FitqTcCfg fitq_select_tc_cfg(
 
     const int n_tiles = N >> 4;
     const int total_st = K >> 6;
+    if (M <= 16) {
+        // Empirical SM121a M<=16 wave rule: BN_TILES=4 preserves exact 3x128 B cache-line reads.
+        const int n_blocks = (n_tiles + 3) / 4;
+        if (n_blocks < sm_count && total_st >= 4) return {4, 4};
+        if (total_st >= 2 && (n_blocks * 2) >= sm_count) return {4, 2};
+        return {4, 1};
+    }
+
     const int k_words = fitq_mode_words(mode);
     const int m_blocks = (M + 31) / 32;
 
@@ -159,7 +167,7 @@ static inline cudaError_t fitq_launch_prep_x_rot(
     return cudaGetLastError();
 }
 
-template <int MODE, int BM_TILES, int BN_TILES, int STAGES, int SPLIT_K, typename OutT>
+template <int MODE, int BM_TILES, int BN_TILES, int STAGES, int SPLIT_K, typename OutT, int CACHE_HINT = 0>
 static inline cudaError_t fitq_launch_tc_cfg(
     const int M, const int N, const int K, const float unit,
     const uint32_t* streams, const float* s_row, const __half* x_h,
@@ -168,7 +176,7 @@ static inline cudaError_t fitq_launch_tc_cfg(
     const int n_blocks = ((N >> 4) + BN_TILES - 1) / BN_TILES;
     const int m_blocks = (M + BM_TILES * 16 - 1) / (BM_TILES * 16);
     const dim3 grid(static_cast<unsigned>(n_blocks), static_cast<unsigned>(m_blocks), static_cast<unsigned>(SPLIT_K));
-    fitq_gemm_tc_kernel<MODE, BM_TILES, BN_TILES, STAGES, SPLIT_K, OutT><<<grid, BN_TILES * 32, 0, stream>>>(
+    fitq_gemm_tc_kernel<MODE, BM_TILES, BN_TILES, STAGES, SPLIT_K, OutT, CACHE_HINT><<<grid, BN_TILES * 32, 0, stream>>>(
         M, N, K, unit, streams, s_row, x_h, sum_x, (SPLIT_K > 1) ? partial_out : nullptr, out
     );
     const cudaError_t gemm_err = cudaGetLastError();
@@ -193,6 +201,21 @@ static inline cudaError_t fitq_launch_tc_selected(
 ) {
     if (M > 32) {
         return fitq_launch_tc_cfg<MODE, 4, 4, 2, 1, OutT>(
+            M, N, K, unit, streams, s_row, x_h, sum_x, nullptr, out, stream
+        );
+    }
+
+    if (M <= 16 && bn_tiles == 4) {
+        if (split_k == 4) {
+            return fitq_launch_tc_cfg<MODE, 1, 4, 3, 4, OutT, CACHE_HINT_EVICT_128B>(
+                M, N, K, unit, streams, s_row, x_h, sum_x, partial_out, out, stream
+            );
+        } else if (split_k == 2) {
+            return fitq_launch_tc_cfg<MODE, 1, 4, 3, 2, OutT, CACHE_HINT_EVICT_128B>(
+                M, N, K, unit, streams, s_row, x_h, sum_x, partial_out, out, stream
+            );
+        }
+        return fitq_launch_tc_cfg<MODE, 1, 4, 3, 1, OutT, CACHE_HINT_EVICT_128B>(
             M, N, K, unit, streams, s_row, x_h, sum_x, nullptr, out, stream
         );
     }
@@ -257,23 +280,19 @@ static inline cudaError_t fitq_launch_swiglu_tc(
     const float* sum_x_g, const float* sum_x_u,
     OutT* out, cudaStream_t stream
 ) {
-    const int bn_tiles = fitq_select_swiglu_bn(M, N, fitq_sm_count());
-    const int n_blocks = ((N >> 4) + bn_tiles - 1) / bn_tiles;
     if (M <= 16) {
-        const dim3 grid(static_cast<unsigned>(n_blocks), 1u);
-        if (bn_tiles == 2) {
-            fitq_gemm_tc_swiglu_kernel<MODE, 1, 2, 3, DUAL_X, OutT><<<grid, 64, 0, stream>>>(
-                M, N, K, unit_g, unit_u, streams_g, streams_u, s_row_g, s_row_u,
-                x_h_g, x_h_u, sum_x_g, sum_x_u, out
-            );
-        } else {
-            fitq_gemm_tc_swiglu_kernel<MODE, 1, 4, 3, DUAL_X, OutT><<<grid, 128, 0, stream>>>(
-                M, N, K, unit_g, unit_u, streams_g, streams_u, s_row_g, s_row_u,
-                x_h_g, x_h_u, sum_x_g, sum_x_u, out
-            );
-        }
+        constexpr int kM16Hint = DUAL_X ? CACHE_HINT_EVICT_128B : CACHE_HINT_EVICT_FIRST;
+        const int n_blocks4 = ((N >> 4) + 3) / 4;
+        const dim3 grid(static_cast<unsigned>(n_blocks4), 1u);
+        fitq_gemm_tc_swiglu_kernel<MODE, 1, 4, 4, DUAL_X, OutT, kM16Hint><<<grid, 128, 0, stream>>>(
+            M, N, K, unit_g, unit_u, streams_g, streams_u, s_row_g, s_row_u,
+            x_h_g, x_h_u, sum_x_g, sum_x_u, out
+        );
         return cudaGetLastError();
     }
+
+    const int bn_tiles = fitq_select_swiglu_bn(M, N, fitq_sm_count());
+    const int n_blocks = ((N >> 4) + bn_tiles - 1) / bn_tiles;
 
     constexpr int kDualStages = DUAL_X ? 2 : 3;
     const int m_blocks = (M + 31) / 32;
