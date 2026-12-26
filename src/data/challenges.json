@@ -2458,5 +2458,35 @@
       "cpu": "champion.c"
     },
     "baselines": {}
+  },
+  {
+    "id": "fitq2_cats_skip",
+    "algo": "mlp/fitq2_cats_skip",
+    "issue": "CH-62",
+    "title": "FITQ2 Closed-Gate CATS+MaskedFold SwiGLU Channel-Skip",
+    "subtitle": "Model-agnostic dense SwiGLU channel-skip kernel consuming calibrated closed-gate thresholds (with tie-break comparator), folded static-mean residual bias vectors, and optional active-channel masks to skip 35-50% of W_up and W_down_T row DRAM loads on closed channels while keeping outputs mean-unbiased.",
+    "category": "mlp",
+    "category_label": "Mlp",
+    "priority": "sm121_priority",
+    "metric_unit": "GB/s",
+    "geometry": {
+      "tokens": 16,
+      "hidden": 2048,
+      "inter": 4096,
+      "threshold": 0.25,
+      "use_strict_lt": 0,
+      "gate_is_post_silu": 0
+    },
+    "tolerances": {
+      "max_abs_err": 0.0005,
+      "rel_l2": 0.0005
+    },
+    "roofline_target": "85% Peak Bandwidth",
+    "accent": "cyan",
+    "champion_files": {
+      "cuda_sm121": "champion.cu",
+      "cpu": "champion.c"
+    },
+    "baselines": {}
   }
 ]

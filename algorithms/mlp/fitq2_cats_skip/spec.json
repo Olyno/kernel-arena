@@ -1,0 +1,132 @@
+{
+  "id": "fitq2_cats_skip",
+  "category": "mlp",
+  "title": "FITQ2 Closed-Gate CATS+MaskedFold SwiGLU Channel-Skip",
+  "priority": "sm121_priority",
+  "summary": "Model-agnostic dense SwiGLU channel-skip kernel consuming calibrated closed-gate thresholds (with tie-break comparator), folded static-mean residual bias vectors, and optional active-channel masks to skip 35-50% of W_up and W_down_T row DRAM loads on closed channels while keeping outputs mean-unbiased.",
+  "shapes": {
+    "target": {
+      "tokens": 16,
+      "hidden": 2048,
+      "inter": 4096,
+      "threshold": 0.25,
+      "use_strict_lt": 0,
+      "gate_is_post_silu": 0
+    },
+    "verify": {
+      "tokens": 8,
+      "hidden": 128,
+      "inter": 256,
+      "threshold": 0.25,
+      "use_strict_lt": 0,
+      "gate_is_post_silu": 0
+    }
+  },
+  "seed": 4815,
+  "bytes_moved_target": 67108864,
+  "tolerances": {
+    "max_abs_err": 0.0005,
+    "rel_l2": 0.0005
+  },
+  "metric_unit": "GB/s",
+  "c_abi": {
+    "symbol": "fitq2_cats_skip_run",
+    "cuda_symbol": "fitq2_cats_skip_cuda_launch",
+    "args": [
+      {
+        "name": "tokens",
+        "type": "int"
+      },
+      {
+        "name": "hidden",
+        "type": "int"
+      },
+      {
+        "name": "inter",
+        "type": "int"
+      },
+      {
+        "name": "threshold",
+        "type": "float"
+      },
+      {
+        "name": "use_strict_lt",
+        "type": "int"
+      },
+      {
+        "name": "gate_is_post_silu",
+        "type": "int"
+      },
+      {
+        "name": "x",
+        "type": "float*",
+        "len_expr": "tokens*hidden",
+        "init": {
+          "kind": "uniform",
+          "low": -0.5,
+          "high": 0.5
+        }
+      },
+      {
+        "name": "gate",
+        "type": "float*",
+        "len_expr": "tokens*inter",
+        "init": {
+          "kind": "uniform",
+          "low": -1.5,
+          "high": 1.5
+        }
+      },
+      {
+        "name": "w_up",
+        "type": "float*",
+        "len_expr": "inter*hidden",
+        "init": {
+          "kind": "uniform",
+          "low": -0.1,
+          "high": 0.1
+        }
+      },
+      {
+        "name": "w_down_t",
+        "type": "float*",
+        "len_expr": "inter*hidden",
+        "init": {
+          "kind": "uniform",
+          "low": -0.1,
+          "high": 0.1
+        }
+      },
+      {
+        "name": "folded_bias",
+        "type": "float*",
+        "len_expr": "hidden",
+        "init": {
+          "kind": "uniform",
+          "low": -0.05,
+          "high": 0.05
+        }
+      },
+      {
+        "name": "active_mask",
+        "type": "uint8*",
+        "len_expr": "tokens*inter",
+        "init": {
+          "kind": "randint",
+          "low": 0,
+          "high": 1
+        }
+      },
+      {
+        "name": "out",
+        "type": "float*",
+        "role": "output",
+        "len_expr": "tokens*hidden"
+      }
+    ]
+  },
+  "target_backends": [
+    "cuda_sm121",
+    "cpu"
+  ]
+}
