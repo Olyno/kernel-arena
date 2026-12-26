@@ -1772,17 +1772,33 @@ def _strict_ptx_refusal(spills_bytes: int | None) -> str | None:
 
 
 def _ptxas_resources_from_meta(meta: dict[str, Any]) -> tuple[list[dict[str, Any]], dict[str, int | None]]:
-    """Replay a cached build's retained resource report; nothing cached stays unknown.
-
-    A cache meta written before per-kernel retention records only the aggregated
-    spill bytes: that observation stays authoritative for the spill gate while
-    per-kernel registers remain honestly None (unknown), never invented zeros.
-    """
-    entries = [dict(entry) for entry in (meta.get("ptxas_entries") or []) if isinstance(entry, dict)]
-    summary = _summarize_ptxas_records(entries)
+    """Only legacy metadata without an entry report can certify by aggregate alone."""
     raw = meta.get("spills_bytes")
-    if isinstance(raw, int) and not isinstance(raw, bool):
-        summary["spills_bytes"] = raw
+    aggregate = raw if type(raw) is int and raw >= 0 else None
+    unknown = {"spills_bytes": None, "registers": None}
+    if "ptxas_entries" not in meta:
+        return [], {"spills_bytes": aggregate, "registers": None}
+
+    entries = meta["ptxas_entries"]
+    if not isinstance(entries, list):
+        return [], unknown
+
+    for entry in entries:
+        if not isinstance(entry, dict):
+            return [], unknown
+
+        for field in ("spill_stores", "spill_loads", "registers"):
+            if field not in entry:
+                return [], unknown
+
+            value = entry[field]
+            if value is not None and (type(value) is not int or value < 0):
+                return [], unknown
+
+    summary = _summarize_ptxas_records(entries)
+    if "spills_bytes" in meta and aggregate != summary["spills_bytes"]:
+        summary["spills_bytes"] = None
+
     return entries, summary
 
 

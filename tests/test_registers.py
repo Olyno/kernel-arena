@@ -195,6 +195,35 @@ class SharedRunnerResourceReportTest(unittest.TestCase):
             self.assertEqual(second["spills_bytes"], first["spills_bytes"])
             self.assertEqual(replay.calls, [], "cached build must not recompile the kernel")
 
+    def test_strict_cache_cannot_certify_inconsistent_spill_evidence(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            cache = root / "cache"
+            self._compile(FakeNvcc(CLEAN_LOG), cache, root, _relaxed())
+            metadata = next((cache / "cuda").glob("k_*.meta.json"))
+            clean = json.loads(metadata.read_text())["ptxas_entries"]
+            corrupted = [
+                {"spills_bytes": -1},
+                {"spills_bytes": False},
+                {"spills_bytes": 0, "ptxas_entries": []},
+                {"spills_bytes": 0, "ptxas_entries": [*clean, None]},
+                {"spills_bytes": 1, "ptxas_entries": clean},
+                {"spills_bytes": 0, "ptxas_entries": bench.parse_ptxas_resource_report(SPILLING_LOG)},
+                {"spills_bytes": 0, "ptxas_entries": [dict(clean[0], spill_loads=-1, spill_stores=1)]},
+                {"spills_bytes": 0, "ptxas_entries": [dict(clean[0], spill_loads=None, spill_stores=None)]},
+            ]
+            for shared in (True, False):
+                if not shared:
+                    next((cache / "cuda").glob("s_*.so")).unlink()
+
+                for evidence in corrupted:
+                    with self.subTest(shared=shared, evidence=evidence):
+                        metadata.write_text(json.dumps(evidence))
+                        replay = self._compile(FakeNvcc(CLEAN_LOG), cache, root, _strict())
+                        self.assertTrue(replay["cache_hit"])
+                        self.assertTrue(replay["ptx_spill_rejected"])
+                        self.assertFalse(replay["compiled"])
+
     def test_strict_gate_rejects_spilling_variant_with_detail(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             tmp_path = Path(tmp)
