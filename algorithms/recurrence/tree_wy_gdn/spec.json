@@ -1,0 +1,122 @@
+{
+  "id": "tree_wy_gdn",
+  "category": "recurrence",
+  "title": "TreeWY Parallel Tree-Structured Gated DeltaNet Verification",
+  "priority": "sm121_priority",
+  "summary": "Parallel tree-structured Gated DeltaNet speculative verification (arXiv:2608.20961) solving all W=1..32 tree branches sharing ancestor prefixes in a single tree-masked unit lower-triangular WY system without materializing per-node recurrent state snapshots.",
+  "shapes": {
+    "target": {
+      "W": 32,
+      "H": 16,
+      "D": 128
+    },
+    "verify": {
+      "W": 16,
+      "H": 4,
+      "D": 32
+    }
+  },
+  "seed": 4612,
+  "bytes_moved_target": 2101376,
+  "tolerances": {
+    "max_abs_err": 0.0001,
+    "rel_l2": 0.0001
+  },
+  "metric_unit": "GB/s",
+  "c_abi": {
+    "symbol": "tree_wy_gdn_run",
+    "cuda_symbol": "tree_wy_gdn_cuda_launch",
+    "args": [
+      {
+        "name": "W",
+        "type": "int"
+      },
+      {
+        "name": "H",
+        "type": "int"
+      },
+      {
+        "name": "D",
+        "type": "int"
+      },
+      {
+        "name": "state0",
+        "type": "float*",
+        "len_expr": "H*D*D",
+        "init": {
+          "kind": "uniform",
+          "low": -0.1,
+          "high": 0.1
+        }
+      },
+      {
+        "name": "q",
+        "type": "float*",
+        "len_expr": "W*H*D",
+        "init": {
+          "kind": "uniform",
+          "low": -0.5,
+          "high": 0.5
+        }
+      },
+      {
+        "name": "k",
+        "type": "float*",
+        "len_expr": "W*H*D",
+        "init": {
+          "kind": "uniform",
+          "low": -0.3,
+          "high": 0.3
+        }
+      },
+      {
+        "name": "v",
+        "type": "float*",
+        "len_expr": "W*H*D",
+        "init": {
+          "kind": "uniform",
+          "low": -0.5,
+          "high": 0.5
+        }
+      },
+      {
+        "name": "alpha",
+        "type": "float*",
+        "len_expr": "W*H",
+        "init": {
+          "kind": "uniform",
+          "low": 0.75,
+          "high": 0.98
+        }
+      },
+      {
+        "name": "beta",
+        "type": "float*",
+        "len_expr": "W*H",
+        "init": {
+          "kind": "uniform",
+          "low": 0.05,
+          "high": 0.35
+        }
+      },
+      {
+        "name": "parent_idx",
+        "type": "int32*",
+        "len_expr": "W",
+        "init": {
+          "kind": "parent_indices"
+        }
+      },
+      {
+        "name": "out",
+        "type": "float*",
+        "role": "output",
+        "len_expr": "W*H*D"
+      }
+    ]
+  },
+  "target_backends": [
+    "cuda_sm121",
+    "cpu"
+  ]
+}

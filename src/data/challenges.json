@@ -2373,5 +2373,59 @@
       "cpu": "champion.c"
     },
     "baselines": {}
+  },
+  {
+    "id": "tree_wy_gdn",
+    "algo": "recurrence/tree_wy_gdn",
+    "issue": "CH-59",
+    "title": "TreeWY Parallel Tree-Structured Gated DeltaNet Verification",
+    "subtitle": "Parallel tree-structured Gated DeltaNet speculative verification (arXiv:2608.20961) solving all W=1..32 tree branches sharing ancestor prefixes in a single tree-masked unit lower-triangular WY system without materializing per-node recurrent state snapshots.",
+    "category": "recurrence",
+    "category_label": "Recurrence",
+    "priority": "sm121_priority",
+    "metric_unit": "GB/s",
+    "geometry": {
+      "W": 32,
+      "H": 16,
+      "D": 128
+    },
+    "tolerances": {
+      "max_abs_err": 0.0001,
+      "rel_l2": 0.0001
+    },
+    "roofline_target": "85% Peak Bandwidth",
+    "accent": "vermilion",
+    "champion_files": {
+      "cuda_sm121": "champion.cu",
+      "cpu": "champion.c"
+    },
+    "baselines": {}
+  },
+  {
+    "id": "zipserv_gemm",
+    "algo": "gemm/zipserv_gemm",
+    "issue": "CH-60",
+    "title": "ZipServ TCA-TBE Lossless Compressed BF16/FP8 ZipGEMM",
+    "subtitle": "Lossless Tensor-Core-Aware Triple-Bitmap Exponent (TCA-TBE) compression with branch-free register-level decompression for BF16, FP8 E4M3FN, and FP8 E5M2 matrices (lm_head, routers, shared MLP). Packs skewed exponents into 3-bit or adaptive 2-bit bitmaps with popcount escape ranking for 0-ULP bit-exact weight reconstruction and ~25-31% bandwidth reduction across M=1..64 GEMM.",
+    "category": "gemm",
+    "category_label": "GEMM",
+    "priority": "sm121_priority",
+    "metric_unit": "GB/s",
+    "geometry": {
+      "M": 16,
+      "N": 4096,
+      "K": 4096
+    },
+    "tolerances": {
+      "max_abs_err": 0.05,
+      "rel_l2": 0.005
+    },
+    "roofline_target": "85% Peak Bandwidth",
+    "accent": "vermilion",
+    "champion_files": {
+      "cuda_sm121": "champion.cu",
+      "cpu": "champion.c"
+    },
+    "baselines": {}
   }
 ]
