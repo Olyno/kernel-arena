@@ -24,6 +24,7 @@ CPU_C = ALGO_DIR / "backends" / "cpu" / "champion.c"
 CUDA_DIR = ALGO_DIR / "backends" / "cuda_sm121"
 CUDA_CU = CUDA_DIR / "champion.cu"
 CUDA_HDR = CUDA_DIR / "gqa_verify_tree_helpers.cuh"
+CUDA_QTILE = CUDA_DIR / "gqa_verify_tree_qtile.cuh"
 _MODEL_RE = re.compile(
     r"\b(" + "|".join(("gli" + "mmer", "mu" + "se", "qw" + "en", "deep" + "seek", "mis" + "tral", "dfl" + "ash", "lla" + "ma")) + r")\b",
     re.I,
@@ -230,7 +231,7 @@ def _mock_cuda_runtime_header() -> str:
 #define __shared__
 #define __forceinline__ inline
 #define __restrict__
-#define __launch_bounds__(x)
+#define __launch_bounds__(...)
 #define __align__(x) alignas(x)
 
 struct float2 { float x, y; };
@@ -280,7 +281,7 @@ def load_cpu_lib():
 
 class TestSourceHygiene(unittest.TestCase):
     def test_loc_spdx_and_no_model_names(self):
-        for path in (CUDA_CU, CUDA_HDR, CPU_C):
+        for path in (CUDA_CU, CUDA_HDR, CUDA_QTILE, CPU_C):
             text = path.read_text(encoding="utf-8")
             self.assertLessEqual(len(text.splitlines()), _MAX_LOC, path.name)
             self.assertIn("SPDX-License-Identifier: Apache-2.0", text)
@@ -289,11 +290,11 @@ class TestSourceHygiene(unittest.TestCase):
         self.assertIsNone(_MODEL_RE.search((ALGO_DIR / "spec.json").read_text(encoding="utf-8")))
         self.assertNotIn("cp.async.cg.L2::cache_hint", CUDA_CU.read_text(encoding="utf-8"))
         self.assertNotIn("cp.async.cg.L2::cache_hint", CUDA_HDR.read_text(encoding="utf-8"))
+        self.assertNotIn("cp.async.cg.L2::cache_hint", CUDA_QTILE.read_text(encoding="utf-8"))
 
     def test_cuda_mock_cpp17_strict_syntax(self):
         cxx = shutil.which("g++")
-        if cxx is None:
-            self.skipTest("g++ not available")
+        self.assertIsNotNone(cxx, "g++ required for mock CUDA syntax verification")
 
         with tempfile.TemporaryDirectory(prefix="gvt_cxx_") as tmp_dir:
             tmp = Path(tmp_dir)
@@ -302,11 +303,16 @@ class TestSourceHygiene(unittest.TestCase):
                 CUDA_HDR.read_text(encoding="utf-8"),
                 encoding="utf-8",
             )
+            (tmp / "gqa_verify_tree_qtile.cuh").write_text(
+                CUDA_QTILE.read_text(encoding="utf-8"),
+                encoding="utf-8",
+            )
             mock_cu = tmp / "champion_mock.cpp"
             mock_src = _strip_cuda_launches(CUDA_CU.read_text(encoding="utf-8"))
-            mock_src = mock_src.replace(
-                "gvt_vec_kernel<HEAD_DIM, 1, TILE_K, VEC_W>/*launch(",
-                "(void)grid; (void)stream; gvt_vec_kernel<HEAD_DIM, 1, TILE_K, VEC_W>/*launch(",
+            mock_src = re.sub(
+                r"(gvt_ksplit_qtile_kernel<[^>]+>/\*launch\([^)]*\)\*/\()",
+                r"(void)grid; (void)stream; \1",
+                mock_src,
             )
             mock_src = mock_src.replace(
                 "gvt_generic_kernel/*launch(",
@@ -412,6 +418,15 @@ class TestCpuOracle(unittest.TestCase):
         self.assertLess(worst_abs, 1e-5)
         self.assertLess(worst_rel, 1e-5)
 
+    def test_qtile_lengths_window_and_parent_modes(self):
+        for token_count in (1, 7, 16, 24, 32):
+            for window_left in (-1, 16):
+                parents = build_topology_parents("deep_skewed" if token_count >= 8 else "single_chain", token_count)
+                remap = pack_parent_table(parents)
+                max_abs, rel_err = self._run_cpu_case(token_count, 32, 2, 128, 65, window_left, remap, seed=300 + token_count + window_left)
+                self.assertLessEqual(max_abs, 1e-6, msg=(token_count, window_left, max_abs))
+                self.assertLessEqual(rel_err, 1e-6, msg=(token_count, window_left, rel_err))
+
     def test_parent_index_cycle_guard_and_null_remap(self):
         # Cyclic parent pointers must terminate cleanly without hanging or crashing.
         cyclic = pack_parent_table([1, 2, 0, 2])
@@ -513,8 +528,10 @@ class TestGpuSM121(unittest.TestCase):
     def test_gpu_exact_tree_verify_m1_to_32(self):
         cases = (
             (1, 32, 2, 128, 128, -1, False),
+            (7, 32, 2, 128, 257, 16, True),
             (8, 32, 2, 128, 256, -1, True),
             (16, 32, 2, 128, 96, 32, True),
+            (24, 32, 2, 128, 257, 24, True),
             (32, 32, 2, 128, 257, -1, True),
             (32, 16, 2, 128, 64, 24, True),
             (8, 8, 2, 64, 48, -1, True),
@@ -529,13 +546,15 @@ class TestGpuSM121(unittest.TestCase):
             max_abs, rel_err = self._run_gpu_case(
                 token_count, q_heads, kv_heads, head_dim, prefix_len, window_left, remap, seed=19 + idx
             )
-            self.assertLess(max_abs, 1e-5, msg=(token_count, q_heads, kv_heads, head_dim, prefix_len, window_left, use_tree))
-            self.assertLess(rel_err, 1e-5, msg=(token_count, q_heads, kv_heads, head_dim, prefix_len, window_left, use_tree))
+            self.assertLessEqual(max_abs, 1e-6, msg=(token_count, q_heads, kv_heads, head_dim, prefix_len, window_left, use_tree))
+            self.assertLessEqual(rel_err, 1e-5, msg=(token_count, q_heads, kv_heads, head_dim, prefix_len, window_left, use_tree))
 
     def test_gpu_parent_index_topologies(self):
         for t_idx, topo in enumerate(("single_chain", "binary_tree", "deep_skewed", "wide_star", "forest")):
             for c_idx, (token_count, q_heads, kv_heads, head_dim, prefix_len, window_left) in enumerate((
+                (7, 8, 2, 64, 65, 16),
                 (16, 8, 2, 64, 65, -1),
+                (24, 32, 2, 128, 257, 24),
                 (32, 32, 2, 128, 257, 32),
                 (16, 16, 2, 256, 33, 16),
                 (16, 20, 1, 96, 0, -1),
@@ -544,8 +563,8 @@ class TestGpuSM121(unittest.TestCase):
                 max_abs, rel_err = self._run_gpu_case(
                     token_count, q_heads, kv_heads, head_dim, prefix_len, window_left, remap, seed=200 + t_idx * 13 + c_idx
                 )
-                self.assertLess(max_abs, 1e-4, msg=(topo, token_count, q_heads, kv_heads, head_dim, prefix_len, window_left))
-                self.assertLess(rel_err, 1e-4, msg=(topo, token_count, q_heads, kv_heads, head_dim, prefix_len, window_left))
+                self.assertLessEqual(max_abs, 1e-6, msg=(topo, token_count, q_heads, kv_heads, head_dim, prefix_len, window_left))
+                self.assertLessEqual(rel_err, 1e-5, msg=(topo, token_count, q_heads, kv_heads, head_dim, prefix_len, window_left))
 
 
 if __name__ == "__main__":
