@@ -19,6 +19,24 @@ static bool valid_gemm_shape(const int M, const int N, const int K) {
     return M > 0 && M <= 32 && N > 0 && K > 0 && (N & 15) == 0 && (K & 63) == 0;
 }
 
+static bool valid_swiglu_shape(const int M, const int N, const int K) {
+    return M > 0 && M <= 256 && N > 0 && K > 0 && (N & 15) == 0 && (K & 63) == 0;
+}
+
+static int query_sm_count() {
+    static int cached_sm = 0;
+    if (cached_sm > 0) return cached_sm;
+    int dev = 0;
+    int sm = 0;
+    if (cudaGetDevice(&dev) == cudaSuccess &&
+        cudaDeviceGetAttribute(&sm, cudaDevAttrMultiProcessorCount, dev) == cudaSuccess &&
+        sm > 0) {
+        cached_sm = sm;
+        return sm;
+    }
+    return 48;
+}
+
 static int prep_k_chunks(const int K) {
     return (K + fitq2::PREP_ROT_CHUNK_ELEMS - 1) / fitq2::PREP_ROT_CHUNK_ELEMS;
 }
@@ -101,6 +119,31 @@ extern "C" int fitq2_m32_select_split_k(
     return best_sk;
 }
 
+extern "C" int fitq2_m32_select_swiglu_tile(
+    const int M,
+    const int N,
+    const int dual_x,
+    const int sm_count
+) {
+    if (M <= 0 || N <= 0 || sm_count <= 0) return (2 << 8) | 4;
+
+    const int bm_tiles = (M > 32) ? 4 : 2;
+    const int m_blocks = (M + bm_tiles * 16 - 1) / (bm_tiles * 16);
+    const int n_tiles = (N + 15) / 16;
+    const int n_blocks_bn8 = (n_tiles + 7) / 8;
+    const int ctas_bn8 = n_blocks_bn8 * m_blocks;
+    const int waves_bn8 = (ctas_bn8 + sm_count - 1) / sm_count;
+    const float wave_eff_bn8 = static_cast<float>(ctas_bn8) / static_cast<float>(waves_bn8 * sm_count);
+
+    // BN=8 halves activation SMEM traffic; prefer it when wave efficiency is high
+    // or arithmetic intensity dominates tail waves (prefill M>=256 or M>=64 DUAL_X=1).
+    int bn_tiles = 4;
+    if (wave_eff_bn8 >= 0.90f || M >= 256 || (bm_tiles == 4 && dual_x != 0)) {
+        bn_tiles = 8;
+    }
+    return (bm_tiles << 8) | bn_tiles;
+}
+
 extern "C" int fitq2_m32_swiglu_baseline_launch(
     const int M, const int N, const int K, const float unit_g, const float unit_u, const int dual_x,
     const uint32_t* streams_g, const uint32_t* streams_u,
@@ -109,9 +152,9 @@ extern "C" int fitq2_m32_swiglu_baseline_launch(
     const float* sum_x_g, const float* sum_x_u,
     float* out, cudaStream_t stream
 ) {
-    if (!valid_gemm_shape(M, N, K) || !is_aligned16(streams_g) || !is_aligned16(streams_u) || !out) return 2;
+    if (!valid_swiglu_shape(M, N, K) || !is_aligned16(streams_g) || !is_aligned16(streams_u) || !out) return 2;
 
-    const dim3 grid(static_cast<unsigned>(((N >> 4) + 3) / 4), 1u);
+    const dim3 grid(static_cast<unsigned>(((N >> 4) + 3) / 4), static_cast<unsigned>((M + 31) / 32));
     if (dual_x != 0) {
         fitq2::fitq_gemm_tc_swiglu_kernel<fitq2::MODE_FQ3, 2, 4, 3, true, float, fitq2::CACHE_HINT_EVICT_128B>
             <<<grid, 128, 0, stream>>>(
@@ -128,6 +171,32 @@ extern "C" int fitq2_m32_swiglu_baseline_launch(
     return (cudaGetLastError() == cudaSuccess) ? 0 : 1;
 }
 
+extern "C" int fitq2_m32_swiglu_tile_launch(
+    const int bm_tiles, const int bn_tiles,
+    const int M, const int N, const int K, const float unit_g, const float unit_u, const int dual_x,
+    const uint32_t* streams_g, const uint32_t* streams_u,
+    const float* s_row_g, const float* s_row_u,
+    const __half* x_h_g, const __half* x_h_u,
+    const float* sum_x_g, const float* sum_x_u,
+    float* out, cudaStream_t stream
+) {
+    if (!valid_swiglu_shape(M, N, K) || !is_aligned16(streams_g) || !is_aligned16(streams_u) || !out) return 2;
+    if ((bm_tiles != 2 && bm_tiles != 4) || (bn_tiles != 4 && bn_tiles != 8)) return 2;
+
+    const int bm = bm_tiles * 16;
+    const dim3 grid(static_cast<unsigned>(((N >> 4) + bn_tiles - 1) / bn_tiles), static_cast<unsigned>((M + bm - 1) / bm));
+    if (bm_tiles == 2 && bn_tiles == 4) {
+        fitq2_m32::launch_swiglu_dx<2, 4>(grid, M, N, K, unit_g, unit_u, dual_x, streams_g, streams_u, s_row_g, s_row_u, x_h_g, x_h_u, sum_x_g, sum_x_u, out, stream);
+    } else if (bm_tiles == 2 && bn_tiles == 8) {
+        fitq2_m32::launch_swiglu_dx<2, 8>(grid, M, N, K, unit_g, unit_u, dual_x, streams_g, streams_u, s_row_g, s_row_u, x_h_g, x_h_u, sum_x_g, sum_x_u, out, stream);
+    } else if (bm_tiles == 4 && bn_tiles == 4) {
+        fitq2_m32::launch_swiglu_dx<4, 4>(grid, M, N, K, unit_g, unit_u, dual_x, streams_g, streams_u, s_row_g, s_row_u, x_h_g, x_h_u, sum_x_g, sum_x_u, out, stream);
+    } else {
+        fitq2_m32::launch_swiglu_dx<4, 8>(grid, M, N, K, unit_g, unit_u, dual_x, streams_g, streams_u, s_row_g, s_row_u, x_h_g, x_h_u, sum_x_g, sum_x_u, out, stream);
+    }
+    return (cudaGetLastError() == cudaSuccess) ? 0 : 1;
+}
+
 extern "C" int fitq2_m32_swiglu_opt_launch(
     const int M, const int N, const int K, const float unit_g, const float unit_u, const int dual_x,
     const uint32_t* streams_g, const uint32_t* streams_u,
@@ -136,23 +205,11 @@ extern "C" int fitq2_m32_swiglu_opt_launch(
     const float* sum_x_g, const float* sum_x_u,
     float* out, cudaStream_t stream
 ) {
-    if (!valid_gemm_shape(M, N, K) || !is_aligned16(streams_g) || !is_aligned16(streams_u) || !out) return 2;
-
-    const dim3 grid(static_cast<unsigned>(((N >> 4) + 3) / 4), 1u);
-    if (dual_x != 0) {
-        fitq2_m32::swiglu_m32_opt_kernel<fitq2::MODE_FQ3, 2, 4, 2, true, fitq2::CACHE_HINT_EVICT_FIRST>
-            <<<grid, 128, 0, stream>>>(
-                M, N, K, unit_g, unit_u, streams_g, streams_u, s_row_g, s_row_u,
-                x_h_g, x_h_u, sum_x_g, sum_x_u, out
-            );
-    } else {
-        fitq2_m32::swiglu_m32_opt_kernel<fitq2::MODE_FQ3, 2, 4, 2, false, fitq2::CACHE_HINT_EVICT_FIRST>
-            <<<grid, 128, 0, stream>>>(
-                M, N, K, unit_g, unit_u, streams_g, streams_u, s_row_g, s_row_u,
-                x_h_g, x_h_g, sum_x_g, sum_x_g, out
-            );
-    }
-    return (cudaGetLastError() == cudaSuccess) ? 0 : 1;
+    const int packed = fitq2_m32_select_swiglu_tile(M, N, dual_x, query_sm_count());
+    return fitq2_m32_swiglu_tile_launch(
+        packed >> 8, packed & 0xFF, M, N, K, unit_g, unit_u, dual_x,
+        streams_g, streams_u, s_row_g, s_row_u, x_h_g, x_h_u, sum_x_g, sum_x_u, out, stream
+    );
 }
 
 extern "C" int fitq2_m32_tc_baseline_launch(

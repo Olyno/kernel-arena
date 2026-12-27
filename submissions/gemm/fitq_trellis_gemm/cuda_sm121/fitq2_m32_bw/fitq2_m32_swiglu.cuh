@@ -22,7 +22,7 @@ __device__ __forceinline__ float silu_tanh_approx(const float val) {
 }
 
 template <int MODE, int BM_TILES, int BN_TILES, int STAGES, bool DUAL_X, int CACHE_HINT>
-__global__ void __launch_bounds__(BN_TILES * 32, (BN_TILES <= 2) ? 4 : 3)
+__global__ void __launch_bounds__(BN_TILES * 32, (BM_TILES <= 2 && BN_TILES <= 4) ? 4 : 2)
 swiglu_m32_opt_kernel(
     const int M,
     const int N,
@@ -235,6 +235,26 @@ swiglu_m32_opt_kernel(
                 if (col1 < N) out[base + col1] = silu_tanh_approx((acc_g[mt][ni][3] - sxg) * scg1) * ((acc_u[mt][ni][3] - sxu) * scu1);
             }
         }
+    }
+}
+
+template <int BM, int BN>
+inline void launch_swiglu_dx(
+    const dim3 grid, const int M, const int N, const int K,
+    const float ug, const float uu, const int dx,
+    const uint32_t* wg, const uint32_t* wu,
+    const float* srg, const float* sru,
+    const __half* xg, const __half* xu,
+    const float* sxg, const float* sxu,
+    float* out, cudaStream_t stream
+) {
+    constexpr unsigned thr = static_cast<unsigned>(BN * 32);
+    if (dx != 0) {
+        swiglu_m32_opt_kernel<fitq2::MODE_FQ3, BM, BN, 2, true, fitq2::CACHE_HINT_EVICT_FIRST>
+            <<<grid, thr, 0, stream>>>(M, N, K, ug, uu, wg, wu, srg, sru, xg, xu, sxg, sxu, out);
+    } else {
+        swiglu_m32_opt_kernel<fitq2::MODE_FQ3, BM, BN, 2, false, fitq2::CACHE_HINT_EVICT_FIRST>
+            <<<grid, thr, 0, stream>>>(M, N, K, ug, uu, wg, wu, srg, sru, xg, xg, sxg, sxg, out);
     }
 }
 
