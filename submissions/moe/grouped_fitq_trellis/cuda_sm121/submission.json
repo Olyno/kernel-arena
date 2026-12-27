@@ -1,0 +1,9 @@
+{
+  "id": "grouped_fitq_trellis_sm121",
+  "algorithm": "grouped_fitq_trellis",
+  "backend": "cuda_sm121",
+  "title": "Grouped Rotated Trellis MoE Cost Harness",
+  "description": "CSR unique-expert grouped rotated FITQ 2.0 SM121a kernel family with per-stage timing, distinct projection rotations, zero allocations inside launch, and CUDA graph safety.",
+  "source": "../../../../algorithms/moe/grouped_fitq_trellis/backends/cuda_sm121/champion.cu",
+  "arch": "sm_121a"
+}
