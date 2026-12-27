@@ -1,14 +1,14 @@
 /* sigmoid_bias_router.h — C ABI for single-CTA SM121a sigmoid + bias top-k MoE router. */
-#ifndef NIE_TOPK_ROUTER_SIGMOID_BIAS_UNION_H
-#define NIE_TOPK_ROUTER_SIGMOID_BIAS_UNION_H
+#ifndef TOPK_ROUTER_SIGMOID_BIAS_UNION_H
+#define TOPK_ROUTER_SIGMOID_BIAS_UNION_H
 
 #include <stdint.h>
 
 #ifdef __CUDACC__
 #include <cuda_runtime.h>
-typedef cudaStream_t nie_router_stream_t;
+typedef cudaStream_t router_stream_t;
 #else
-typedef void* nie_router_stream_t;
+typedef void* router_stream_t;
 #endif
 
 #ifdef __cplusplus
@@ -46,7 +46,7 @@ int topk_router_sigmoid_bias_union_launch(
     uint32_t* out_union_bits,
     int32_t* out_union_ids,
     int32_t* out_union_cnt,
-    nie_router_stream_t stream
+    router_stream_t stream
 );
 
 #ifdef __cplusplus

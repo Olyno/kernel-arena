@@ -262,7 +262,7 @@ extern "C" int topk_router_sigmoid_bias_union_launch(
     uint32_t* out_union_bits,
     int32_t* out_union_ids,
     int32_t* out_union_cnt,
-    nie_router_stream_t stream
+    router_stream_t stream
 ) {
     if (
         num_tokens < 1
