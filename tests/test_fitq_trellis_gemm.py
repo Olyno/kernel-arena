@@ -35,6 +35,7 @@ SWIGLU_CUH = CUDA_DIR / "fitq_gemm_swiglu.cuh"
 DISPATCH_CUH = CUDA_DIR / "fitq_dispatch.cuh"
 CACHE_HINTS_CUH = CUDA_DIR / "fitq_cache_hints.cuh"
 M16_SWEEP_CU = CUDA_DIR / "fitq_m16_sweep.cu"
+QUAD_SWEEP_CU = CUDA_DIR / "fitq_gemv_quad_sweep.cu"
 SPEC = json.loads((ALGO_DIR / "spec.json").read_text(encoding="utf-8"))
 
 M16_SWEEP_TC_SHAPES = (
@@ -453,6 +454,124 @@ class FitqTrellisCpuOracle(unittest.TestCase):
                 self.assertTrue(np.isfinite(got).all())
                 self.assertLess(float(np.max(np.abs(got - want))), 1e-4)
 
+    def test_quad_xor1_and_contig_coeff_lane_math(self) -> None:
+        """Exact CPU simulation of baseline, quad_xor1, contig_coeff, and quad_xor1_contig."""
+        def decode_step_words_py(mode: int, w_cur: int, w_prev: int, fw: int, row: int, col: int) -> np.ndarray:
+            if col == 3:
+                st = w_cur
+            else:
+                sh = (col + 1) * 8
+                st = ((w_prev << sh) | (w_cur >> (32 - sh))) & 0xFFFFFFFF
+            a = (st * K0[col]) & 0xFFFFFFFF
+            q2 = (a - 15 * ((a >> 4) & 0x0F0F0F0F)) & 0xFFFFFFFF
+            if mode == 2:
+                fshift = ((row & 1) << 2) | col
+                cw = (q2 + (((fw >> fshift) & 0x01010101) << 3)) & 0xFFFFFFFF
+            else:
+                cw = (q2 + ((st * K1[col]) & 0x0F0F0F0F)) & 0xFFFFFFFF
+            return np.array([(cw >> (8 * e)) & 0xFF for e in range(4)], dtype=np.float32)
+
+        def sim_tile_variant(variant: int, mode: int, words: np.ndarray, x16: np.ndarray) -> tuple[np.ndarray, float]:
+            acc0 = np.zeros(32, dtype=np.float32)
+            acc1 = np.zeros(32, dtype=np.float32)
+            sx = np.zeros(32, dtype=np.float32)
+            for lane in range(32):
+                if variant in (0, 1):
+                    gid, tid = lane >> 2, lane & 3
+                    xv = x16[tid * 4 : tid * 4 + 4]
+                    sx[lane] += float(np.sum(xv))
+                    r0, r1 = gid, gid + 8
+                    if mode == 1:
+                        for idx, row in ((0, r0), (1, r1)):
+                            step = (row << 2) | tid
+                            s0 = (step * 10 + 618) % 640
+                            j, off = s0 >> 5, s0 & 31
+                            hi, lo = int(words[j]), int(words[(j + 1) % 20])
+                            st = hi if off == 0 else (((hi << off) | (lo >> (32 - off))) & 0xFFFFFFFF)
+                            a = (st * K0[tid]) & 0xFFFFFFFF
+                            q = (a - 15 * ((a >> 4) & 0x0F0F0F0F) + ((st * K1[tid]) & 0x0F0F0F0F)) & 0xFFFFFFFF
+                            dot = sum(float((q >> (8 * e)) & 0xFF) * float(xv[e]) for e in range(4))
+                            if idx == 0:
+                                acc0[lane] += dot
+                            else:
+                                acc1[lane] += dot
+                    else:
+                        is_odd = (lane & 1) != 0
+                        for idx, row in ((0, r0), (1, r1)):
+                            my_w = int(words[row if is_odd else ((row - 1) & 15)])
+                            ot_w = int(words[(((row - 1) & 15) if is_odd else row)])
+                            w_cur = my_w if is_odd else ot_w
+                            w_prv = ot_w if is_odd else my_w
+                            fw = int(words[16 + (row >> 1)]) if mode == 2 else 0
+                            q = decode_step_words_py(mode, w_cur, w_prv, fw, row, tid)
+                            dot = float(np.dot(q, xv))
+                            if idx == 0:
+                                acc0[lane] += dot
+                            else:
+                                acc1[lane] += dot
+                else:
+                    row = (lane & 15) if variant == 2 else (lane >> 1)
+                    half_k = (lane >> 4) if variant == 2 else (lane & 1)
+                    col0, col1 = half_k * 2, half_k * 2 + 1
+                    xv0, xv1 = x16[col0 * 4 : col0 * 4 + 4], x16[col1 * 4 : col1 * 4 + 4]
+                    sx[lane] += float(np.sum(xv0) + np.sum(xv1))
+                    if mode == 1:
+                        for col, xv in ((col0, xv0), (col1, xv1)):
+                            step = (row << 2) | col
+                            s0 = (step * 10 + 618) % 640
+                            j, off = s0 >> 5, s0 & 31
+                            hi, lo = int(words[j]), int(words[(j + 1) % 20])
+                            st = hi if off == 0 else (((hi << off) | (lo >> (32 - off))) & 0xFFFFFFFF)
+                            a = (st * K0[col]) & 0xFFFFFFFF
+                            q = (a - 15 * ((a >> 4) & 0x0F0F0F0F) + ((st * K1[col]) & 0x0F0F0F0F)) & 0xFFFFFFFF
+                            acc0[lane] += sum(float((q >> (8 * e)) & 0xFF) * float(xv[e]) for e in range(4))
+                    else:
+                        if variant == 3:
+                            is_odd = (lane & 1) != 0
+                            my_w = int(words[row if is_odd else ((row - 1) & 15)])
+                            ot_w = int(words[((row - 1) & 15) if is_odd else row])
+                            w_cur = my_w if is_odd else ot_w
+                            w_prv = ot_w if is_odd else my_w
+                        else:
+                            w_cur, w_prv = int(words[row]), int(words[(row - 1) & 15])
+                        fw = int(words[16 + (row >> 1)]) if mode == 2 else 0
+                        acc0[lane] += float(np.dot(decode_step_words_py(mode, w_cur, w_prv, fw, row, col0), xv0))
+                        acc0[lane] += float(np.dot(decode_step_words_py(mode, w_cur, w_prv, fw, row, col1), xv1))
+            out = np.zeros(16, dtype=np.float32)
+            if variant in (0, 1):
+                for off in (1, 2):
+                    acc0 = acc0 + acc0[np.arange(32) ^ off]
+                    acc1 = acc1 + acc1[np.arange(32) ^ off]
+                    sx = sx + sx[np.arange(32) ^ off]
+                for gid in range(8):
+                    out[gid] = acc0[gid * 4]
+                    out[gid + 8] = acc1[gid * 4]
+                return out, float(sx[0])
+            off = 16 if variant == 2 else 1
+            acc0 = acc0 + acc0[np.arange(32) ^ off]
+            sx = sx + sx[np.arange(32) ^ off]
+            if variant == 2:
+                out[:] = acc0[:16]
+            else:
+                out[:] = acc0[0::2]
+            return out, float(sx[0])
+
+        for mode, name, _, _, _, centre, unit in MODES:
+            with self.subTest(mode=name):
+                rng = np.random.default_rng(18000 + mode * 37)
+                streams = _det_streams(mode, 16, 16, 18100 + mode)
+                words = streams.view(np.uint32)
+                x16 = rng.uniform(-1.0, 1.0, size=16).astype(np.float32)
+                q_ref = _py_decode_matrix(mode, streams, 16, 16).astype(np.float32)
+                want_raw = q_ref @ x16
+                want_sx = float(np.sum(x16))
+                want_centered = (want_raw - np.float32(centre) * np.float32(want_sx)) * np.float32(unit)
+                for variant in (0, 1, 2, 3):
+                    got_raw, got_sx = sim_tile_variant(variant, mode, words, x16)
+                    got_centered = (got_raw - np.float32(centre) * np.float32(got_sx)) * np.float32(unit)
+                    self.assertLess(abs(got_sx - want_sx), 1e-5)
+                    self.assertLess(float(np.max(np.abs(got_centered - want_centered))), 1e-4)
+
 
 class FitqTrellisContract(unittest.TestCase):
     def test_files_within_loc_budget(self) -> None:
@@ -468,6 +587,7 @@ class FitqTrellisContract(unittest.TestCase):
             DISPATCH_CUH,
             CACHE_HINTS_CUH,
             M16_SWEEP_CU,
+            QUAD_SWEEP_CU,
         )
         for path in all_sources:
             lines = len(path.read_text(encoding="utf-8").splitlines())
@@ -632,6 +752,22 @@ class FitqTrellisContract(unittest.TestCase):
                 capture_output=True, text=True, env=_env(),
             )
             self.assertEqual(proc.returncode, 0, f"CUDA stub syntax check failed:\n{proc.stderr}")
+
+            quad_src = re.sub(r"<<<[^>]+>>>", "", QUAD_SWEEP_CU.read_text(encoding="utf-8"))
+            quad_src = "#include <cuda_runtime.h>\nusing cudaEvent_t = void*;\n" \
+                "inline cudaError_t cudaEventCreate(cudaEvent_t*) { return cudaSuccess; }\n" \
+                "inline cudaError_t cudaEventDestroy(cudaEvent_t) { return cudaSuccess; }\n" \
+                "inline cudaError_t cudaEventRecord(cudaEvent_t, cudaStream_t) { return cudaSuccess; }\n" \
+                "inline cudaError_t cudaEventSynchronize(cudaEvent_t) { return cudaSuccess; }\n" \
+                "inline cudaError_t cudaEventElapsedTime(float* ms, cudaEvent_t, cudaEvent_t) { *ms = 0.0f; return cudaSuccess; }\n" \
+                "inline cudaError_t cudaStreamSynchronize(cudaStream_t) { return cudaSuccess; }\n" + quad_src
+            quad_cpp = tp / "quad_sweep_syntax.cpp"
+            quad_cpp.write_text(quad_src, encoding="utf-8")
+            qproc = subprocess.run(
+                [cxx, "-std=c++17", "-Wall", "-Wextra", "-Wno-unknown-pragmas", "-Wno-unused-parameter", "-fsyntax-only", "-I", str(tp), "-I", str(CUDA_DIR), str(quad_cpp)],
+                capture_output=True, text=True, env=_env(),
+            )
+            self.assertEqual(qproc.returncode, 0, f"quad sweep stub syntax check failed:\n{qproc.stderr}")
 
     def test_spec_and_logical_bytes_match(self) -> None:
         self.assertEqual(bench.logical_bytes_moved(SPEC), int(SPEC["bytes_moved_target"]))
@@ -1507,6 +1643,95 @@ def run_m16_bw_sweep(
         finally:
             flush_buf.close()
     return {"swiglu": sw_rows, "tc": tc_rows}
+
+
+def run_gemv_quad_sweep(
+    *,
+    warmup: int = 5,
+    iters: int = 30,
+    flush_mb: int = 64,
+    shapes: tuple[tuple[int, int], ...] = ((6656, 6656), (19968, 6656), (6656, 19968), (4096, 6656), (1024, 6656)),
+    modes: tuple[int, ...] = (0, 1, 2),
+) -> list[dict[str, float | int | str]]:
+    """Cold-DRAM SM121a comparison of baseline, quad_xor1, contig_coeff, and quad_xor1_contig GEMVs."""
+    if cuda_harness.find_nvcc() is None or not cuda_harness.has_sm121_gpu():
+        raise RuntimeError("SM121a device and nvcc are required")
+    names = ("baseline", "quad_xor1", "contig_coeff", "quad_xor1_contig")
+    flush_vecs = (flush_mb * 1024 * 1024) // 16
+    rows: list[dict[str, float | int | str]] = []
+    with tempfile.TemporaryDirectory() as tmp:
+        so_path = Path(tmp) / "fitq_gemv_quad_sweep.so"
+        built = cuda_harness.compile_shared_so(QUAD_SWEEP_CU, so_path, arch="sm_121a", strict_ptx=True)
+        if built["spills_bytes"] != 0:
+            raise RuntimeError(f"PTX spills detected: {built['spills_bytes']}")
+        oracle_so = Path(tmp) / "fitq_oracle.so"
+        proc = subprocess.run([_cc(), "-O3", "-shared", "-fPIC", str(ORACLE_C), "-lm", "-o", str(oracle_so)], capture_output=True, text=True, env=_env())
+        if proc.returncode != 0:
+            raise RuntimeError(proc.stderr)
+        gpu, cpu, cudart = ctypes.CDLL(str(so_path)), ctypes.CDLL(str(oracle_so)), cuda_harness.load_cudart()
+        gpu.fitq_gemv_variant_launch.argtypes = [
+            ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_float,
+            ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p,
+        ]
+        gpu.fitq_gemv_variant_launch.restype = ctypes.c_int
+        gpu.fitq_gemv_variant_cold_ms.argtypes = [
+            ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_float,
+            ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p,
+            ctypes.c_void_p, ctypes.c_size_t, ctypes.c_int, ctypes.c_int,
+            ctypes.POINTER(ctypes.c_float), ctypes.c_void_p,
+        ]
+        gpu.fitq_gemv_variant_cold_ms.restype = ctypes.c_int
+        cpu.fitq_trellis_gemm_run.argtypes = [
+            ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_float,
+            ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p,
+        ]
+        cpu.fitq_trellis_gemm_run.restype = None
+        flush_buf = cuda_harness.DeviceBuf(cudart, flush_vecs * 16)
+        try:
+            for mode in modes:
+                _, mode_name, _, _, _, _, unit = MODES[mode]
+                words = 16 + 4 * mode
+                for n_dim, k_dim in shapes:
+                    rng = np.random.default_rng(19000 + mode * 101 + n_dim + k_dim)
+                    streams = _det_streams(mode, n_dim, k_dim, 19100 + mode * 17 + n_dim)
+                    s_row = rng.uniform(0.02, 0.25, size=n_dim).astype(np.float32)
+                    x = rng.uniform(-1.0, 1.0, size=(1, k_dim)).astype(np.float32)
+                    ref = np.zeros(n_dim, dtype=np.float32)
+                    cpu.fitq_trellis_gemm_run(1, n_dim, k_dim, mode, ctypes.c_float(unit), streams.ctypes.data, s_row.ctypes.data, x.ctypes.data, ref.ctypes.data)
+                    bufs = [cuda_harness.DeviceBuf(cudart, a.nbytes) for a in (streams, s_row, x)]
+                    ob = cuda_harness.DeviceBuf(cudart, n_dim * 4)
+                    try:
+                        for b, a in zip(bufs, (streams, s_row, x)):
+                            b.copy_from_bytes(a.tobytes())
+                        wbytes = (n_dim // 16) * (k_dim // 16) * words * 4
+                        base_us = 0.0
+                        for var_id, var_name in enumerate(names):
+                            rc_l = gpu.fitq_gemv_variant_launch(var_id, mode, n_dim, k_dim, ctypes.c_float(unit), bufs[0].ptr, bufs[1].ptr, bufs[2].ptr, ob.ptr, None)
+                            if rc_l != 0 or cudart.cudaDeviceSynchronize() != 0:
+                                raise RuntimeError(f"launch failed for {var_name} mode={mode_name} {n_dim}x{k_dim}")
+                            got = np.frombuffer(ob.copy_to_bytes(n_dim * 4), dtype=np.float32).copy()
+                            max_abs = float(np.max(np.abs(got - ref)))
+                            if max_abs > 1e-3:
+                                raise RuntimeError(f"parity failed for {var_name} mode={mode_name} {n_dim}x{k_dim}: max_abs={max_abs}")
+                            ms = ctypes.c_float(0.0)
+                            rc_t = gpu.fitq_gemv_variant_cold_ms(var_id, mode, n_dim, k_dim, ctypes.c_float(unit), bufs[0].ptr, bufs[1].ptr, bufs[2].ptr, ob.ptr, flush_buf.ptr, flush_vecs, warmup, iters, ctypes.byref(ms), None)
+                            if rc_t != 0 or ms.value <= 0.0:
+                                raise RuntimeError(f"timing failed for {var_name} mode={mode_name} {n_dim}x{k_dim}: rc={rc_t}")
+                            us = float(ms.value) * 1e3
+                            if var_id == 0:
+                                base_us = us
+                            rows.append({
+                                "mode": mode_name, "variant": var_name, "N": n_dim, "K": k_dim,
+                                "us": us, "gbps": wbytes / (float(ms.value) * 1e-3) / 1e9,
+                                "speedup_vs_base": base_us / us, "max_abs_err": max_abs,
+                            })
+                    finally:
+                        ob.close()
+                        for b in reversed(bufs):
+                            b.close()
+        finally:
+            flush_buf.close()
+    return rows
 
 
 if __name__ == "__main__":
