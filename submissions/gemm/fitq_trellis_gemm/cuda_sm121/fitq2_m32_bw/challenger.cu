@@ -11,75 +11,32 @@
 
 namespace {
 
-static bool is_aligned16(const void* ptr) {
-    return (reinterpret_cast<uintptr_t>(ptr) & 15u) == 0u;
-}
-
-static bool valid_gemm_shape(const int M, const int N, const int K) {
-    return M > 0 && M <= 32 && N > 0 && K > 0 && (N & 15) == 0 && (K & 63) == 0;
-}
-
-static bool valid_swiglu_shape(const int M, const int N, const int K) {
-    return M > 0 && M <= 256 && N > 0 && K > 0 && (N & 15) == 0 && (K & 63) == 0;
-}
+static bool is_aligned16(const void* ptr) { return (reinterpret_cast<uintptr_t>(ptr) & 15u) == 0u; }
+static bool valid_gemm_shape(const int M, const int N, const int K) { return M > 0 && M <= 256 && N > 0 && K > 0 && (N & 15) == 0 && (K & 63) == 0; }
+static bool valid_swiglu_shape(const int M, const int N, const int K) { return M > 0 && M <= 256 && N > 0 && K > 0 && (N & 15) == 0 && (K & 63) == 0; }
 
 static int query_sm_count() {
     static int cached_sm = 0;
     if (cached_sm > 0) return cached_sm;
-    int dev = 0;
-    int sm = 0;
-    if (cudaGetDevice(&dev) == cudaSuccess &&
-        cudaDeviceGetAttribute(&sm, cudaDevAttrMultiProcessorCount, dev) == cudaSuccess &&
-        sm > 0) {
-        cached_sm = sm;
-        return sm;
-    }
+    int dev = 0, sm = 0;
+    if (cudaGetDevice(&dev) == cudaSuccess && cudaDeviceGetAttribute(&sm, cudaDevAttrMultiProcessorCount, dev) == cudaSuccess && sm > 0) return cached_sm = sm;
     return 48;
 }
 
-static int prep_k_chunks(const int K) {
-    return (K + fitq2::PREP_ROT_CHUNK_ELEMS - 1) / fitq2::PREP_ROT_CHUNK_ELEMS;
-}
+static int prep_k_chunks(const int K) { return (K + fitq2::PREP_ROT_CHUNK_ELEMS - 1) / fitq2::PREP_ROT_CHUNK_ELEMS; }
 
 static cudaError_t launch_scalar_reduce(
-    const int M,
-    const int N,
-    const float unit,
-    const int split_k,
-    const float* s_row,
-    const float* sum_x,
-    const float* partial_out,
-    float* out,
-    cudaStream_t stream
+    const int M, const int N, const float unit, const int split_k,
+    const float* s_row, const float* sum_x, const float* partial_out, float* out, cudaStream_t stream
 ) {
-    const dim3 grid_red(static_cast<unsigned>((N + 255) / 256), static_cast<unsigned>(M));
-    if (split_k == 2) {
-        fitq2::fitq_splitk_reduce_kernel<fitq2::MODE_FQ3, 2, float><<<grid_red, 256, 0, stream>>>(
-            M, N, unit, s_row, sum_x, partial_out, out
-        );
-    } else if (split_k == 3) {
-        fitq2::fitq_splitk_reduce_kernel<fitq2::MODE_FQ3, 3, float><<<grid_red, 256, 0, stream>>>(
-            M, N, unit, s_row, sum_x, partial_out, out
-        );
-    } else if (split_k == 4) {
-        fitq2::fitq_splitk_reduce_kernel<fitq2::MODE_FQ3, 4, float><<<grid_red, 256, 0, stream>>>(
-            M, N, unit, s_row, sum_x, partial_out, out
-        );
-    } else if (split_k == 6) {
-        fitq2::fitq_splitk_reduce_kernel<fitq2::MODE_FQ3, 6, float><<<grid_red, 256, 0, stream>>>(
-            M, N, unit, s_row, sum_x, partial_out, out
-        );
-    } else if (split_k == 8) {
-        fitq2::fitq_splitk_reduce_kernel<fitq2::MODE_FQ3, 8, float><<<grid_red, 256, 0, stream>>>(
-            M, N, unit, s_row, sum_x, partial_out, out
-        );
-    } else if (split_k == 12) {
-        fitq2::fitq_splitk_reduce_kernel<fitq2::MODE_FQ3, 12, float><<<grid_red, 256, 0, stream>>>(
-            M, N, unit, s_row, sum_x, partial_out, out
-        );
-    } else {
-        return cudaErrorInvalidValue;
-    }
+    const dim3 g(static_cast<unsigned>((N + 255) / 256), static_cast<unsigned>(M));
+    if (split_k == 2) fitq2::fitq_splitk_reduce_kernel<fitq2::MODE_FQ3, 2, float><<<g, 256, 0, stream>>>(M, N, unit, s_row, sum_x, partial_out, out);
+    else if (split_k == 3) fitq2::fitq_splitk_reduce_kernel<fitq2::MODE_FQ3, 3, float><<<g, 256, 0, stream>>>(M, N, unit, s_row, sum_x, partial_out, out);
+    else if (split_k == 4) fitq2::fitq_splitk_reduce_kernel<fitq2::MODE_FQ3, 4, float><<<g, 256, 0, stream>>>(M, N, unit, s_row, sum_x, partial_out, out);
+    else if (split_k == 6) fitq2::fitq_splitk_reduce_kernel<fitq2::MODE_FQ3, 6, float><<<g, 256, 0, stream>>>(M, N, unit, s_row, sum_x, partial_out, out);
+    else if (split_k == 8) fitq2::fitq_splitk_reduce_kernel<fitq2::MODE_FQ3, 8, float><<<g, 256, 0, stream>>>(M, N, unit, s_row, sum_x, partial_out, out);
+    else if (split_k == 12) fitq2::fitq_splitk_reduce_kernel<fitq2::MODE_FQ3, 12, float><<<g, 256, 0, stream>>>(M, N, unit, s_row, sum_x, partial_out, out);
+    else return cudaErrorInvalidValue;
     return cudaGetLastError();
 }
 
@@ -221,7 +178,7 @@ extern "C" int fitq2_m32_tc_baseline_launch(
     if (!valid_gemm_shape(M, N, K) || !is_aligned16(streams) || !out) return 2;
     if (split_k > 1 && !partial_out) return 2;
 
-    const dim3 grid(static_cast<unsigned>(((N >> 4) + 3) / 4), 1u, static_cast<unsigned>(split_k));
+    const dim3 grid(static_cast<unsigned>(((N >> 4) + 3) / 4), static_cast<unsigned>((M + 31) / 32), static_cast<unsigned>(split_k));
     if (split_k == 1) {
         fitq2::fitq_gemm_tc_kernel<fitq2::MODE_FQ3, 2, 4, 3, 1, float, fitq2::CACHE_HINT_EVICT_128B>
             <<<grid, 128, 0, stream>>>(M, N, K, unit, streams, s_row, x_h, sum_x, nullptr, out);
@@ -231,13 +188,34 @@ extern "C" int fitq2_m32_tc_baseline_launch(
     } else if (split_k == 4) {
         fitq2::fitq_gemm_tc_kernel<fitq2::MODE_FQ3, 2, 4, 3, 4, float, fitq2::CACHE_HINT_EVICT_128B>
             <<<grid, 128, 0, stream>>>(M, N, K, unit, streams, s_row, x_h, sum_x, partial_out, out);
-    } else {
-        return 2;
-    }
+    } else return 2;
 
     if (cudaGetLastError() != cudaSuccess) return 1;
     if (split_k == 1) return 0;
     return (launch_scalar_reduce(M, N, unit, split_k, s_row, sum_x, partial_out, out, stream) == cudaSuccess) ? 0 : 1;
+}
+
+extern "C" int fitq2_m32_select_proj_cfg(
+    const int M, const int N, const int K, const int sm_count
+) {
+    if (M <= 0 || N <= 0 || K <= 0 || sm_count <= 0) return (2 << 16) | (4 << 8) | 1;
+    const int n_tiles = (N + 15) / 16;
+    const int total_st = K >> 6;
+    const int nb4 = (n_tiles + 3) / 4;
+    if (M > 32) {
+        const int mb = (M + 63) / 64, c4 = nb4 * mb, c8 = ((n_tiles + 7) / 8) * mb;
+        const float e4 = static_cast<float>(c4) / static_cast<float>(((c4 + sm_count - 1) / sm_count) * sm_count);
+        const float e8 = static_cast<float>(c8) / static_cast<float>(((c8 + sm_count - 1) / sm_count) * sm_count);
+        return (4 << 16) | (((e8 + 0.03f >= e4) ? 8 : 4) << 8) | 1;
+    }
+    if (M <= 16) {
+        const int sk = (nb4 < sm_count && total_st >= 4) ? 4 : ((total_st >= 2 && nb4 * 2 >= sm_count) ? 2 : 1);
+        return (1 << 16) | (4 << 8) | sk;
+    }
+    int sk = fitq2_m32_select_split_k(n_tiles, total_st, 4, sm_count);
+    if (total_st >= 256 && nb4 >= sm_count / 2) sk = 12;
+    else if (nb4 >= sm_count * 2 && total_st < 96) sk = 6;
+    return (2 << 16) | (4 << 8) | sk;
 }
 
 extern "C" int fitq2_m32_tc_opt_launch(
@@ -248,35 +226,57 @@ extern "C" int fitq2_m32_tc_opt_launch(
 ) {
     if (!valid_gemm_shape(M, N, K) || split_k <= 0 || split_k > (K >> 6) || !is_aligned16(streams) || !out) return 2;
     if (use_atomic == 0 && split_k > 1 && !partial_out) return 2;
-
-    const dim3 grid(static_cast<unsigned>(((N >> 4) + 3) / 4), 1u, static_cast<unsigned>(split_k));
     if (use_atomic != 0 && split_k > 1) {
-        const size_t out_bytes = static_cast<size_t>(M) * static_cast<size_t>(N) * sizeof(float);
-        if (cudaMemsetAsync(out, 0, out_bytes, stream) != cudaSuccess) return 1;
-        fitq2_m32::tc_m32_opt_kernel<fitq2::MODE_FQ3, 2, 4, 3, true, fitq2::CACHE_HINT_EVICT_FIRST>
-            <<<grid, 128, 0, stream>>>(M, N, K, unit, split_k, streams, s_row, x_h, sum_x, nullptr, out);
+        if (cudaMemsetAsync(out, 0, static_cast<size_t>(M) * static_cast<size_t>(N) * sizeof(float), stream) != cudaSuccess) return 1;
+        fitq2_m32::launch_tc_ep<2, 4, 3, 1>(M, N, K, unit, split_k, streams, s_row, x_h, sum_x, nullptr, out, stream);
         return (cudaGetLastError() == cudaSuccess) ? 0 : 1;
     }
-
     if (split_k == 1) {
-        fitq2::fitq_gemm_tc_kernel<fitq2::MODE_FQ3, 2, 4, 3, 1, float, fitq2::CACHE_HINT_EVICT_FIRST>
-            <<<grid, 128, 0, stream>>>(M, N, K, unit, streams, s_row, x_h, sum_x, nullptr, out);
+        fitq2_m32::launch_tc_ep<2, 4, 3, 0>(M, N, K, unit, 1, streams, s_row, x_h, sum_x, nullptr, out, stream);
         return (cudaGetLastError() == cudaSuccess) ? 0 : 1;
     }
-
-    fitq2_m32::tc_m32_opt_kernel<fitq2::MODE_FQ3, 2, 4, 3, false, fitq2::CACHE_HINT_EVICT_FIRST>
-        <<<grid, 128, 0, stream>>>(M, N, K, unit, split_k, streams, s_row, x_h, sum_x, partial_out, out);
+    fitq2_m32::launch_tc_ep<2, 4, 3, 0>(M, N, K, unit, split_k, streams, s_row, x_h, sum_x, partial_out, out, stream);
     if (cudaGetLastError() != cudaSuccess) return 1;
-
-    const bool f4_ok = (N & 3) == 0 && is_aligned16(partial_out) && is_aligned16(s_row) && is_aligned16(out);
-    if (f4_ok) {
+    if ((N & 3) == 0 && is_aligned16(partial_out) && is_aligned16(s_row) && is_aligned16(out)) {
         const dim3 grid_red(static_cast<unsigned>(((N >> 2) + 255) / 256), static_cast<unsigned>(M));
-        fitq2_m32::splitk_reduce_f4_rt_kernel<<<grid_red, 256, 0, stream>>>(
-            M, N, unit, split_k, s_row, sum_x, partial_out, out
-        );
+        fitq2_m32::splitk_reduce_f4_rt_kernel<<<grid_red, 256, 0, stream>>>(M, N, unit, split_k, s_row, sum_x, partial_out, out);
         return (cudaGetLastError() == cudaSuccess) ? 0 : 1;
     }
     return (launch_scalar_reduce(M, N, unit, split_k, s_row, sum_x, partial_out, out, stream) == cudaSuccess) ? 0 : 1;
+}
+
+extern "C" int fitq2_m32_tc_accum_opt_launch(
+    const int M, const int N, const int K, const float unit, const int split_k,
+    const uint32_t* streams, const float* s_row,
+    const __half* x_h, const float* sum_x, float* out, cudaStream_t stream
+) {
+    if (!valid_gemm_shape(M, N, K) || split_k <= 0 || split_k > (K >> 6) || !is_aligned16(streams) || !out) return 2;
+    if (M > 32) fitq2_m32::launch_tc_ep<4, 4, 2, 2>(M, N, K, unit, split_k, streams, s_row, x_h, sum_x, nullptr, out, stream);
+    else if (M <= 16) fitq2_m32::launch_tc_ep<1, 4, 3, 2>(M, N, K, unit, split_k, streams, s_row, x_h, sum_x, nullptr, out, stream);
+    else fitq2_m32::launch_tc_ep<2, 4, 3, 2>(M, N, K, unit, split_k, streams, s_row, x_h, sum_x, nullptr, out, stream);
+    return (cudaGetLastError() == cudaSuccess) ? 0 : 1;
+}
+
+extern "C" int fitq2_m32_tc_proj_opt_launch(
+    const int M, const int N, const int K, const float unit, const int use_accum,
+    const uint32_t* streams, const float* s_row,
+    const __half* x_h, const float* sum_x, float* partial_out, float* out, cudaStream_t stream
+) {
+    if (!valid_gemm_shape(M, N, K) || !is_aligned16(streams) || !out) return 2;
+    const int cfg = fitq2_m32_select_proj_cfg(M, N, K, query_sm_count());
+    const int bm = (cfg >> 16) & 0xFF;
+    const int bn = (cfg >> 8) & 0xFF;
+    const int sk = cfg & 0xFF;
+    if (bm == 4) {
+        if (use_accum != 0) {
+            if (bn == 8) fitq2_m32::launch_tc_ep<4, 8, 2, 2>(M, N, K, unit, 1, streams, s_row, x_h, sum_x, nullptr, out, stream);
+            else fitq2_m32::launch_tc_ep<4, 4, 2, 2>(M, N, K, unit, 1, streams, s_row, x_h, sum_x, nullptr, out, stream);
+        } else if (bn == 8) fitq2_m32::launch_tc_ep<4, 8, 2, 0>(M, N, K, unit, 1, streams, s_row, x_h, sum_x, nullptr, out, stream);
+        else fitq2_m32::launch_tc_ep<4, 4, 2, 0>(M, N, K, unit, 1, streams, s_row, x_h, sum_x, nullptr, out, stream);
+        return (cudaGetLastError() == cudaSuccess) ? 0 : 1;
+    }
+    if (use_accum != 0) return fitq2_m32_tc_accum_opt_launch(M, N, K, unit, sk, streams, s_row, x_h, sum_x, out, stream);
+    return fitq2_m32_tc_opt_launch(M, N, K, unit, sk, 1, streams, s_row, x_h, sum_x, partial_out, out, stream);
 }
 
 extern "C" int fitq2_m32_prep_x_rot_baseline_launch(
@@ -321,7 +321,6 @@ extern "C" int fitq2_m32_bench_rotating_us(
     const int warmup, const int iters, float* out_us, cudaStream_t stream
 ) {
     if (n_bufs <= 0 || iters <= 0 || !out_us) return 2;
-
     const auto run_once = [&](const int bi) -> int {
         const uint32_t* wg = weight_ptrs[bi];
         const uint32_t* wu = weight_u_off_words ? (wg + *weight_u_off_words) : wg;
@@ -333,6 +332,7 @@ extern "C" int fitq2_m32_bench_rotating_us(
             case 3: return fitq2_m32_tc_opt_launch(M, N, K, kUnit, split_k, use_atomic, wg, s_row, x_h_g, sum_x, partial_out, out, stream);
             case 4: return fitq2_m32_prep_x_rot_baseline_launch(M, K, 128, nullptr, nullptr, x_f32, const_cast<__half*>(x_h_g), partial_out, const_cast<float*>(sum_x), stream);
             case 5: return fitq2_m32_prep_x_rot_opt_launch(M, K, 128, nullptr, nullptr, x_f32, const_cast<__half*>(x_h_g), partial_out, counters, const_cast<float*>(sum_x), stream);
+            case 6: return fitq2_m32_tc_proj_opt_launch(M, N, K, kUnit, use_atomic, wg, s_row, x_h_g, sum_x, partial_out, out, stream);
             default: return 2;
         }
     };

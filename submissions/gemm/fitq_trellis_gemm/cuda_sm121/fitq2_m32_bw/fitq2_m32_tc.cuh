@@ -11,8 +11,17 @@ namespace fitq2_m32 {
 
 using namespace fitq2;
 
-template <int MODE, int BM_TILES, int BN_TILES, int STAGES, bool ATOMIC_OUT, int CACHE_HINT>
-__global__ void __launch_bounds__(BN_TILES * 32, (BN_TILES <= 2) ? 6 : 4)
+__device__ __forceinline__ void red_add_f32(float* addr, const float val) {
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 700
+    asm volatile("red.relaxed.gpu.global.add.f32 [%0], %1;\n" :: "l"(addr), "f"(val));
+#else
+    atomicAdd(addr, val);
+#endif
+}
+
+// EP_MODE: 0 = direct (sk==1) or partial_out (sk>1), 1 = atomicAdd, 2 = fire-and-forget red.add.
+template <int MODE, int BM_TILES, int BN_TILES, int STAGES, int EP_MODE, int CACHE_HINT>
+__global__ void __launch_bounds__(BN_TILES * 32, (BM_TILES <= 2 && BN_TILES <= 4) ? 4 : 2)
 tc_m32_opt_kernel(
     const int M,
     const int N,
@@ -64,7 +73,7 @@ tc_m32_opt_kernel(
     const size_t stride_k = static_cast<size_t>(n_tiles) * kTileWords;
 
     const auto load_stage = [&](const int local_st, const int global_st) {
-        const int buf = local_st % STAGES;
+        const int buf = (STAGES == 2) ? (local_st & 1) : (local_st % STAGES);
         const int k_elem = global_st * kSlab;
 
         #pragma unroll
@@ -150,12 +159,14 @@ tc_m32_opt_kernel(
     }
 
     const int col_base = n_tile_base * 16 + wf * 16 + tid * 2;
+    constexpr bool kScaleHere = (EP_MODE != 0);
     #pragma unroll
     for (int ni = 0; ni < 2; ++ni) {
         const int col0 = col_base + ni * 8;
         const int col1 = col0 + 1;
-        const float sc0 = ATOMIC_OUT ? ((col0 < N) ? (unit * __ldg(s_row + col0)) : 0.0f) : 0.0f;
-        const float sc1 = ATOMIC_OUT ? ((col1 < N) ? (unit * __ldg(s_row + col1)) : 0.0f) : 0.0f;
+        const bool direct_sk1 = (EP_MODE == 0 && partial_out == nullptr);
+        const float sc0 = (kScaleHere || direct_sk1) ? ((col0 < N) ? (unit * __ldg(s_row + col0)) : 0.0f) : 0.0f;
+        const float sc1 = (kScaleHere || direct_sk1) ? ((col1 < N) ? (unit * __ldg(s_row + col1)) : 0.0f) : 0.0f;
 
         #pragma unroll
         for (int mt = 0; mt < BM_TILES; ++mt) {
@@ -163,10 +174,18 @@ tc_m32_opt_kernel(
             const int r1 = r0 + 8;
             if (r0 < M) {
                 const size_t row_off = static_cast<size_t>(r0) * N;
-                if constexpr (ATOMIC_OUT) {
+                if constexpr (EP_MODE == 2) {
+                    const float sx = (kz == 0) ? ((1024.0f + Cfg::kCentre) * __ldg(sum_x + r0)) : 0.0f;
+                    if (col0 < N) red_add_f32(out + row_off + col0, (acc[mt][ni][0] - sx) * sc0);
+                    if (col1 < N) red_add_f32(out + row_off + col1, (acc[mt][ni][1] - sx) * sc1);
+                } else if constexpr (EP_MODE == 1) {
                     const float sx = (kz == 0) ? ((1024.0f + Cfg::kCentre) * __ldg(sum_x + r0)) : 0.0f;
                     if (col0 < N) atomicAdd(out + row_off + col0, (acc[mt][ni][0] - sx) * sc0);
                     if (col1 < N) atomicAdd(out + row_off + col1, (acc[mt][ni][1] - sx) * sc1);
+                } else if (partial_out == nullptr) {
+                    const float sx = (1024.0f + Cfg::kCentre) * __ldg(sum_x + r0);
+                    if (col0 < N) out[row_off + col0] = (acc[mt][ni][0] - sx) * sc0;
+                    if (col1 < N) out[row_off + col1] = (acc[mt][ni][1] - sx) * sc1;
                 } else {
                     const size_t part_off = static_cast<size_t>(kz) * M * N + row_off;
                     if (col0 < N) partial_out[part_off + col0] = acc[mt][ni][0];
@@ -176,10 +195,18 @@ tc_m32_opt_kernel(
 
             if (r1 < M) {
                 const size_t row_off = static_cast<size_t>(r1) * N;
-                if constexpr (ATOMIC_OUT) {
+                if constexpr (EP_MODE == 2) {
+                    const float sx = (kz == 0) ? ((1024.0f + Cfg::kCentre) * __ldg(sum_x + r1)) : 0.0f;
+                    if (col0 < N) red_add_f32(out + row_off + col0, (acc[mt][ni][2] - sx) * sc0);
+                    if (col1 < N) red_add_f32(out + row_off + col1, (acc[mt][ni][3] - sx) * sc1);
+                } else if constexpr (EP_MODE == 1) {
                     const float sx = (kz == 0) ? ((1024.0f + Cfg::kCentre) * __ldg(sum_x + r1)) : 0.0f;
                     if (col0 < N) atomicAdd(out + row_off + col0, (acc[mt][ni][2] - sx) * sc0);
                     if (col1 < N) atomicAdd(out + row_off + col1, (acc[mt][ni][3] - sx) * sc1);
+                } else if (partial_out == nullptr) {
+                    const float sx = (1024.0f + Cfg::kCentre) * __ldg(sum_x + r1);
+                    if (col0 < N) out[row_off + col0] = (acc[mt][ni][2] - sx) * sc0;
+                    if (col1 < N) out[row_off + col1] = (acc[mt][ni][3] - sx) * sc1;
                 } else {
                     const size_t part_off = static_cast<size_t>(kz) * M * N + row_off;
                     if (col0 < N) partial_out[part_off + col0] = acc[mt][ni][2];
@@ -310,6 +337,22 @@ prep_x_rot_lastcta_kernel(
         }
         if (lane == 0) sum_x[row] = acc;
     }
+}
+
+template <int BM, int BN, int ST, int EP>
+inline void launch_tc_ep(
+    const int M, const int N, const int K, const float unit, const int sk,
+    const uint32_t* w, const float* sr, const __half* xh, const float* sx,
+    float* part, float* out, cudaStream_t stream
+) {
+    const int bm = BM * 16;
+    const dim3 grid(
+        static_cast<unsigned>(((N >> 4) + BN - 1) / BN),
+        static_cast<unsigned>((M + bm - 1) / bm),
+        static_cast<unsigned>(sk)
+    );
+    tc_m32_opt_kernel<fitq2::MODE_FQ3, BM, BN, ST, EP, fitq2::CACHE_HINT_EVICT_FIRST>
+        <<<grid, BN * 32, 0, stream>>>(M, N, K, unit, sk, w, sr, xh, sx, part, out);
 }
 
 }  // namespace fitq2_m32

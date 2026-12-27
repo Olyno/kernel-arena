@@ -14,6 +14,9 @@ extern "C" {
 // Deterministic wave-balanced SPLIT_K selector for M=17..32 mode=2 projections.
 int fitq2_m32_select_split_k(int n_tiles, int total_st, int bn_tiles, int sm_count);
 
+// Geometry-only projection selector returning (bm_tiles << 16) | (bn_tiles << 8) | split_k for M=1..256.
+int fitq2_m32_select_proj_cfg(int M, int N, int K, int sm_count);
+
 // Geometry-only SwiGLU tile selector returning (bm_tiles << 8) | bn_tiles for M=1..256.
 int fitq2_m32_select_swiglu_tile(int M, int N, int dual_x, int sm_count);
 
@@ -65,6 +68,23 @@ int fitq2_m32_swiglu_tile_launch(
 // use_atomic=0 uses partial_out + vectorized float4 deterministic reduction.
 int fitq2_m32_tc_opt_launch(
     int M, int N, int K, float unit, int split_k, int use_atomic,
+    const uint32_t* streams, const float* s_row,
+    const __half* x_h, const float* sum_x,
+    float* partial_out, float* out, cudaStream_t stream
+);
+
+// Zero-memset residual-accumulating split-K projection (red.relaxed.gpu.global.add.f32).
+// Caller must supply pre-initialized/residual `out`; eliminates cudaMemsetAsync + reduce launches.
+int fitq2_m32_tc_accum_opt_launch(
+    int M, int N, int K, float unit, int split_k,
+    const uint32_t* streams, const float* s_row,
+    const __half* x_h, const float* sum_x,
+    float* out, cudaStream_t stream
+);
+
+// Geometry-dispatched M=1..256 fq3 projection launcher (use_accum=1 skips memset via red.add).
+int fitq2_m32_tc_proj_opt_launch(
+    int M, int N, int K, float unit, int use_accum,
     const uint32_t* streams, const float* s_row,
     const __half* x_h, const float* sum_x,
     float* partial_out, float* out, cudaStream_t stream
