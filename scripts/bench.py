@@ -95,8 +95,11 @@ DEFAULT_HARDWARE = {
 # Accept any reproducible, zero-spill, zero-con GPU speedup (e.g. +0.7% free gain -> 1.007x >= 1.001x)
 MIN_GPU_CHAMPION_SPEEDUP = 1.001
 
+SCALAR_C_TYPES: tuple[str, ...] = ("int", "uint32", "float")
+
 CTYPE_MAP: dict[str, Any] = {
     "int": ctypes.c_int,
+    "uint32": ctypes.c_uint32,
     "float": ctypes.c_float,
     "float*": ctypes.POINTER(ctypes.c_float),
     "uint8*": ctypes.POINTER(ctypes.c_uint8),
@@ -294,6 +297,9 @@ def generate_inputs_from_spec(spec: dict[str, Any], shape_override: dict[str, An
         if atype == "int":
             inputs[name] = int(verify_shape[name])
             continue
+        if atype == "uint32":
+            inputs[name] = int(verify_shape[name]) & 0xFFFFFFFF
+            continue
         if atype == "float":
             inputs[name] = float(verify_shape[name])
             continue
@@ -465,6 +471,8 @@ def compile_c_runner(
                     out_idx = idx
             elif atype == "int":
                 call_args.append(int(inputs[name]))
+            elif atype == "uint32":
+                call_args.append(int(inputs[name]) & 0xFFFFFFFF)
             elif atype == "float":
                 call_args.append(float(inputs[name]))
             elif atype in ("float*", "uint8*", "int8*", "int32*"):
@@ -487,6 +495,7 @@ def compile_c_runner(
 
 CUDA_C_TYPE_MAP: dict[str, tuple[str, str, str]] = {
     "int": ("int", "int", "4"),
+    "uint32": ("uint32_t", "uint32_t", "4"),
     "float": ("float", "float", "4"),
     "float*": ("float*", "const float*", "sizeof(float)"),
     "uint8*": ("uint8_t*", "const uint8_t*", "sizeof(uint8_t)"),
@@ -835,7 +844,7 @@ def resolve_cuda_workspace(spec: dict[str, Any]) -> dict[str, Any] | None:
     if isinstance(raw, bool) or (isinstance(raw, float) and not float(raw).is_integer()):
         raise RuntimeError("c_abi.workspace.bytes must be an integer or a length expression")
     scalars = tuple(
-        str(arg.get("name")) for arg in spec.get("c_abi", {}).get("args", []) if arg.get("type") in ("int", "float")
+        str(arg.get("name")) for arg in spec.get("c_abi", {}).get("args", []) if arg.get("type") in ("int", "uint32", "float")
     )
     # Compiling the declaration here means an unusable expression fails the challenger at
     # generation time, and the name set below is exactly what the generated C may read.
@@ -883,7 +892,7 @@ def _workspace_checked_lines(
     the caller must declare at the top of the function -- ``goto cleanup`` may not jump over a
     declaration, so nothing here introduces one.
     """
-    scalar_index = {a["name"]: idx for idx, a in enumerate(arg_specs) if a["type"] in ("int", "float")}
+    scalar_index = {a["name"]: idx for idx, a in enumerate(arg_specs) if a["type"] in ("int", "uint32", "float")}
     program = _workspace_program(raw, set(scalar_index), algo_id)
     lines: list[str] = []
     stack: list[int] = []
@@ -966,7 +975,7 @@ def _workspace_header(raw: Any, arg_specs: list[dict[str, Any]], algo_id: str) -
     One temporary per operation, which is exactly what the emitter is allowed to allocate --
     the check in the emitter keeps the two halves honest.
     """
-    names = {str(a["name"]) for a in arg_specs if a["type"] in ("int", "float")}
+    names = {str(a["name"]) for a in arg_specs if a["type"] in ("int", "uint32", "float")}
     slots = max(len(_workspace_program(raw, names, algo_id)), 1)
     return [f"    long long ws_v[{slots}];", "    bool ws_ok = true;"]
 
@@ -1142,7 +1151,7 @@ def execute_cuda_launch_ws(
     launch_fn = lib.arena_launch_ws
     launch_fn.argtypes = [
         *[
-            CTYPE_MAP[a["type"]] if a["type"] in ("int", "float") else ctypes.c_void_p
+            CTYPE_MAP[a["type"]] if a["type"] in ("int", "uint32", "float") else ctypes.c_void_p
             for a in arg_specs
         ],
         ctypes.c_void_p,
@@ -1157,7 +1166,7 @@ def execute_cuda_launch_ws(
     call_args: list[Any] = []
     scalar_at = 0
     for arg in arg_specs:
-        if arg["type"] in ("int", "float"):
+        if arg["type"] in ("int", "uint32", "float"):
             call_args.append(scalar_vals[scalar_at])
             scalar_at += 1
         else:
@@ -1201,8 +1210,8 @@ def generate_cuda_runner_source(
 
     arg_specs = c_abi.get("args", [])
     seed = int(spec.get("seed", 4201))
-    ptr_args = [(idx, a) for idx, a in enumerate(arg_specs) if a["type"] not in ("int", "float")]
-    scalar_args = [(idx, a) for idx, a in enumerate(arg_specs) if a["type"] in ("int", "float")]
+    ptr_args = [(idx, a) for idx, a in enumerate(arg_specs) if a["type"] not in ("int", "uint32", "float")]
+    scalar_args = [(idx, a) for idx, a in enumerate(arg_specs) if a["type"] in ("int", "uint32", "float")]
     out_ptrs = [(p_idx, a) for p_idx, (_, a) in enumerate(ptr_args) if a.get("role") == "output"]
     if not out_ptrs:
         raise RuntimeError(f"c_abi for '{algo_id}' must declare an output buffer with role='output'")
@@ -1448,7 +1457,7 @@ def generate_cuda_runner_source(
         lines.append(f"    }}")
 
     verify_call_args = [
-        f"d_{idx}" if a["type"] not in ("int", "float") else f"h_{idx}"
+        f"d_{idx}" if a["type"] not in ("int", "uint32", "float") else f"h_{idx}"
         for idx, a in enumerate(arg_specs)
     ] + ws_call_args + ["stream"]
 
@@ -1522,7 +1531,7 @@ def generate_cuda_runner_source(
     lines.extend(_cuda_alloc_fill_lines(ptr_args, seed))
 
     bench_call_args = [
-        f"d_{idx}" if a["type"] not in ("int", "float") else f"s_{idx}"
+        f"d_{idx}" if a["type"] not in ("int", "uint32", "float") else f"s_{idx}"
         for idx, a in enumerate(arg_specs)
     ] + ws_call_args + ["stream"]
 
@@ -2030,6 +2039,10 @@ def _build_bench_shape_params(
             val = int(shape[name])
             env[name] = val
             scalar_vals.append(val)
+        elif atype == "uint32":
+            val_u = int(shape[name]) & 0xFFFFFFFF
+            env[name] = val_u
+            scalar_vals.append(val_u)
         elif atype == "float":
             val_f = float(shape[name])
             env[name] = val_f
@@ -2093,6 +2106,8 @@ def execute_cuda_runner(
                 out_buf = buf
         elif atype == "int":
             verify_call_args.append(int(verify_inputs[name]))
+        elif atype == "uint32":
+            verify_call_args.append(int(verify_inputs[name]) & 0xFFFFFFFF)
         elif atype == "float":
             verify_call_args.append(float(verify_inputs[name]))
         elif atype in ("float*", "uint8*", "int8*", "int32*"):
@@ -2122,7 +2137,7 @@ def execute_cuda_runner(
 
     bench_fn = lib.arena_run_bench
     bench_fn.argtypes = [
-        *[CTYPE_MAP[a["type"]] for a in arg_specs if a["type"] in ("int", "float")],
+        *[CTYPE_MAP[a["type"]] for a in arg_specs if a["type"] in ("int", "uint32", "float")],
         ctypes.POINTER(ctypes.c_uint64),
         ctypes.POINTER(ctypes.c_longlong),
         ctypes.c_int,
@@ -2223,7 +2238,7 @@ def execute_cuda_parity(
         }
 
     parity_fn.argtypes = [
-        *[CTYPE_MAP[a["type"]] for a in arg_specs if a["type"] in ("int", "float")],
+        *[CTYPE_MAP[a["type"]] for a in arg_specs if a["type"] in ("int", "uint32", "float")],
         ctypes.POINTER(ctypes.c_uint64),
         ctypes.POINTER(ctypes.c_longlong),
         ctypes.POINTER(ctypes.c_float),
@@ -2858,7 +2873,7 @@ def _dram_driver_main(args: list[str]) -> int:
         arg_specs = spec.get("c_abi", {}).get("args", [])
         bench_fn = lib.arena_run_bench
         bench_fn.argtypes = [
-            *[CTYPE_MAP[a["type"]] for a in arg_specs if a["type"] in ("int", "float")],
+            *[CTYPE_MAP[a["type"]] for a in arg_specs if a["type"] in ("int", "uint32", "float")],
             ctypes.POINTER(ctypes.c_uint64),
             ctypes.POINTER(ctypes.c_longlong),
             ctypes.c_int,
@@ -3914,7 +3929,7 @@ def _peak_memory_driver_main(args: list[str]) -> int:
         arg_specs = spec.get("c_abi", {}).get("args", [])
         bench_fn = lib.arena_run_bench
         bench_fn.argtypes = [
-            *[CTYPE_MAP[a["type"]] for a in arg_specs if a["type"] in ("int", "float")],
+            *[CTYPE_MAP[a["type"]] for a in arg_specs if a["type"] in ("int", "uint32", "float")],
             ctypes.POINTER(ctypes.c_uint64),
             ctypes.POINTER(ctypes.c_longlong),
             ctypes.c_int,
@@ -4312,7 +4327,7 @@ def _energy_driver_main(args: list[str]) -> int:
         bench_fn = lib.arena_run_bench
         arg_specs = spec.get("c_abi", {}).get("args", [])
         bench_fn.argtypes = [
-            *[CTYPE_MAP[a["type"]] for a in arg_specs if a["type"] in ("int", "float")],
+            *[CTYPE_MAP[a["type"]] for a in arg_specs if a["type"] in ("int", "uint32", "float")],
             ctypes.POINTER(ctypes.c_uint64),
             ctypes.POINTER(ctypes.c_longlong),
             ctypes.c_int,
@@ -5013,7 +5028,7 @@ def run_sync_check(arena_root: Path = ARENA_ROOT) -> dict[str, Any]:
         verify_shape = shapes.get("verify", {})
         target_shape = shapes.get("bench") or shapes.get("target") or {}
         for arg in spec.get("c_abi", {}).get("args", []):
-            if arg.get("type") in ("int", "float"):
+            if arg.get("type") in ("int", "uint32", "float"):
                 sname = arg["name"]
                 if sname not in verify_shape:
                     errors.append(f"{algo_name}: scalar arg '{sname}' missing from shapes.verify")
