@@ -74,12 +74,14 @@ static void pick_tile_dims(const int gqa_ratio, int& gqa_blk, int& qt_blk) {
     }
 }
 
-template <typename KvT>
-static int dispatch_kv16(
+template <typename KvT, int RING_MODE>
+static int dispatch_kv16_ring(
     const int q_tokens,
     const int q_heads,
     const int kv_heads,
     const int prefix_len,
+    const int32_t* pos_d,
+    const int ring_cap,
     const int window_left,
     const int split_kv,
     const float* q,
@@ -105,16 +107,16 @@ static int dispatch_kv16(
     const dim3 grid(static_cast<unsigned>(qt_groups * gqa_groups), static_cast<unsigned>(kv_heads), static_cast<unsigned>(split_kv));
 
     if (split_kv == 1) {
-        gvt_tc16::gvt_tc_kv16_kernel<KvT, 128, false><<<grid, 128, 0, stream>>>(
-            q_tokens, q_heads, kv_heads, prefix_len, window_left, gqa_blk, qt_blk, 1,
+        gvt_tc16::gvt_tc_kv16_kernel<KvT, 128, false, RING_MODE><<<grid, 128, 0, stream>>>(
+            q_tokens, q_heads, kv_heads, prefix_len, pos_d, ring_cap, window_left, gqa_blk, qt_blk, 1,
             scale_log2e, q, k_prefix, v_prefix, k_draft, v_draft, tree_remap, nullptr, nullptr, nullptr, out
         );
         return (cudaGetLastError() == cudaSuccess) ? 0 : 1;
     }
 
     if (!pm || !pl || !po || !is_aligned16(po)) return 2;
-    gvt_tc16::gvt_tc_kv16_kernel<KvT, 128, true><<<grid, 128, 0, stream>>>(
-        q_tokens, q_heads, kv_heads, prefix_len, window_left, gqa_blk, qt_blk, split_kv,
+    gvt_tc16::gvt_tc_kv16_kernel<KvT, 128, true, RING_MODE><<<grid, 128, 0, stream>>>(
+        q_tokens, q_heads, kv_heads, prefix_len, pos_d, ring_cap, window_left, gqa_blk, qt_blk, split_kv,
         scale_log2e, q, k_prefix, v_prefix, k_draft, v_draft, tree_remap, pm, pl, po, nullptr
     );
     if (cudaGetLastError() != cudaSuccess) return 1;
@@ -123,6 +125,23 @@ static int dispatch_kv16(
         q_tokens, q_heads, 128, split_kv, pm, pl, po, out
     );
     return (cudaGetLastError() == cudaSuccess) ? 0 : 1;
+}
+
+template <typename KvT>
+static int dispatch_kv16(
+    const int q_tokens, const int q_heads, const int kv_heads, const int prefix_len,
+    const int32_t* pos_d, const int ring_cap, const int window_left, const int split_kv,
+    const float* q, const KvT* k_prefix, const KvT* v_prefix, const KvT* k_draft,
+    const KvT* v_draft, const int32_t* tree_remap, float* pm, float* pl, float* po,
+    float* out, cudaStream_t stream
+) {
+    if (ring_cap <= 0) {
+        return dispatch_kv16_ring<KvT, 0>(q_tokens, q_heads, kv_heads, prefix_len, pos_d, 0, window_left, split_kv, q, k_prefix, v_prefix, k_draft, v_draft, tree_remap, pm, pl, po, out, stream);
+    }
+    if ((ring_cap & (ring_cap - 1)) == 0) {
+        return dispatch_kv16_ring<KvT, 1>(q_tokens, q_heads, kv_heads, prefix_len, pos_d, ring_cap, window_left, split_kv, q, k_prefix, v_prefix, k_draft, v_draft, tree_remap, pm, pl, po, out, stream);
+    }
+    return dispatch_kv16_ring<KvT, 2>(q_tokens, q_heads, kv_heads, prefix_len, pos_d, ring_cap, window_left, split_kv, q, k_prefix, v_prefix, k_draft, v_draft, tree_remap, pm, pl, po, out, stream);
 }
 
 }  // namespace
@@ -143,6 +162,59 @@ extern "C" int gvt_kv16_select_split_kv(
     if (prefix_len >= 4096 && base_ctas < sm_count * 4) return 4;
     if (prefix_len >= 2048 && base_ctas < sm_count * 2) return 2;
     return 1;
+}
+
+extern "C" int gvt_kv16_tree_verify_ring_launch(
+    const int kv_dtype,
+    const int q_tokens,
+    const int q_heads,
+    const int kv_heads,
+    const int head_dim,
+    const int prefix_len,
+    const int32_t* pos_d,
+    const int ring_cap,
+    const int window_left,
+    const int split_kv,
+    const float* q,
+    const void* k_prefix,
+    const void* v_prefix,
+    const void* k_draft,
+    const void* v_draft,
+    const int32_t* tree_remap,
+    float* pm,
+    float* pl,
+    float* po,
+    float* out,
+    cudaStream_t stream
+) {
+    if (q_tokens <= 0 || q_tokens > kGvtMaxQ || q_heads <= 0 || kv_heads <= 0 || head_dim != 128) return 2;
+    if ((q_heads % kv_heads) != 0 || prefix_len < 0 || ring_cap < 0 || split_kv <= 0) return 2;
+    if (!q || !k_draft || !v_draft || !out) return 2;
+    if ((prefix_len > 0 || pos_d != nullptr) && (!k_prefix || !v_prefix)) return 2;
+    if (!is_aligned16(q) || !is_aligned16(k_draft) || !is_aligned16(v_draft) || !is_aligned16(out)) return 2;
+    if ((prefix_len > 0 || pos_d != nullptr) && (!is_aligned16(k_prefix) || !is_aligned16(v_prefix))) return 2;
+
+    if (kv_dtype == 0) {
+        return dispatch_kv16<__nv_bfloat16>(
+            q_tokens, q_heads, kv_heads, prefix_len, pos_d, ring_cap, window_left, split_kv, q,
+            reinterpret_cast<const __nv_bfloat16*>(k_prefix),
+            reinterpret_cast<const __nv_bfloat16*>(v_prefix),
+            reinterpret_cast<const __nv_bfloat16*>(k_draft),
+            reinterpret_cast<const __nv_bfloat16*>(v_draft),
+            tree_remap, pm, pl, po, out, stream
+        );
+    }
+    if (kv_dtype == 1) {
+        return dispatch_kv16<__half>(
+            q_tokens, q_heads, kv_heads, prefix_len, pos_d, ring_cap, window_left, split_kv, q,
+            reinterpret_cast<const __half*>(k_prefix),
+            reinterpret_cast<const __half*>(v_prefix),
+            reinterpret_cast<const __half*>(k_draft),
+            reinterpret_cast<const __half*>(v_draft),
+            tree_remap, pm, pl, po, out, stream
+        );
+    }
+    return 2;
 }
 
 extern "C" int gvt_kv16_tree_verify_launch(
@@ -166,34 +238,11 @@ extern "C" int gvt_kv16_tree_verify_launch(
     float* out,
     cudaStream_t stream
 ) {
-    if (q_tokens <= 0 || q_tokens > kGvtMaxQ || q_heads <= 0 || kv_heads <= 0 || head_dim != 128) return 2;
-    if ((q_heads % kv_heads) != 0 || prefix_len < 0 || split_kv <= 0) return 2;
-    if (!q || !k_draft || !v_draft || !out) return 2;
-    if (prefix_len > 0 && (!k_prefix || !v_prefix)) return 2;
-    if (!is_aligned16(q) || !is_aligned16(k_draft) || !is_aligned16(v_draft) || !is_aligned16(out)) return 2;
-    if (prefix_len > 0 && (!is_aligned16(k_prefix) || !is_aligned16(v_prefix))) return 2;
-
-    if (kv_dtype == 0) {
-        return dispatch_kv16<__nv_bfloat16>(
-            q_tokens, q_heads, kv_heads, prefix_len, window_left, split_kv, q,
-            reinterpret_cast<const __nv_bfloat16*>(k_prefix),
-            reinterpret_cast<const __nv_bfloat16*>(v_prefix),
-            reinterpret_cast<const __nv_bfloat16*>(k_draft),
-            reinterpret_cast<const __nv_bfloat16*>(v_draft),
-            tree_remap, pm, pl, po, out, stream
-        );
-    }
-    if (kv_dtype == 1) {
-        return dispatch_kv16<__half>(
-            q_tokens, q_heads, kv_heads, prefix_len, window_left, split_kv, q,
-            reinterpret_cast<const __half*>(k_prefix),
-            reinterpret_cast<const __half*>(v_prefix),
-            reinterpret_cast<const __half*>(k_draft),
-            reinterpret_cast<const __half*>(v_draft),
-            tree_remap, pm, pl, po, out, stream
-        );
-    }
-    return 2;
+    return gvt_kv16_tree_verify_ring_launch(
+        kv_dtype, q_tokens, q_heads, kv_heads, head_dim, prefix_len, nullptr, 0,
+        window_left, split_kv, q, k_prefix, v_prefix, k_draft, v_draft, tree_remap,
+        pm, pl, po, out, stream
+    );
 }
 
 extern "C" int gvt_fp32_baseline_launch(

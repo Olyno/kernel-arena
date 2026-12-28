@@ -139,6 +139,9 @@ class TestGvtBf16Kv(unittest.TestCase):
             text = path.read_text(encoding="utf-8")
             self.assertLessEqual(len(text.splitlines()), 380, f"{path.name}: {len(text.splitlines())} LoC")
             self.assertIsNone(_FORBIDDEN_RE.search(text), f"forbidden token in {path.name}")
+        self.assertIn("gvt_kv16_tree_verify_ring_launch", HDR_PATH.read_text(encoding="utf-8"))
+        self.assertIn("gvt_kv16_tree_verify_ring_launch", CU_PATH.read_text(encoding="utf-8"))
+        self.assertNotIn("ring_slot(", OPS_PATH.read_text(encoding="utf-8"))
 
     @unittest.skipUnless(shutil.which("nvcc") is not None, "nvcc unavailable locally")
     def test_sm121_strict_parity_and_bench(self) -> None:
@@ -171,19 +174,9 @@ class TestGvtBf16Kv(unittest.TestCase):
             lib = ctypes.CDLL(str(so_path))
             lib.gvt_kv16_select_split_kv.argtypes = [ctypes.c_int] * 5
             lib.gvt_kv16_select_split_kv.restype = ctypes.c_int
-            lib.gvt_kv16_tree_verify_launch.argtypes = [
-                ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int,
-                ctypes.c_int, ctypes.c_int, ctypes.c_int,
-                ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p,
-                ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p,
-                ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p,
-            ]
-            lib.gvt_fp32_baseline_launch.argtypes = [
-                ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int,
-                ctypes.c_int, ctypes.c_int,
-                ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p,
-                ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p,
-            ]
+            lib.gvt_kv16_tree_verify_launch.argtypes = [ctypes.c_int] * 8 + [ctypes.c_void_p] * 11
+            lib.gvt_kv16_tree_verify_ring_launch.argtypes = [ctypes.c_int] * 6 + [ctypes.c_void_p] + [ctypes.c_int] * 3 + [ctypes.c_void_p] * 11
+            lib.gvt_fp32_baseline_launch.argtypes = [ctypes.c_int] * 6 + [ctypes.c_void_p] * 8
 
             self.assertEqual(lib.gvt_kv16_select_split_kv(32, 32, 2, 512, 48), 1)
             self.assertEqual(lib.gvt_kv16_select_split_kv(32, 32, 2, 2048, 48), 2)
@@ -192,7 +185,80 @@ class TestGvtBf16Kv(unittest.TestCase):
             rt = _load_cudart()
             rng = np.random.default_rng(7703)
             self._verify_parity(rt, lib, rng)
+            self._verify_ring_and_graph(rt, lib, rng)
             self._run_bench(rt, lib, rng)
+
+    def _verify_ring_and_graph(self, rt: ctypes.CDLL, lib: ctypes.CDLL, rng: np.random.Generator) -> None:
+        rt.cudaStreamCreate.argtypes = [ctypes.POINTER(ctypes.c_void_p)]
+        rt.cudaStreamDestroy.argtypes = [ctypes.c_void_p]
+        rt.cudaStreamBeginCapture.argtypes = [ctypes.c_void_p, ctypes.c_int]
+        rt.cudaStreamEndCapture.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_void_p)]
+        rt.cudaGraphInstantiate.argtypes = [ctypes.POINTER(ctypes.c_void_p), ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_size_t]
+        rt.cudaGraphLaunch.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
+        rt.cudaGraphDestroy.argtypes = [ctypes.c_void_p]
+        rt.cudaGraphExecDestroy.argtypes = [ctypes.c_void_p]
+        qh, kvh, kp_lin, vp_lin = 32, 2, rng.uniform(-0.5, 0.5, (20402, 2, 128)).astype(np.float32), rng.uniform(-0.5, 0.5, (20402, 2, 128)).astype(np.float32)
+        specs = (
+            (0, 2048, (0, 1, 64, 2047, 2048, 2049, 4096, 20370), 32, 4, "tree2"),
+            (0, 2047, (-5, 0, 2046, 2047, 2048, 4096), 16, 2, "tree1"),
+            (1, 0, (0, 64, 2048, 20370), 32, 4, "tree2"),
+            (1, 2048, (-3, 0, 1, 64, 2047, 2048, 2049, 4096, 20370), 8, 2, "tree2"),
+            (1, 2048, (0, 2048, 2049), 1, 1, "lin"),
+            (1, 2047, (0, 1, 64, 2047, 2048, 2049, 4096, 20370), 32, 4, "tree2"),
+            (1, 15, (0, 14, 15, 16, 40), 8, 2, "tree2"),
+            (1, 3, (0, 2, 3, 4, 11), 8, 1, "tree2"),
+            (1, 1, (0, 1, 5), 4, 1, "lin"),
+        )
+        for dtype_id, ring_cap, pos_list, q_tok, sk, mode in specs:
+            win = (ring_cap - 1) if ring_cap > 0 else -1
+            buf_len = ring_cap if ring_cap > 0 else 20402
+            conv = _float_to_bf16_u16 if dtype_id == 0 else (lambda a: a.astype(np.float16))
+            max_rel = 5e-3 if dtype_id == 0 else 1.5e-3
+            q = rng.uniform(-0.5, 0.5, (q_tok, qh, 128)).astype(np.float32)
+            kd, vd = rng.uniform(-0.5, 0.5, (q_tok, kvh, 128)).astype(np.float32), rng.uniform(-0.5, 0.5, (q_tok, kvh, 128)).astype(np.float32)
+            remap = _make_parent_tree(q_tok) if mode == "tree2" else (_make_packed_tree(q_tok) if mode == "tree1" else None)
+            dq, dkd, dvd = _to_dev(rt, q), _to_dev(rt, kd), _to_dev(rt, vd)
+            d_rm = _to_dev(rt, remap) if remap is not None else None
+            d_out, d_ref, d_pos = _dalloc(rt, q.nbytes), _dalloc(rt, q.nbytes), _dalloc(rt, 4)
+            d_pm, d_pl, d_po = _dalloc(rt, sk * q_tok * qh * 4), _dalloc(rt, sk * q_tok * qh * 4), _dalloc(rt, sk * q_tok * qh * 128 * 4)
+            kp_q, vp_q = conv(kp_lin), conv(vp_lin)
+            dkdh, dvdh = _to_dev(rt, conv(kd)), _to_dev(rt, conv(vd))
+            kp_r, vp_r = np.zeros((buf_len, kvh, 128), dtype=kp_q.dtype), np.zeros((buf_len, kvh, 128), dtype=vp_q.dtype)
+            dkr, dvr = _to_dev(rt, kp_r), _to_dev(rt, vp_r)
+            st, g_raw, g_exec = ctypes.c_void_p(), ctypes.c_void_p(), ctypes.c_void_p()
+            self.assertEqual(rt.cudaStreamCreate(ctypes.byref(st)), 0)
+            self.assertEqual(rt.cudaStreamBeginCapture(st, 2), 0)
+            self.assertEqual(lib.gvt_kv16_tree_verify_ring_launch(dtype_id, q_tok, qh, kvh, 128, 0, d_pos, ring_cap, win, sk, dq, dkr, dvr, dkdh, dvdh, d_rm, d_pm, d_pl, d_po, d_out, st), 0)
+            self.assertEqual(rt.cudaStreamEndCapture(st, ctypes.byref(g_raw)), 0)
+            self.assertEqual(rt.cudaGraphInstantiate(ctypes.byref(g_exec), g_raw, None, None, 0), 0)
+            worst = 0.0
+            for raw_p in pos_list:
+                p_len = max(0, raw_p)
+                lo = (p_len - win) if (ring_cap > 0 and p_len >= ring_cap) else 0
+                eff_p = p_len - lo
+                for abs_p in range(lo, p_len):
+                    slot = (abs_p % ring_cap) if ring_cap > 0 else abs_p
+                    kp_r[slot], vp_r[slot] = kp_q[abs_p], vp_q[abs_p]
+                pos_arr = np.array([raw_p], dtype=np.int32)
+                rt.cudaMemcpy(dkr, kp_r.ctypes.data_as(ctypes.c_void_p), kp_r.nbytes, 1)
+                rt.cudaMemcpy(dvr, vp_r.ctypes.data_as(ctypes.c_void_p), vp_r.nbytes, 1)
+                rt.cudaMemcpy(d_pos, pos_arr.ctypes.data_as(ctypes.c_void_p), 4, 1)
+                dkp_e = _to_dev(rt, kp_lin[lo:p_len]) if eff_p > 0 else None
+                dvp_e = _to_dev(rt, vp_lin[lo:p_len]) if eff_p > 0 else None
+                self.assertEqual(lib.gvt_fp32_baseline_launch(q_tok, qh, kvh, 128, eff_p, win, dq, dkp_e, dvp_e, dkd, dvd, d_rm, d_ref, None), 0)
+                self.assertEqual(rt.cudaGraphLaunch(g_exec, st), 0)
+                rt.cudaDeviceSynchronize()
+                err = _rel_l2(_from_dev(rt, d_out, q.shape, np.float32), _from_dev(rt, d_ref, q.shape, np.float32))
+                worst = max(worst, err)
+                self.assertLess(err, max_rel, f"dt={dtype_id} ring={ring_cap} mode={mode} q={q_tok} sk={sk} p={raw_p} err={err}")
+                if dkp_e is not None:
+                    rt.cudaFree(dkp_e); rt.cudaFree(dvp_e)
+            print(f"RING_GRAPH_PASS dt={dtype_id} ring={ring_cap} mode={mode} q={q_tok} sk={sk} pos={len(pos_list)} max_rel={worst:.3e}")
+            rt.cudaGraphExecDestroy(g_exec); rt.cudaGraphDestroy(g_raw); rt.cudaStreamDestroy(st)
+            for ptr in (dq, dkd, dvd, d_out, d_ref, d_pm, d_pl, d_po, d_pos, dkdh, dvdh, dkr, dvr):
+                rt.cudaFree(ptr)
+            if d_rm is not None:
+                rt.cudaFree(d_rm)
 
     def _verify_parity(self, rt: ctypes.CDLL, lib: ctypes.CDLL, rng: np.random.Generator) -> None:
         cases = (

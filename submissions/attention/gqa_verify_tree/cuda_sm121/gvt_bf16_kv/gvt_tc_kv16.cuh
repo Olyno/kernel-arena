@@ -9,13 +9,15 @@
 
 namespace gvt_tc16 {
 
-template <typename KvT, int D, bool SPLIT_OUT>
+template <typename KvT, int D, bool SPLIT_OUT, int RING_MODE>
 __global__ void __launch_bounds__(128, 3)
 gvt_tc_kv16_kernel(
     const int q_tokens,
     const int q_heads,
     const int kv_heads,
-    const int prefix_len,
+    const int prefix_len_arg,
+    const int32_t* __restrict__ pos_d,
+    const int ring_cap,
     const int window_left,
     const int gqa_blk,
     const int qt_blk,
@@ -56,13 +58,18 @@ gvt_tc_kv16_kernel(
     const int t4 = lane & 3;
     const int kvh = static_cast<int>(blockIdx.y);
 
+    const int raw_pos_in = (pos_d != nullptr) ? __ldg(pos_d) : prefix_len_arg;
+    const int raw_pos = (raw_pos_in > 0) ? raw_pos_in : 0;
+    const int eff_prefix = (RING_MODE > 0 && raw_pos >= ring_cap) ? (ring_cap - 1) : raw_pos;
+    const int ring_lo = (RING_MODE > 0 && raw_pos >= ring_cap) ? (raw_pos - (ring_cap - 1)) : 0;
+
     const int gqa_ratio = q_heads / kv_heads;
     const int gqa_groups = (gqa_ratio + gqa_blk - 1) / gqa_blk;
     const int qt_base = (static_cast<int>(blockIdx.x) / gqa_groups) * qt_blk;
     const int qh_base = kvh * gqa_ratio + (static_cast<int>(blockIdx.x) % gqa_groups) * gqa_blk;
 
     build_tree_meta(
-        tid, q_tokens, qt_base, qt_blk, prefix_len, window_left, tree_remap,
+        tid, q_tokens, qt_base, qt_blk, eff_prefix, window_left, tree_remap,
         s_pstart, s_pos_q, s_anc_mask, s_slot_depth
     );
     __syncthreads();
@@ -90,14 +97,14 @@ gvt_tc_kv16_kernel(
         }
     }
 
-    int min_pstart = prefix_len;
+    int min_pstart = eff_prefix;
     for (int i = 0; i < qt_blk; ++i) {
         if ((qt_base + i) < q_tokens && s_pstart[i] < min_pstart) min_pstart = s_pstart[i];
     }
 
-    const int p_span = prefix_len - min_pstart;
+    const int p_span = eff_prefix - min_pstart;
     const int p_beg = min_pstart + (SPLIT_OUT ? ((static_cast<int>(blockIdx.z) * p_span) / split_kv) : 0);
-    const int p_end = SPLIT_OUT ? (min_pstart + (((static_cast<int>(blockIdx.z) + 1) * p_span) / split_kv)) : prefix_len;
+    const int p_end = SPLIT_OUT ? (min_pstart + (((static_cast<int>(blockIdx.z) + 1) * p_span) / split_kv)) : eff_prefix;
     const size_t kv_stride = static_cast<size_t>(kv_heads) * D;
     const size_t kvh_off = static_cast<size_t>(kvh) * D;
     const int br0 = lane & 7;
@@ -115,17 +122,26 @@ gvt_tc_kv16_kernel(
         const int valid_k = ((limit_tok - base_tok) < kTileN) ? (limit_tok - base_tok) : kTileN;
         const KvT* const k_src_base = is_draft ? k_draft : k_prefix;
         const KvT* const v_src_base = is_draft ? v_draft : v_prefix;
+        int tile_ring_base = 0;
+        if constexpr (RING_MODE == 2) {
+            if (!is_draft) {
+                tile_ring_base = static_cast<int>(static_cast<uint32_t>(ring_lo + base_tok) % static_cast<uint32_t>(ring_cap));
+            }
+        }
+        auto map_row = [&](const int kr) -> int {
+            if (is_draft || RING_MODE == 0) return base_tok + kr;
+            if constexpr (RING_MODE == 1) return (ring_lo + base_tok + kr) & (ring_cap - 1);
+            const int s = tile_ring_base + kr;
+            return (s >= ring_cap) ? (s - ring_cap) : s;
+        };
 
 #pragma unroll
         for (int idx = lane; idx < kTileN * kVecPerRow; idx += 32) {
             const int kr = idx / kVecPerRow;
             const int kc = (idx % kVecPerRow) * 8;
             const bool ok = (kr < valid_k);
-            cp_kv16(
-                &s_buf.kv[wid][kr][swz128b(kr, kc)],
-                k_src_base + static_cast<size_t>(ok ? (base_tok + kr) : 0) * kv_stride + kvh_off + kc,
-                ok
-            );
+            const int slot = ok ? map_row(kr) : 0;
+            cp_kv16(&s_buf.kv[wid][kr][swz128b(kr, kc)], k_src_base + static_cast<size_t>(slot) * kv_stride + kvh_off + kc, ok);
         }
         gvt_cp_commit();
         gvt_cp_wait<0>();
@@ -157,7 +173,7 @@ gvt_tc_kv16_kernel(
                 const int tok = base_tok + col;
                 if (!is_draft) return tok < (top ? ps0 : ps1);
                 if (((top ? am0 : am1) & (1u << tok)) == 0u) return true;
-                return window_left >= 0 && (prefix_len + s_slot_depth[tok]) < ((top ? pq0 : pq1) - window_left);
+                return window_left >= 0 && (eff_prefix + s_slot_depth[tok]) < ((top ? pq0 : pq1) - window_left);
             };
             const int n0 = t4 * 2;
             if (is_masked(n0, true)) s00 = -1e30f;
@@ -176,11 +192,8 @@ gvt_tc_kv16_kernel(
             const int vr = idx / kVecPerRow;
             const int vc = (idx % kVecPerRow) * 8;
             const bool ok = (vr < valid_k);
-            cp_kv16(
-                &s_buf.kv[wid][vr][swz128b(vr, vc)],
-                v_src_base + static_cast<size_t>(ok ? (base_tok + vr) : 0) * kv_stride + kvh_off + vc,
-                ok
-            );
+            const int slot = ok ? map_row(vr) : 0;
+            cp_kv16(&s_buf.kv[wid][vr][swz128b(vr, vc)], v_src_base + static_cast<size_t>(slot) * kv_stride + kvh_off + vc, ok);
         }
         gvt_cp_commit();
 

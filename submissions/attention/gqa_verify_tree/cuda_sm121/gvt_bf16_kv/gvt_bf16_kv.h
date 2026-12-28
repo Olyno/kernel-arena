@@ -45,6 +45,32 @@ int gvt_kv16_tree_verify_launch(
     cudaStream_t stream
 );
 
+// Graph-safe variant supporting optional device position (`pos_d`) and circular
+// prefix ring addressing (`ring_cap > 0`, pow2 bitmask fast path).
+int gvt_kv16_tree_verify_ring_launch(
+    int kv_dtype,
+    int q_tokens,
+    int q_heads,
+    int kv_heads,
+    int head_dim,
+    int prefix_len,
+    const int32_t* pos_d,
+    int ring_cap,
+    int window_left,
+    int split_kv,
+    const float* q,
+    const void* k_prefix,
+    const void* v_prefix,
+    const void* k_draft,
+    const void* v_draft,
+    const int32_t* tree_remap,
+    float* pm,
+    float* pl,
+    float* po,
+    float* out,
+    cudaStream_t stream
+);
+
 // Baseline FP32 KV launcher wrapping the unmodified query-tiled reference kernel.
 int gvt_fp32_baseline_launch(
     int q_tokens,
