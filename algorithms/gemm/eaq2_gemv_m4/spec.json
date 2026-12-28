@@ -1,0 +1,89 @@
+{
+  "id": "eaq2_gemv_m4",
+  "category": "gemm",
+  "title": "EAQ2 Small-Batch Vector GEMV (M<=4)",
+  "priority": "sm121_priority",
+  "summary": "Coalesced uint4 2-bit Lloyd-Max GEMV with FP8 E4M3FN group-64 scaling and optional WHT-32 rotation for M<=4 without Tensor Core dead rows or K-loop barriers.",
+  "shapes": {
+    "target": {
+      "M": 4,
+      "N": 5120,
+      "K": 8192,
+      "use_wht32": 0
+    },
+    "verify": {
+      "M": 4,
+      "N": 131,
+      "K": 192,
+      "use_wht32": 0
+    }
+  },
+  "seed": 4219,
+  "bytes_moved_target": 11354112,
+  "tolerances": {
+    "max_abs_err": 0.02,
+    "rel_l2": 0.002
+  },
+  "metric_unit": "GB/s",
+  "c_abi": {
+    "symbol": "eaq2_gemv_m4_run",
+    "args": [
+      {
+        "name": "M",
+        "type": "int"
+      },
+      {
+        "name": "N",
+        "type": "int"
+      },
+      {
+        "name": "K",
+        "type": "int"
+      },
+      {
+        "name": "use_wht32",
+        "type": "int"
+      },
+      {
+        "name": "x",
+        "type": "float*",
+        "len_expr": "M*K",
+        "init": {
+          "kind": "uniform",
+          "low": -1.0,
+          "high": 1.0
+        }
+      },
+      {
+        "name": "w_q",
+        "type": "uint8*",
+        "len_expr": "N*((K+3)/4)",
+        "init": {
+          "kind": "randint",
+          "low": 0,
+          "high": 255
+        }
+      },
+      {
+        "name": "s_fp8",
+        "type": "uint8*",
+        "len_expr": "N*((K+63)/64)",
+        "init": {
+          "kind": "randint",
+          "low": 32,
+          "high": 64
+        }
+      },
+      {
+        "name": "out",
+        "type": "float*",
+        "role": "output",
+        "len_expr": "M*N"
+      }
+    ]
+  },
+  "target_backends": [
+    "cuda_sm121",
+    "cpu"
+  ]
+}

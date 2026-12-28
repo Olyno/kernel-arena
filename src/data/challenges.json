@@ -2488,5 +2488,33 @@
       "cpu": "champion.c"
     },
     "baselines": {}
+  },
+  {
+    "id": "eaq2_gemv_m4",
+    "algo": "gemm/eaq2_gemv_m4",
+    "issue": "CH-63",
+    "title": "EAQ2 Small-Batch Vector GEMV (M<=4)",
+    "subtitle": "Coalesced uint4 2-bit Lloyd-Max GEMV with FP8 E4M3FN group-64 scaling and optional WHT-32 rotation for M<=4 without Tensor Core dead rows or K-loop barriers.",
+    "category": "gemm",
+    "category_label": "GEMM",
+    "priority": "sm121_priority",
+    "metric_unit": "GB/s",
+    "geometry": {
+      "M": 4,
+      "N": 5120,
+      "K": 8192,
+      "use_wht32": 0
+    },
+    "tolerances": {
+      "max_abs_err": 0.02,
+      "rel_l2": 0.002
+    },
+    "roofline_target": "85% Peak Bandwidth",
+    "accent": "vermilion",
+    "champion_files": {
+      "cuda_sm121": "champion.cu",
+      "cpu": "champion.c"
+    },
+    "baselines": {}
   }
 ]
