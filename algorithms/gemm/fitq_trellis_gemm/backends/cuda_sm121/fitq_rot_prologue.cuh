@@ -287,11 +287,17 @@ fitq_gemv_m1_pipe_rot_kernel(
         const bool valid_warp = (nt_base + warp) < n_tiles;
         cur_buf = (cur_buf + 1 == STAGES) ? 0 : (cur_buf + 1);
 
+        const bool has_word = valid_warp && lane < kTileWords;
+        uint32_t w_cur = has_word ? sB[cur][0][warp][lane] : 0u;
         #pragma unroll
         for (int sub = 0; sub < SLAB_TILES; ++sub) {
-            const uint32_t w_lane = (valid_warp && lane < kTileWords) ? sB[cur][sub][warp][lane] : 0u;
+            uint32_t w_next = 0u;
+            if (sub + 1 < SLAB_TILES && has_word) {
+                w_next = sB[cur][sub + 1][warp][lane];
+            }
             const float4 xv = sX[x_base4 + (sub << 2) + tid];
-            accum_rot_tile_u8x4<MODE>(w_lane, meta0, meta1, xv, acc0, acc1, sx);
+            accum_rot_tile_u8x4<MODE>(w_cur, meta0, meta1, xv, acc0, acc1, sx);
+            w_cur = w_next;
         }
         __syncthreads();
     }

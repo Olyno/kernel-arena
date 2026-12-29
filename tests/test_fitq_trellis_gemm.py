@@ -1115,6 +1115,23 @@ class FitqTrellisContract(unittest.TestCase):
                 self.assertIn(split_k, (1, 2, 4))
                 self.assertLessEqual(split_k, k_dim >> 6)
 
+    def test_fitq_prefetch_hoist_contract(self) -> None:
+        hints = CACHE_HINTS_CUH.read_text(encoding="utf-8")
+        self.assertIn("prefetch.global.L2", hints)
+        self.assertIn("fitq_prefetch_l2", hints)
+        tc = GEMM_TC_CUH.read_text(encoding="utf-8")
+        for token in ("a_swz[mt]", "has_word", "w_cur", "w_next", "fitq_prefetch_l2", "kTileWords > 20"):
+            self.assertIn(token, tc, f"fitq_gemm_tc.cuh missing {token}")
+        sw = SWIGLU_CUH.read_text(encoding="utf-8")
+        for token in ("a_swz[mt]", "wg_cur", "wu_cur", "wg_next", "wu_next", "fitq_prefetch_l2", "kTileWords > 20"):
+            self.assertIn(token, sw, f"fitq_gemm_swiglu.cuh missing {token}")
+        gv = GEMV_GEMM_CUH.read_text(encoding="utf-8")
+        for token in ("w_cur", "w_next"):
+            self.assertIn(token, gv, f"fitq_gemv_gemm.cuh missing {token}")
+        # Hoisted lane offset precedes the slab loop; next-step word load precedes this step's decode.
+        self.assertLess(tc.index("a_swz[mt] = (a_row[mt] & 7) << 3"), tc.index("for (int lst = 0;"))
+        self.assertLess(tc.index("w_next = sB[cur][sub + 1]"), tc.index("decode_step_meta<MODE>(w_cur"))
+
     def test_launch_symbols_and_sync_check(self) -> None:
         entry = next(e for e in bench.discover_algorithms(ARENA_ROOT) if e["algo"] == "gemm/fitq_trellis_gemm")
         self.assertEqual(bench.resolve_cuda_launch_symbol(KERNEL_CU, entry["spec"], entry["id"]), "fitq_trellis_gemm_cuda_launch")

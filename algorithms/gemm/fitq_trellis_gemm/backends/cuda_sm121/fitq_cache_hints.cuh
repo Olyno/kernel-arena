@@ -23,6 +23,16 @@ __device__ __forceinline__ uint64_t fitq_evict_first_pol() {
 #endif
 }
 
+// The widest (>20-word, fq3) mode prefetches future weight lines into L2
+// while the current slab is decoded; 16/20-word modes stay on staged cp.async alone.
+__device__ __forceinline__ void fitq_prefetch_l2(const void* ptr) {
+#if defined(__CUDA_ARCH__) && (__CUDA_ARCH__ >= 750)
+    asm volatile("prefetch.global.L2 [%0];\n" :: "l"(ptr));
+#else
+    (void)ptr;
+#endif
+}
+
 template <int CACHE_HINT>
 __device__ __forceinline__ void cp_async16_cg_hint(
     void* dst,

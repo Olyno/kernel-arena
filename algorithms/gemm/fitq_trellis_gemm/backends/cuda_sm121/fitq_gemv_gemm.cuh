@@ -149,15 +149,20 @@ fitq_gemv_m1_pipe_kernel(
         const int cur = cur_buf;
         cur_buf = (cur_buf + 1 == STAGES) ? 0 : (cur_buf + 1);
         const int kt_base = st * SLAB_TILES;
+        const bool has_word = lane < kTileWords;
+        uint32_t w_cur = has_word ? sB[cur][0][warp][lane] : 0u;
 
         #pragma unroll
         for (int sub = 0; sub < SLAB_TILES; ++sub) {
-            const uint32_t w_lane = (lane < kTileWords) ? sB[cur][sub][warp][lane] : 0u;
+            uint32_t w_next = 0u;
+            if (sub + 1 < SLAB_TILES && has_word) {
+                w_next = sB[cur][sub + 1][warp][lane];
+            }
             const float4 xv = __ldg(reinterpret_cast<const float4*>(x + ((kt_base + sub) << 4) + (tid << 2)));
             sx += (xv.x + xv.y) + (xv.z + xv.w);
 
-            const uint32_t q0 = decode_step_meta<MODE>(w_lane, meta0);
-            const uint32_t q1 = decode_step_meta<MODE>(w_lane, meta1);
+            const uint32_t q0 = decode_step_meta<MODE>(w_cur, meta0);
+            const uint32_t q1 = decode_step_meta<MODE>(w_cur, meta1);
 
             acc0 = fmaf(static_cast<float>(q0 & 0xFFu), xv.x, acc0);
             acc0 = fmaf(static_cast<float>((q0 >> 8) & 0xFFu), xv.y, acc0);
@@ -168,6 +173,7 @@ fitq_gemv_m1_pipe_kernel(
             acc1 = fmaf(static_cast<float>((q1 >> 8) & 0xFFu), xv.y, acc1);
             acc1 = fmaf(static_cast<float>((q1 >> 16) & 0xFFu), xv.z, acc1);
             acc1 = fmaf(static_cast<float>((q1 >> 24) & 0xFFu), xv.w, acc1);
+            w_cur = w_next;
         }
         __syncthreads();
     }

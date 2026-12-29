@@ -1,0 +1,86 @@
+{
+  "id": "exl3_trellis_decode",
+  "category": "gemm",
+  "title": "EXL3 Circular-Bitstream Trellis Decode GEMM (3inst / mcg / mul1)",
+  "priority": "sm121_priority",
+  "summary": "Independent SM121a decode GEMM implementing the EXL3 16x16 circular-bitstream trellis format mathematics (format defined by ExLlamaV3, MIT): each tile is 4*k2 uint32 ring words (k2 = doubled bits per weight: 2, 3, 4, 5, 7 for 1, 1.5, 2, 2.5, 3.5 bits), 256 overlapping 16-bit windows end at E(p) and map through the 3inst, mcg, or mul1 arithmetic codebook to fp16 values. The kernel hoists each lane's word index and ring-bit offset out of the K loop, double-buffers the next step's lane words, and decodes straight into the two mma.sync.aligned.m16n8k16 B fragments per 16x16 tile with FP32 accumulation for any M > 0 and N, K multiples of 16. C99 oracle computes the exact same decode and y = x @ W in FP32.",
+  "shapes": {
+    "target": {
+      "M": 32,
+      "N": 6656,
+      "K": 6656,
+      "k2": 5,
+      "codebook": 2
+    },
+    "verify": {
+      "M": 4,
+      "N": 64,
+      "K": 128,
+      "k2": 5,
+      "codebook": 2
+    }
+  },
+  "seed": 50701,
+  "bytes_moved_target": 15548416,
+  "tolerances": {
+    "max_abs_err": 0.5,
+    "rel_l2": 0.002
+  },
+  "metric_unit": "GB/s",
+  "c_abi": {
+    "symbol": "exl3_trellis_decode_run",
+    "cuda_symbol": "exl3_trellis_decode_cuda_launch",
+    "args": [
+      {
+        "name": "M",
+        "type": "int"
+      },
+      {
+        "name": "N",
+        "type": "int"
+      },
+      {
+        "name": "K",
+        "type": "int"
+      },
+      {
+        "name": "k2",
+        "type": "int"
+      },
+      {
+        "name": "codebook",
+        "type": "int"
+      },
+      {
+        "name": "trellis",
+        "type": "int32*",
+        "len_expr": "(K/16)*(N/16)*(4*k2)",
+        "init": {
+          "kind": "randint",
+          "low": -2147483648,
+          "high": 2147483647
+        }
+      },
+      {
+        "name": "x",
+        "type": "float*",
+        "len_expr": "M*K",
+        "init": {
+          "kind": "uniform",
+          "low": -1.0,
+          "high": 1.0
+        }
+      },
+      {
+        "name": "out",
+        "type": "float*",
+        "role": "output",
+        "len_expr": "M*N"
+      }
+    ]
+  },
+  "target_backends": [
+    "cuda_sm121",
+    "cpu"
+  ]
+}

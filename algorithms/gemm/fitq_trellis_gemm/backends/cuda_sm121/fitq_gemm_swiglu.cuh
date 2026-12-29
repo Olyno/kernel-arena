@@ -130,6 +130,14 @@ fitq_gemm_tc_swiglu_kernel(
     const int m_id = lane >> 3;
     const int r_ld_off = (lane & 7) + ((m_id & 1) << 3);
     const int c_sub = (m_id >> 1) << 3;
+    int a_row[BM_TILES];
+    int a_swz[BM_TILES];
+    #pragma unroll
+    for (int mt = 0; mt < BM_TILES; ++mt) {
+        a_row[mt] = mt * 16 + r_ld_off;
+        a_swz[mt] = (a_row[mt] & 7) << 3;
+    }
+    const bool has_word = lane < kTileWords;
     int cur_buf = 0;
 
     for (int lst = 0; lst < nst; ++lst) {
@@ -150,22 +158,51 @@ fitq_gemm_tc_swiglu_kernel(
         const int cur = cur_buf;
         cur_buf = (cur_buf + 1 == STAGES) ? 0 : (cur_buf + 1);
 
+        if constexpr (kTileWords > 20) {
+            const int pf_st = lst + STAGES;
+            if (pf_st < nst && tx < kSlabTiles * BN_TILES * 2) {
+                const int t_idx = tx >> 1;
+                const int tail = tx & 1;
+                const int kt_loc = t_idx / BN_TILES;
+                const int nt_loc = t_idx % BN_TILES;
+                const int kt_glb = pf_st * kSlabTiles + kt_loc;
+                const int nt_glb = n_tile_base + nt_loc;
+                if (kt_glb < (K >> 4) && nt_glb < n_tiles) {
+                    const uint32_t* tile_g = streams_g
+                        + static_cast<size_t>(kt_glb) * stride_k
+                        + static_cast<size_t>(nt_glb) * kTileWords;
+                    const uint32_t* tile_u = streams_u
+                        + static_cast<size_t>(kt_glb) * stride_k
+                        + static_cast<size_t>(nt_glb) * kTileWords;
+                    fitq_prefetch_l2(tail ? (tile_g + kTileWords - 4) : tile_g);
+                    fitq_prefetch_l2(tail ? (tile_u + kTileWords - 4) : tile_u);
+                }
+            }
+        }
+
+        uint32_t wg_cur = has_word ? sBg[cur][0][wf][lane] : 0u;
+        uint32_t wu_cur = has_word ? sBu[cur][0][wf][lane] : 0u;
         #pragma unroll
         for (int sub = 0; sub < kSlabTiles; ++sub) {
             const int k_off = sub * 16;
             unsigned a0[BM_TILES], a1[BM_TILES], a2[BM_TILES], a3[BM_TILES];
             #pragma unroll
             for (int mt = 0; mt < BM_TILES; ++mt) {
-                const int r_ld = mt * 16 + r_ld_off;
-                ldmatrix_x4(&sAg[cur][r_ld][swz64h(r_ld, k_off + c_sub)], a0[mt], a1[mt], a2[mt], a3[mt]);
+                ldmatrix_x4(&sAg[cur][a_row[mt]][(k_off + c_sub) ^ a_swz[mt]],
+                            a0[mt], a1[mt], a2[mt], a3[mt]);
+            }
+
+            uint32_t wg_next = 0u, wu_next = 0u;
+            if (sub + 1 < kSlabTiles && has_word) {
+                wg_next = sBg[cur][sub + 1][wf][lane];
+                wu_next = sBu[cur][sub + 1][wf][lane];
             }
 
             // Gate projection decode and MMA.
             unsigned b00, b01, b10, b11;
             {
-                const uint32_t w_g = (lane < kTileWords) ? sBg[cur][sub][wf][lane] : 0u;
-                const uint32_t p0 = decode_step_meta<MODE>(w_g, meta0);
-                const uint32_t p1 = decode_step_meta<MODE>(w_g, meta1);
+                const uint32_t p0 = decode_step_meta<MODE>(wg_cur, meta0);
+                const uint32_t p1 = decode_step_meta<MODE>(wg_cur, meta1);
                 unsigned u00, u01, u10, u11;
                 u8x4_to_f16x2_biased(p0, u00, u01);
                 u8x4_to_f16x2_biased(p1, u10, u11);
@@ -189,16 +226,15 @@ fitq_gemm_tc_swiglu_kernel(
             if constexpr (DUAL_X) {
                 #pragma unroll
                 for (int mt = 0; mt < BM_TILES; ++mt) {
-                    const int r_ld = mt * 16 + r_ld_off;
-                    ldmatrix_x4(&sAu[cur][r_ld][swz64h(r_ld, k_off + c_sub)], a0[mt], a1[mt], a2[mt], a3[mt]);
+                    ldmatrix_x4(&sAu[cur][a_row[mt]][(k_off + c_sub) ^ a_swz[mt]],
+                                a0[mt], a1[mt], a2[mt], a3[mt]);
                 }
             }
 
             // Up projection decode and MMA reusing A fragment and B regs.
             {
-                const uint32_t w_u = (lane < kTileWords) ? sBu[cur][sub][wf][lane] : 0u;
-                const uint32_t p0 = decode_step_meta<MODE>(w_u, meta0);
-                const uint32_t p1 = decode_step_meta<MODE>(w_u, meta1);
+                const uint32_t p0 = decode_step_meta<MODE>(wu_cur, meta0);
+                const uint32_t p1 = decode_step_meta<MODE>(wu_cur, meta1);
                 unsigned u00, u01, u10, u11;
                 u8x4_to_f16x2_biased(p0, u00, u01);
                 u8x4_to_f16x2_biased(p1, u10, u11);
@@ -217,6 +253,8 @@ fitq_gemm_tc_swiglu_kernel(
                     a0[mt], a1[mt], a2[mt], a3[mt], b10, b11
                 );
             }
+            wg_cur = wg_next;
+            wu_cur = wu_next;
         }
         __syncthreads();
     }
