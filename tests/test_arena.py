@@ -601,6 +601,7 @@ class TestCiBot(unittest.TestCase):
                 contributor="@tester",
                 pr_number=201,
                 date_str="2026-12-13",
+                strict_lineage=False,
             )
             self.assertEqual(summary["added_submissions"], 1)
             self.assertEqual(summary["added_history"], 1)
@@ -638,6 +639,7 @@ class TestCiBot(unittest.TestCase):
                 model="Astra 6.3",
                 pr_number=202,
                 date_str="2026-12-16",
+                strict_lineage=False,
             )
             self.assertEqual(astra_summary["added_submissions"], 1)
             updated_subs2 = json.loads(subs_copy.read_text(encoding="utf-8"))

@@ -303,6 +303,7 @@ class TestLeaderboardIntegration(unittest.TestCase):
                 ],
                 submissions_path=subs,
                 history_path=hist,
+                strict_lineage=False,
             )
             stored = json.loads(subs.read_text(encoding="utf-8"))[0]
             self.assertEqual(stored["peak_memory_bytes"], 68_157_440)
@@ -327,6 +328,7 @@ class TestLeaderboardIntegration(unittest.TestCase):
                                             energy_joules_per_op=None)],
                 submissions_path=subs,
                 history_path=hist,
+                strict_lineage=False,
             )
             stored = json.loads(subs.read_text(encoding="utf-8"))[0]
             for key in ("peak_memory_bytes", "energy_joules_per_op", "energy_scope",

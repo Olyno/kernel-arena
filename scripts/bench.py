@@ -147,6 +147,215 @@ def _atomic_write_bytes(dst: Path, data: bytes) -> None:
     os.replace(tmp, dst)
 
 
+# ---------------------------------------------------------------------------
+# Result lineage
+#
+# Every verified benchmark result carries a self-describing lineage record so a
+# later leaderboard update can be re-verified from the checkout alone: the
+# exact submission content, geometry, target, executed specialization, dtype
+# signature, reference oracle, sample counts and source revision, all sealed by
+# one evidence digest. Rejected/incomplete records never reach a winner slot.
+# ---------------------------------------------------------------------------
+
+LINEAGE_SCHEMA = "arena-result-lineage-v1"
+
+LINEAGE_EVIDENCE_KEYS = (
+    "algo",
+    "challenge",
+    "passed",
+    "verdict",
+    "latency_us",
+    "max_abs_err",
+    "rel_l2",
+    "speedup_x",
+)
+
+
+def _sha256_file(path: Path) -> str:
+    digest = hashlib.sha256()
+    with open(path, "rb") as handle:
+        for chunk in iter(lambda: handle.read(1 << 20), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def _canonical_digest(value: Any) -> str:
+    payload = json.dumps(value, sort_keys=True, separators=(",", ":"), default=str)
+    return hashlib.sha256(payload.encode("utf-8")).hexdigest()
+
+
+def _path_ref(path: Path, arena_root: Path) -> str:
+    resolved = path.resolve()
+    try:
+        return resolved.relative_to(arena_root.resolve()).as_posix()
+    except ValueError:
+        return str(resolved)
+
+
+def _read_source_revision(arena_root: Path) -> dict[str, Any]:
+    try:
+        commit = subprocess.run(
+            ["git", "-C", str(arena_root), "rev-parse", "HEAD"],
+            capture_output=True,
+            text=True,
+            timeout=10,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return {"commit": None, "dirty": None}
+    commit_sha = commit.stdout.strip()
+    if commit.returncode != 0 or not commit_sha:
+        return {"commit": None, "dirty": None}
+    try:
+        status = subprocess.run(
+            ["git", "-C", str(arena_root), "status", "--porcelain", "--untracked-files=no"],
+            capture_output=True,
+            text=True,
+            timeout=10,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError):
+        dirty: bool | None = None
+    else:
+        dirty = bool(status.stdout.strip()) if status.returncode == 0 else None
+    return {"commit": commit_sha, "dirty": dirty}
+
+
+_SOURCE_REVISION_CACHE: dict[str, dict[str, Any]] = {}
+
+
+def _source_revision(arena_root: Path) -> dict[str, Any]:
+    """Return this process's source revision for a checkout, resolved once per root.
+
+    Resolving once per process keeps every benchmark in a batch bound to the
+    same source state and keeps the git lookup out of the per-benchmark path.
+    """
+    key = str(Path(arena_root).resolve())
+    cached = _SOURCE_REVISION_CACHE.get(key)
+    if cached is None:
+        cached = _read_source_revision(Path(arena_root))
+        _SOURCE_REVISION_CACHE[key] = cached
+    return dict(cached)
+
+
+# Warm the default checkout before any caller can replace subprocess.run for
+# benchmark isolation; per-run roots are resolved on first use.
+_SOURCE_REVISION_CACHE[str(ARENA_ROOT.resolve())] = _read_source_revision(ARENA_ROOT)
+
+
+def _reference_output_digest(values: Any) -> str:
+    digest = hashlib.sha256()
+    try:
+        digest.update(array.array("d", (float(v) for v in values)).tobytes())
+    except (TypeError, ValueError):
+        digest.update(json.dumps(list(values), separators=(",", ":")).encode("utf-8"))
+    return digest.hexdigest()
+
+
+def _spec_dtype_binding(spec: dict[str, Any]) -> dict[str, str]:
+    args = (spec.get("c_abi") or {}).get("args") or []
+    return {str(arg["name"]): str(arg["type"]) for arg in args if "name" in arg and "type" in arg}
+
+
+def _lineage_evidence(result: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "algo": result.get("algo"),
+        "challenge": result.get("challenge"),
+        "passed": bool(result.get("passed")),
+        "verdict": result.get("verdict"),
+        "latency_us": result.get("projected_latency_us"),
+        "max_abs_err": result.get("max_abs_err"),
+        "rel_l2": result.get("rel_l2"),
+        "speedup_x": result.get("speedup_x"),
+    }
+
+
+def compute_lineage_evidence_digest(lineage: dict[str, Any]) -> str:
+    body = {key: value for key, value in lineage.items() if key != "evidence_digest"}
+    return _canonical_digest(body)
+
+
+def refresh_result_lineage(result: dict[str, Any], samples: dict[str, Any] | None = None) -> dict[str, Any]:
+    """Re-seal a result after post-processing (for example multi-run aggregation)."""
+    lineage = result.get("lineage")
+    if not isinstance(lineage, dict):
+        return result
+    if samples is not None:
+        lineage["samples"] = samples
+    lineage["evidence"] = _lineage_evidence(result)
+    lineage["evidence_digest"] = compute_lineage_evidence_digest(lineage)
+    result["lineage"] = lineage
+    result["evidence_digest"] = lineage["evidence_digest"]
+    result["lineage_schema"] = LINEAGE_SCHEMA
+    return result
+
+
+def build_result_lineage(
+    result: dict[str, Any],
+    *,
+    arena_root: Path,
+    submission_path: Path,
+    oracle_path: Path,
+    spec: dict[str, Any],
+    verify_shape: dict[str, Any],
+    bench_shape: dict[str, Any],
+    executed_shape: dict[str, Any],
+    oracle_us: float,
+    reference_output: Any,
+    samples: dict[str, Any],
+) -> dict[str, Any]:
+    submission_ref = _path_ref(submission_path, arena_root)
+    oracle_ref = _path_ref(oracle_path, arena_root)
+    submission_sha = _sha256_file(submission_path)
+    source_revision = _source_revision(arena_root)
+    dispatch_parity = result.get("dispatch_parity")
+    dispatch_status = (
+        dispatch_parity.get("status") if isinstance(dispatch_parity, dict) else None
+    )
+    backend = result.get("backend")
+    exec_mode = result.get("exec_mode")
+    lineage: dict[str, Any] = {
+        "schema": LINEAGE_SCHEMA,
+        "submission": {
+            "path": submission_ref,
+            "sha256": submission_sha,
+            "bytes": submission_path.stat().st_size,
+        },
+        "geometry": {
+            "verify": dict(verify_shape),
+            "bench": dict(bench_shape),
+            "executed": dict(executed_shape),
+        },
+        "target": {
+            "backend": backend,
+            "hardware": result.get("hardware"),
+            "exec_mode": exec_mode,
+        },
+        "specialization": {
+            "backend": backend,
+            "exec_mode": exec_mode,
+            "shape": dict(executed_shape),
+            "kernel": submission_ref,
+            "kernel_sha256": submission_sha,
+            "entry": (spec.get("c_abi") or {}).get("symbol"),
+            "dispatch_parity_status": dispatch_status,
+        },
+        "dtype": _spec_dtype_binding(spec),
+        "reference": {
+            "oracle": oracle_ref,
+            "oracle_sha256": _sha256_file(oracle_path),
+            "output_sha256": _reference_output_digest(reference_output),
+            "tolerances": dict(spec.get("tolerances") or {}),
+            "verify_us": round(float(oracle_us), 3),
+        },
+        "samples": dict(samples),
+        "source_revision": source_revision,
+        "evidence": _lineage_evidence(result),
+    }
+    lineage["evidence_digest"] = compute_lineage_evidence_digest(lineage)
+    return lineage
+
+
 def _accepts_kwarg(fn: Callable[..., Any], name: str) -> bool:
     try:
         sig = inspect.signature(fn)
@@ -4511,6 +4720,8 @@ def run_benchmark(
     champ_filename = BACKEND_CHAMPION_FILE.get(norm_backend, "champion.c")
     champion_path = algo_dir / "backends" / norm_backend / champ_filename
     inputs = generate_inputs_from_spec(spec)
+    verify_shape = dict(spec.get("shapes", {}).get("verify", {}))
+    bench_shape = resolve_bench_shape(spec)
     tol_abs = float(spec["tolerances"]["max_abs_err"])
     tol_l2 = float(spec["tolerances"]["rel_l2"])
 
@@ -4986,7 +5197,108 @@ def run_benchmark(
             device_index=energy_device,
         )
         _apply_energy_report(result, energy_report)
+    if cuda_real_mode and bench_shape_used:
+        executed_shape = dict(bench_shape_used)
+    elif suffix == ".c":
+        executed_shape = dict(verify_shape)
+    else:
+        executed_shape = dict(bench_shape)
+    samples = {
+        "warmup": int(warmup),
+        "iters": int(iters),
+        "runs": 1,
+        "latency_us": [float(projected_latency_us)],
+    }
+    lineage = build_result_lineage(
+        result,
+        arena_root=arena_root,
+        submission_path=submission_path,
+        oracle_path=oracle_c_path,
+        spec=spec,
+        verify_shape=verify_shape,
+        bench_shape=bench_shape,
+        executed_shape=executed_shape,
+        oracle_us=oracle_us,
+        reference_output=ref_out,
+        samples=samples,
+    )
+    result["lineage_schema"] = LINEAGE_SCHEMA
+    result["lineage"] = lineage
+    result["evidence_digest"] = lineage["evidence_digest"]
     return result
+
+
+def _sync_check_leaderboard(arena_root: Path, errors: list[str]) -> None:
+    data_dir = arena_root / "src" / "data"
+    submissions_path = data_dir / "submissions.json"
+    transaction_path = data_dir / ".leaderboard-txn.json"
+    if transaction_path.is_file():
+        try:
+            transaction = json.loads(transaction_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError) as exc:
+            errors.append(f"leaderboard transaction journal is unreadable: {exc}")
+        else:
+            state = transaction.get("state") if isinstance(transaction, dict) else None
+            if state == "prepared":
+                errors.append("leaderboard update was interrupted (prepared transaction needs recovery)")
+            elif state not in ("committed", "rolled_back"):
+                errors.append(f"leaderboard transaction journal has unknown state {state!r}")
+
+    if not submissions_path.is_file():
+        return
+
+    try:
+        submissions = json.loads(submissions_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        errors.append(f"submissions.json is unreadable: {exc}")
+        return
+    if not isinstance(submissions, list):
+        errors.append("submissions.json must contain a list")
+        return
+
+    import ci_bot
+
+    champions: dict[tuple[str, str], int] = {}
+    for entry in submissions:
+        if not isinstance(entry, dict):
+            errors.append("submissions.json contains a non-object entry")
+            continue
+        ident = str(entry.get("id") or "<no-id>")
+        if entry.get("is_champion"):
+            key = (str(entry.get("challenge") or ""), str(entry.get("backend") or "").lower())
+            champions[key] = champions.get(key, 0) + 1
+        if any(marker in entry for marker in ("lineage", "lineage_schema", "evidence_digest")):
+            try:
+                entry_errors = ci_bot.validate_recorded_lineage(entry, arena_root=arena_root)
+            except Exception as exc:  # a malformed record must surface as a sync error
+                entry_errors = [f"lineage validation crashed: {exc}"]
+            for entry_error in entry_errors:
+                errors.append(f"leaderboard {ident}: {entry_error}")
+
+    for (challenge, backend), count in sorted(champions.items()):
+        if count > 1:
+            errors.append(
+                f"multiple selected winners for {challenge} ({backend}): {count}"
+            )
+
+
+def _record_benchmark_results(results: list[dict[str, Any]], args: argparse.Namespace) -> dict[str, Any] | None:
+    passing = [item for item in results if isinstance(item, dict) and item.get("passed")]
+    if not passing:
+        return None
+
+    import ci_bot
+
+    data_dir = ARENA_ROOT / "src" / "data"
+    return ci_bot.apply_leaderboard_update(
+        results=passing,
+        submissions_path=data_dir / "submissions.json",
+        history_path=data_dir / "history.json",
+        contributor=args.contributor,
+        owner=args.owner,
+        model=args.model,
+        arena_root=ARENA_ROOT,
+    )
 
 
 def run_sync_check(arena_root: Path = ARENA_ROOT) -> dict[str, Any]:
@@ -5053,6 +5365,8 @@ def run_sync_check(arena_root: Path = ARENA_ROOT) -> dict[str, Any]:
             route = str(ch.get("route", "")).strip()
             if route and route not in algo_names:
                 errors.append(f"{ch.get('algo', ch.get('id'))}: challenges.json route '{route}' does not match any discovered algorithm")
+
+    _sync_check_leaderboard(arena_root, errors)
 
     return {
         "ok": len(errors) == 0,
@@ -5470,17 +5784,7 @@ def main(argv: list[str] | None = None) -> int:
         )
         payload = json.dumps(batch_report, indent=2)
         if args.record:
-            import arena as arena_cli
-
-            for item in batch_report["results"]:
-                if item.get("passed"):
-                    arena_cli.record_benchmark_result(
-                        item,
-                        arena_root=ARENA_ROOT,
-                        contributor=args.contributor,
-                        owner=args.owner,
-                        model=args.model,
-                    )
+            _record_benchmark_results(batch_report["results"], args)
         if args.output:
             args.output.parent.mkdir(parents=True, exist_ok=True)
             args.output.write_text(payload + "\n", encoding="utf-8")
@@ -5564,18 +5868,19 @@ def main(argv: list[str] | None = None) -> int:
             }
             for i, r in enumerate(runs)
         ]
+        refresh_result_lineage(
+            result,
+            samples={
+                "warmup": int(args.warmup),
+                "iters": int(args.iters),
+                "runs": len(runs),
+                "latency_us": [float(r.get("projected_latency_us", 0.0)) for r in runs],
+            },
+        )
 
     payload = json.dumps(result, indent=2)
     if args.record and result.get("passed"):
-        import arena as arena_cli
-
-        arena_cli.record_benchmark_result(
-            result,
-            arena_root=ARENA_ROOT,
-            contributor=args.contributor,
-            owner=args.owner,
-            model=args.model,
-        )
+        _record_benchmark_results([result], args)
     if args.output:
         args.output.parent.mkdir(parents=True, exist_ok=True)
         args.output.write_text(payload + "\n", encoding="utf-8")
