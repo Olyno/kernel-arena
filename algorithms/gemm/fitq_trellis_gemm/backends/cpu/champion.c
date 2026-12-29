@@ -290,3 +290,5 @@ int fitq_trellis_gemm_rot_run(
     free(x_rot);
     return 0;
 }
+
+#include "fitq_a8_oracle.inc"

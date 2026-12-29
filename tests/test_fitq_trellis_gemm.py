@@ -34,6 +34,9 @@ ROT_TILED_CUH = CUDA_DIR / "fitq_rot_tiled.cuh"
 SWIGLU_CUH = CUDA_DIR / "fitq_gemm_swiglu.cuh"
 DISPATCH_CUH = CUDA_DIR / "fitq_dispatch.cuh"
 CACHE_HINTS_CUH = CUDA_DIR / "fitq_cache_hints.cuh"
+A8_CUH = CUDA_DIR / "fitq_a8.cuh"
+A8_COMMON_CUH = CUDA_DIR / "fitq_a8_common.cuh"
+A8_ORACLE_INC = ALGO_DIR / "backends" / "cpu" / "fitq_a8_oracle.inc"
 M16_SWEEP_CU = CUDA_DIR / "fitq_m16_sweep.cu"
 QUAD_SWEEP_CU = CUDA_DIR / "fitq_gemv_quad_sweep.cu"
 SPEC = json.loads((ALGO_DIR / "spec.json").read_text(encoding="utf-8"))
@@ -89,6 +92,27 @@ MODES = (
     (1, "fq2p5", 10, 20, 0, 22.5, 0.13025465607643127),
     (2, "fq3", 8, 16, 8, 19.0, 0.14904826879501343),
 )
+
+# Official FITQ 2.0 vectors_v2/e2e_256x512 fingerprints (Morrowmake/fitq @d39814e).
+E2E_SHAPE = (4, 256, 512)
+E2E_X_SHA256 = "b99c605592692a7cdc67fe4bc2eb84d231e8cdc36499ae99d1f532fb0a6055ff"
+E2E_XQ_SHA256 = "3d42556d5aadd41d327063d69b356058dafae42e1a97cf934d744af243f8867b"
+E2E_XSCALE_SHA256 = "54c97a65ffe84f9027492e812c269d318c86fe4442368ba80c6b0c8b603af75d"
+E2E_XBSUM_SHA256 = "29188848715ccdf2190b552d9fe3d24a24db26d1f78466982129ebe484b6024b"
+E2E_CODE_SHA256 = {
+    "fq2": (
+        "4016f74048450d0ec872c7968ba036a1d73a6bb15f7653f8d64a302603107f76",
+        "1ca8e1fa40b8a48de875c56916dc0309339413c0da60b57cae450ac643aabd16",
+    ),
+    "fq2p5": (
+        "8c12d26808f843ce406765151facbb42be0088fafb1046f38c3b6191cbc8fc9a",
+        "d7027717d17c73bc543c430faa3c1e1c5b1d0a463a4f1e2bcc51523d64688f69",
+    ),
+    "fq3": (
+        "8eb1ddadaf916747214b196747a66d5f213d105dc01560d0a37cf10e043b2537",
+        "4912b67cbe23cb200fdf8e1981c5f8d732c21e4a677324fa3abeca51aebab911",
+    ),
+}
 
 _STACK_RE = re.compile(r"(\d+)\s+bytes\s+stack\s+frame")
 
@@ -214,6 +238,160 @@ def _py_rotate_weight(
     return (blocks @ mat.T).reshape(w.shape).astype(np.float32)
 
 
+def _sha256_arr(arr: np.ndarray) -> str:
+    return hashlib.sha256(np.ascontiguousarray(arr).tobytes()).hexdigest()
+
+
+def _det_bytes(tag: str, nbytes: int) -> bytes:
+    out = bytearray()
+    ctr = 0
+    while len(out) < nbytes:
+        out.extend(hashlib.sha256(f"{tag}:{ctr}".encode("ascii")).digest())
+        ctr += 1
+    return bytes(out[:nbytes])
+
+
+def _py_fwht64(x: np.ndarray, block: int) -> np.ndarray:
+    """Exact FP64 Sylvester FWHT matching the official FITQ 2.0 vector generator."""
+    m, n = x.shape
+    b = int(block)
+    y = x.astype(np.float64).reshape(m, n // b, b)
+    h = 1
+    while h < b:
+        y = y.reshape(m, n // b, b // (2 * h), 2, h)
+        a, c = y[:, :, :, 0, :], y[:, :, :, 1, :]
+        y = np.stack((a + c, a - c), axis=3)
+        h *= 2
+    return y.reshape(m, n) / np.sqrt(float(b))
+
+
+def _py_sign_vec(words: np.ndarray | None, n: int) -> np.ndarray:
+    if words is None:
+        return np.ones(n, dtype=np.float64)
+    w = np.asarray(words, dtype=np.uint32)
+    idx = np.arange(n)
+    bits = (w[idx // 32] >> (idx % 32).astype(np.uint32)) & 1
+    return np.where(bits != 0, -1.0, 1.0)
+
+
+def _py_pow2_divisor(cols: int) -> int:
+    if cols <= 0:
+        raise ValueError(f"cols={cols}")
+    block = 1
+    while cols % (block * 2) == 0:
+        block *= 2
+    return block
+
+
+def _py_a8_effective_block(cols: int, block_size: int) -> int:
+    if block_size == 0:
+        return cols
+    if block_size < 16 or (block_size & (block_size - 1)) != 0:
+        raise ValueError(f"invalid a8 block_size={block_size}")
+    return min(block_size, _py_pow2_divisor(cols))
+
+
+def _py_a8_quantize(x_rot: np.ndarray, block_size: int) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    m, k = x_rot.shape
+    eff = _py_a8_effective_block(k, block_size)
+    nb = k // eff
+    xb = x_rot.astype(np.float32).reshape(m, nb, eff)
+    amax = np.maximum(np.abs(xb).max(axis=-1), np.float32(1e-8)).astype(np.float32)
+    s_inv = (np.float32(127.0) / amax).astype(np.float32)
+    scaled = (xb * s_inv[:, :, None]).astype(np.float32)
+    q = np.clip(np.rint(scaled), np.float32(-127.0), np.float32(127.0)).astype(np.int8)
+    scale = (amax / np.float32(127.0)).astype(np.float32)
+    bsum = q.astype(np.int32).sum(axis=-1, dtype=np.int32)
+    return q.reshape(m, k), scale, bsum
+
+
+def _py_a8_reference(
+    m_rows: int,
+    n_cols: int,
+    k_cols: int,
+    mode: int,
+    unit: float,
+    rot_in: int,
+    rot_out: int,
+    a8_block_size: int,
+    streams: np.ndarray,
+    s_row: np.ndarray,
+    in_signs: np.ndarray | None,
+    out_signs: np.ndarray | None,
+    x: np.ndarray,
+) -> tuple[np.ndarray, np.ndarray]:
+    centre = MODES[mode][5]
+    eff_in = _py_largest_pow2_divisor(k_cols, rot_in)
+    if eff_in >= 2:
+        s_in = _py_sign_vec(in_signs, k_cols)
+        x_rot = _py_fwht64(x.astype(np.float64) * s_in[None, :], eff_in).astype(np.float32)
+    else:
+        x_rot = x.astype(np.float32).copy()
+    q_all, scale, bsum = _py_a8_quantize(x_rot, a8_block_size)
+    a8_eff = _py_a8_effective_block(k_cols, a8_block_size)
+    nb = k_cols // a8_eff
+    qmat = _py_decode_matrix(mode, streams, n_cols, k_cols).astype(np.int32)
+    y_rot = np.empty((m_rows, n_cols), dtype=np.float32)
+    for m in range(m_rows):
+        wacc = [0.0] * n_cols
+        wsum = 0.0
+        for b in range(nb):
+            sc = float(scale[m, b])
+            xblk = q_all[m, b * a8_eff : (b + 1) * a8_eff].astype(np.int32)
+            qblk = qmat[:, b * a8_eff : (b + 1) * a8_eff]
+            dots = (qblk * xblk[None, :]).sum(axis=1, dtype=np.int32)
+            for n in range(n_cols):
+                wacc[n] = wacc[n] + float(dots[n]) * sc
+            wsum = wsum + float(bsum[m, b]) * sc
+        for n in range(n_cols):
+            factor = float(s_row[n]) * float(np.float32(unit))
+            inner = wacc[n] - float(centre) * wsum
+            y_rot[m, n] = np.float32(factor * inner)
+    eff_out = _py_largest_pow2_divisor(n_cols, rot_out)
+    if eff_out >= 2:
+        s_out = _py_sign_vec(out_signs, n_cols)
+        y = (_py_fwht64(y_rot.astype(np.float64), eff_out) * s_out[None, :]).astype(np.float32)
+    else:
+        y = y_rot.copy()
+    return y_rot, y
+
+
+def _official_e2e_data():
+    m_rows, n_cols, k_cols = E2E_SHAPE
+    b_rot = 128
+    sign_in = np.frombuffer(_det_bytes("fitq2-e2e:sign_in", 4 * (k_cols // 32)), dtype="<u4").copy()
+    s_in = _py_sign_vec(sign_in, k_cols)
+    rng = np.random.default_rng(20261223)
+    x = rng.standard_normal((m_rows, k_cols)).astype(np.float32)
+    x_rot = _py_fwht64(x.astype(np.float64) * s_in[None, :], b_rot).astype(np.float32)
+    for _ in range(8):
+        xb = x_rot.reshape(m_rows, k_cols // b_rot, b_rot)
+        amax = np.maximum(np.abs(xb).max(axis=-1, keepdims=True), np.float32(1e-8))
+        sc = (xb * (np.float32(127.0) / amax)).astype(np.float32)
+        nh = np.abs(np.abs(sc - np.rint(sc)) - np.float32(0.5)) < np.float32(0.02)
+        if not np.any(nh):
+            break
+        xb_adj = xb + np.where(nh, np.float32(0.05) * (amax / np.float32(127.0)), np.float32(0.0))
+        x_rot = xb_adj.reshape(m_rows, k_cols).astype(np.float32)
+        x = (_py_fwht64(x_rot.astype(np.float64), b_rot) * s_in[None, :]).astype(np.float32)
+        x_rot = _py_fwht64(x.astype(np.float64) * s_in[None, :], b_rot).astype(np.float32)
+    assert _sha256_arr(x) == E2E_X_SHA256
+    data = {}
+    for mode, name, _, w_c, w_f, _, unit in MODES:
+        w_tile = w_c + w_f
+        streams = np.frombuffer(
+            _det_bytes(f"fitq2-e2e:streams:{name}", (k_cols // 16) * (n_cols // 16) * w_tile * 4), dtype="<u4"
+        ).copy().view(np.int32)
+        s_raw = np.frombuffer(_det_bytes(f"fitq2-e2e:srow:{name}", n_cols * 4), dtype="<u4")
+        s_row = (
+            np.float32(0.04)
+            + np.float32(0.12) * ((s_raw & np.uint32(0xFFFF)).astype(np.float32) / np.float32(65535.0))
+        ).astype("<f4")
+        out_signs = np.frombuffer(_det_bytes(f"fitq2-e2e:out_signs:{name}", 4 * (n_cols // 32)), dtype="<u4").copy()
+        data[name] = (mode, unit, streams, s_row, out_signs)
+    return x, x_rot, sign_in, data
+
+
 class FitqTrellisCpuOracle(unittest.TestCase):
     @classmethod
     def setUpClass(cls) -> None:
@@ -245,6 +423,17 @@ class FitqTrellisCpuOracle(unittest.TestCase):
             ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p,
         ]
         cls.lib.fitq_trellis_gemm_rot_run.restype = ctypes.c_int
+        cls.lib.fitq_a8_quantize_row.argtypes = [
+            ctypes.c_int, ctypes.c_int, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p,
+        ]
+        cls.lib.fitq_a8_quantize_row.restype = ctypes.c_int
+        cls.lib.fitq_trellis_gemm_a8_run.argtypes = [
+            ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_float,
+            ctypes.c_int, ctypes.c_int, ctypes.c_int,
+            ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p,
+            ctypes.c_void_p, ctypes.c_void_p,
+        ]
+        cls.lib.fitq_trellis_gemm_a8_run.restype = ctypes.c_int
 
     @classmethod
     def tearDownClass(cls) -> None:
@@ -389,6 +578,254 @@ class FitqTrellisCpuOracle(unittest.TestCase):
                     w_fp32 = ((q - np.float32(centre)) * np.float32(unit)) * s_row[:, None]
                     want = x_rot @ w_fp32.T
                     self.assertLess(float(np.max(np.abs(out - want))), 1e-4)
+
+    def test_a8_quantize_matches_official_e2e_vectors(self) -> None:
+        m_rows, k_cols = E2E_SHAPE[0], E2E_SHAPE[2]
+        x, x_rot, _sign_in, _data = _official_e2e_data()
+        self.assertEqual(_sha256_arr(x), E2E_X_SHA256)
+        q_ref, scale_ref, bsum_ref = _py_a8_quantize(x_rot, 128)
+        self.assertEqual(_sha256_arr(q_ref), E2E_XQ_SHA256)
+        self.assertEqual(_sha256_arr(scale_ref), E2E_XSCALE_SHA256)
+        self.assertEqual(_sha256_arr(bsum_ref), E2E_XBSUM_SHA256)
+        q = np.zeros((m_rows, k_cols), dtype=np.int8)
+        scale = np.zeros((m_rows, k_cols // 128), dtype=np.float32)
+        bsum = np.zeros_like(scale, dtype=np.int32)
+        for r in range(m_rows):
+            rc = self.lib.fitq_a8_quantize_row(
+                k_cols, 128, x_rot[r].ctypes.data, q[r].ctypes.data, scale[r].ctypes.data, bsum[r].ctypes.data
+            )
+            self.assertEqual(rc, 0)
+        self.assertTrue(np.array_equal(q, q_ref))
+        self.assertTrue(np.array_equal(scale.view("<u4"), scale_ref.view("<u4")))
+        self.assertTrue(np.array_equal(bsum, bsum_ref))
+        self.assertEqual(_sha256_arr(q), E2E_XQ_SHA256)
+        self.assertEqual(_sha256_arr(scale), E2E_XSCALE_SHA256)
+
+    def test_a8_oracle_matches_official_e2e_vectors(self) -> None:
+        m_rows, n_cols, k_cols = E2E_SHAPE
+        x, _x_rot, sign_in, data = _official_e2e_data()
+        for name in ("fq2", "fq2p5", "fq3"):
+            mode, unit, streams, s_row, out_signs = data[name]
+            yrot_ref, _ = _py_a8_reference(
+                m_rows, n_cols, k_cols, mode, unit, 128, 1, 128, streams, s_row, sign_in, None, x
+            )
+            _, y_ref = _py_a8_reference(
+                m_rows, n_cols, k_cols, mode, unit, 128, 128, 128, streams, s_row, sign_in, out_signs, x
+            )
+            yrot_sha, y_sha = E2E_CODE_SHA256[name]
+            self.assertEqual(_sha256_arr(yrot_ref), yrot_sha)
+            self.assertEqual(_sha256_arr(y_ref), y_sha)
+            with self.subTest(code=name, stage="y_rot_a8"):
+                got_rot = np.zeros((m_rows, n_cols), dtype=np.float32)
+                rc = self.lib.fitq_trellis_gemm_a8_run(
+                    m_rows, n_cols, k_cols, mode, ctypes.c_float(unit), 128, 1, 128,
+                    streams.ctypes.data, s_row.ctypes.data, sign_in.ctypes.data, None,
+                    x.ctypes.data, got_rot.ctypes.data,
+                )
+                self.assertEqual(rc, 0)
+                self.assertTrue(np.array_equal(got_rot, yrot_ref))
+                self.assertEqual(_sha256_arr(got_rot), yrot_sha)
+            with self.subTest(code=name, stage="y_a8"):
+                got = np.zeros((m_rows, n_cols), dtype=np.float32)
+                rc = self.lib.fitq_trellis_gemm_a8_run(
+                    m_rows, n_cols, k_cols, mode, ctypes.c_float(unit), 128, 128, 128,
+                    streams.ctypes.data, s_row.ctypes.data, sign_in.ctypes.data, out_signs.ctypes.data,
+                    x.ctypes.data, got.ctypes.data,
+                )
+                self.assertEqual(rc, 0)
+                self.assertTrue(np.array_equal(got, y_ref))
+                self.assertEqual(_sha256_arr(got), y_sha)
+
+    def test_a8_oracle_boundary_and_extrema_parity(self) -> None:
+        def run_cpu(
+            m_rows: int, n_cols: int, k_cols: int, mode: int, unit: float,
+            rot_in: int, rot_out: int, a8_block: int,
+            streams: np.ndarray, s_row: np.ndarray,
+            in_signs: np.ndarray | None, out_signs: np.ndarray | None, x: np.ndarray,
+        ) -> np.ndarray:
+            out = np.zeros((m_rows, n_cols), dtype=np.float32)
+            rc = self.lib.fitq_trellis_gemm_a8_run(
+                m_rows, n_cols, k_cols, mode, ctypes.c_float(unit), rot_in, rot_out, a8_block,
+                streams.ctypes.data, s_row.ctypes.data,
+                in_signs.ctypes.data if in_signs is not None else None,
+                out_signs.ctypes.data if out_signs is not None else None,
+                x.ctypes.data, out.ctypes.data,
+            )
+            self.assertEqual(rc, 0)
+            return out
+
+        cases = (
+            ("blocks_one", 1, 16, 16, 128, 2, 32, 128, "random"),
+            ("blocks_two", 0, 128, 128, 128, 3, 48, 256, "random"),
+            ("ragged_k192_n80", 2, 128, 128, 128, 2, 80, 192, "random"),
+            ("odd_48", 1, 16, 16, 128, 2, 48, 48, "random"),
+            ("whole_token", 0, 1, 1, 0, 2, 32, 64, "random"),
+            ("no_rotation", 2, 1, 1, 16, 1, 16, 64, "random"),
+            ("zero_subnormal", 1, 1, 1, 16, 2, 32, 64, "special"),
+            ("rne_extrema", 2, 1, 1, 16, 2, 32, 64, "extrema"),
+        )
+        for idx, (name, mode, rot_in, rot_out, a8_block, m_rows, n_cols, k_cols, xkind) in enumerate(cases):
+            with self.subTest(case=name):
+                rng = np.random.default_rng(30000 + idx * 37 + mode)
+                streams = _det_streams(mode, n_cols, k_cols, 31000 + idx * 19)
+                s_row = rng.uniform(0.02, 0.25, size=n_cols).astype(np.float32)
+                unit = MODES[mode][6]
+                n_words_in = (k_cols + 31) // 32
+                n_words_out = (n_cols + 31) // 32
+                in_signs = rng.integers(0, 1 << 32, size=n_words_in, dtype=np.uint32)
+                out_signs = rng.integers(0, 1 << 32, size=n_words_out, dtype=np.uint32)
+                # High padding bits must be ignored when dimensions are not word aligned.
+                if k_cols % 32:
+                    in_signs[-1] |= np.uint32((0xFFFFFFFF << (k_cols % 32)) & 0xFFFFFFFF)
+                if n_cols % 32:
+                    out_signs[-1] |= np.uint32((0xFFFFFFFF << (n_cols % 32)) & 0xFFFFFFFF)
+                if rot_in < 2:
+                    in_signs = None
+                if rot_out < 2:
+                    out_signs = None
+
+                if xkind == "random":
+                    x = rng.uniform(-1.5, 1.5, size=(m_rows, k_cols)).astype(np.float32)
+                elif xkind == "special":
+                    x = np.zeros((m_rows, k_cols), dtype=np.float32)
+                    x[:, 0:16] = np.float32(0.0)
+                    x[:, 16:32] = np.array(
+                        [1e-40, -1e-40, 1e-38, -1e-38, 1e-30, -1e-30, 0.5e-8, -0.5e-8,
+                         2e-9, -2e-9, 1e-12, -1e-12, 3e-20, -3e-20, 0.0, -0.0],
+                        dtype=np.float32,
+                    )
+                    x[:, 32:48] = np.float32(1e-9) * rng.choice(np.array([-1.0, 1.0], dtype=np.float32), size=(m_rows, 16))
+                    x[:, 48:64] = rng.uniform(-1.0, 1.0, size=(m_rows, 16)).astype(np.float32)
+                else:
+                    x = np.zeros((m_rows, k_cols), dtype=np.float32)
+                    ties = np.array(
+                        [127.0, -127.0, 0.5, -0.5, 1.5, -1.5, 2.5, -2.5,
+                         126.5, -126.5, 3.5, -3.5, 0.25, -0.25, 1.0, -1.0],
+                        dtype=np.float32,
+                    )
+                    huge = np.array(
+                        [1e30, -5e29, 2.5e29, -1.25e29, 7e28, -7e28, 1e20, -1e20,
+                         1e10, -1e10, 3e29, -3e29, 0.5e30, -0.5e30, 4e29, -4e29],
+                        dtype=np.float32,
+                    )
+                    tiny_floor = np.array(
+                        [1e-8, -1e-8, 0.5e-8, -0.5e-8, 1e-9, -1e-9, 3e-8, -3e-8,
+                         0.0, -0.0, 1e-12, -1e-12, 5e-9, -5e-9, 2e-8, -2e-8],
+                        dtype=np.float32,
+                    )
+                    subn = np.array(
+                        [1e-40, -1e-40, 1e-38, -1e-38, 1e-45, -1e-45, 0.0, -0.0,
+                         1e-41, -1e-41, 2e-40, -2e-40, 1e-39, -1e-39, 1e-44, -1e-44],
+                        dtype=np.float32,
+                    )
+                    x[0, 0:16] = ties
+                    x[0, 16:32] = huge
+                    x[0, 32:48] = tiny_floor
+                    x[0, 48:64] = subn
+                    if m_rows > 1:
+                        x[1, 0:16] = -ties
+                        x[1, 16:32] = -huge
+                        x[1, 32:48] = subn
+                        x[1, 48:64] = tiny_floor
+
+                got = run_cpu(
+                    m_rows, n_cols, k_cols, mode, unit, rot_in, rot_out, a8_block,
+                    streams, s_row, in_signs, out_signs, x,
+                )
+                yrot_ref, y_ref = _py_a8_reference(
+                    m_rows, n_cols, k_cols, mode, unit, rot_in, rot_out, a8_block,
+                    streams, s_row, in_signs, out_signs, x,
+                )
+                if rot_out < 2:
+                    self.assertTrue(np.array_equal(got, yrot_ref))
+                else:
+                    self.assertTrue(np.array_equal(got, y_ref))
+
+        # Direct normative quantizer checks: RNE ties, +/-127 clamp, 1e-8 floor, subnormals.
+        with self.subTest(case="quantizer_rne_and_floor"):
+            x_row = np.zeros(64, dtype=np.float32)
+            x_row[0:16] = np.array(
+                [127.0, -127.0, 0.5, -0.5, 1.5, -1.5, 2.5, -2.5,
+                 126.5, -126.5, 3.5, -3.5, 0.25, -0.25, 1.0, -1.0],
+                dtype=np.float32,
+            )
+            x_row[16:32] = np.float32(0.0)
+            x_row[32:48] = np.array([1e-8, -1e-8, 0.0, 0.5e-8, -0.5e-8, 1e-9, -1e-9, 2e-8,
+                                     -2e-8, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0], dtype=np.float32)
+            x_row[48:64] = np.array([1e-40, -1e-40, 1e-38, -1e-38, 1e-45, -1e-45, 0.0, -0.0,
+                                     1e-41, -1e-41, 2e-40, -2e-40, 1e-39, -1e-39, 1e-44, -1e-44], dtype=np.float32)
+            q = np.zeros(64, dtype=np.int8)
+            sc = np.zeros(4, dtype=np.float32)
+            bs = np.zeros(4, dtype=np.int32)
+            rc = self.lib.fitq_a8_quantize_row(64, 16, x_row.ctypes.data, q.ctypes.data, sc.ctypes.data, bs.ctypes.data)
+            self.assertEqual(rc, 0)
+            self.assertEqual(
+                q[0:16].tolist(),
+                [127, -127, 0, 0, 2, -2, 2, -2, 126, -126, 4, -4, 0, 0, 1, -1],
+            )
+            q_ref, sc_ref, bs_ref = _py_a8_quantize(x_row.reshape(1, 64), 16)
+            self.assertTrue(np.array_equal(q, q_ref[0]))
+            self.assertTrue(np.array_equal(sc.view("<u4"), sc_ref[0].view("<u4")))
+            self.assertTrue(np.array_equal(bs, bs_ref[0]))
+            self.assertEqual(sc[0].view("<u4"), np.float32(1.0).view("<u4"))
+            self.assertEqual(bs[0], int(np.sum(q[0:16], dtype=np.int32)))
+            self.assertTrue(np.all(q[16:32] == 0))
+            self.assertEqual(sc[1], np.float32(1e-8) / np.float32(127.0))
+            self.assertEqual(sc[3], np.float32(1e-8) / np.float32(127.0))
+            self.assertTrue(np.all(q[48:64] == 0))
+            self.assertEqual(bs[3], 0)
+
+            x_all_zero = np.zeros(16, dtype=np.float32)
+            q0 = np.full(16, 9, dtype=np.int8)
+            sc0 = np.zeros(1, dtype=np.float32)
+            bs0 = np.zeros(1, dtype=np.int32)
+            self.assertEqual(
+                self.lib.fitq_a8_quantize_row(16, 16, x_all_zero.ctypes.data, q0.ctypes.data, sc0.ctypes.data, bs0.ctypes.data),
+                0,
+            )
+            self.assertTrue(np.all(q0 == 0))
+            self.assertEqual(bs0[0], 0)
+            _, sc_floor_ref, _ = _py_a8_quantize(x_all_zero.reshape(1, 16), 16)
+            self.assertEqual(sc0.view("<u4"), sc_floor_ref[0].view("<u4"))
+
+    def test_a8_invalid_arguments_rejected(self) -> None:
+        m_rows, n_cols, k_cols, mode, unit = 1, 32, 32, 1, MODES[1][6]
+        streams = _det_streams(mode, n_cols, k_cols, 39991)
+        s_row = np.ones(n_cols, dtype=np.float32)
+        x = np.ones((m_rows, k_cols), dtype=np.float32)
+        out = np.full((m_rows, n_cols), -99.0, dtype=np.float32)
+        for bad_a8 in (8, 12, 24, 96, -1, -16):
+            with self.subTest(bad_a8=bad_a8):
+                rc = self.lib.fitq_trellis_gemm_a8_run(
+                    m_rows, n_cols, k_cols, mode, ctypes.c_float(unit), 16, 16, bad_a8,
+                    streams.ctypes.data, s_row.ctypes.data, None, None, x.ctypes.data, out.ctypes.data,
+                )
+                self.assertEqual(rc, -1)
+                self.assertTrue(np.all(out == -99.0))
+        for bad_rot in (0, -16, 96, 256):
+            with self.subTest(bad_rot=bad_rot):
+                rc = self.lib.fitq_trellis_gemm_a8_run(
+                    m_rows, n_cols, k_cols, mode, ctypes.c_float(unit), bad_rot, 16, 16,
+                    streams.ctypes.data, s_row.ctypes.data, None, None, x.ctypes.data, out.ctypes.data,
+                )
+                self.assertEqual(rc, -1)
+                rc = self.lib.fitq_trellis_gemm_a8_run(
+                    m_rows, n_cols, k_cols, mode, ctypes.c_float(unit), 16, bad_rot, 16,
+                    streams.ctypes.data, s_row.ctypes.data, None, None, x.ctypes.data, out.ctypes.data,
+                )
+                self.assertEqual(rc, -1)
+        q = np.zeros(32, dtype=np.int8)
+        sc = np.zeros(2, dtype=np.float32)
+        bs = np.zeros(2, dtype=np.int32)
+        for bad_a8 in (8, 12, 24, 96, -16):
+            with self.subTest(quant_bad_a8=bad_a8):
+                self.assertEqual(
+                    self.lib.fitq_a8_quantize_row(k_cols, bad_a8, x[0].ctypes.data, q.ctypes.data, sc.ctypes.data, bs.ctypes.data),
+                    -1,
+                )
+        self.assertEqual(
+            self.lib.fitq_a8_quantize_row(k_cols, 16, x[0].ctypes.data, None, sc.ctypes.data, bs.ctypes.data), -1
+        )
 
     def test_warp_fwht_exact_all_blocks_and_failing_shapes(self) -> None:
         # Exact 32-lane register-only float4 FWHT simulation matching fwht_block128_warp.
@@ -586,6 +1023,9 @@ class FitqTrellisContract(unittest.TestCase):
             SWIGLU_CUH,
             DISPATCH_CUH,
             CACHE_HINTS_CUH,
+            A8_CUH,
+            A8_COMMON_CUH,
+            A8_ORACLE_INC,
             M16_SWEEP_CU,
             QUAD_SWEEP_CU,
         )
@@ -689,6 +1129,7 @@ class FitqTrellisContract(unittest.TestCase):
         self.assertRegex(txt, r'extern\s+"C"\s+cudaError_t\s+fitq_trellis_gemm_swiglu_rot_bf16_cuda_launch\s*\(')
         self.assertRegex(txt, r'extern\s+"C"\s+cudaError_t\s+fitq_trellis_gemm_splitk_cuda_launch\s*\(')
         self.assertRegex(txt, r'extern\s+"C"\s+cudaError_t\s+fitq_trellis_prep_x_rot_cuda_launch\s*\(')
+        self.assertRegex(txt, r'extern\s+"C"\s+cudaError_t\s+fitq_trellis_gemm_a8_cuda_launch\s*\(')
         self.assertRegex(txt, r'extern\s+"C"\s+cudaError_t\s+fitq_trellis_ensure_workspace_cuda_launch\s*\(')
         self.assertIn("cudaGetLastError()", txt)
         report = bench.run_sync_check(ARENA_ROOT)
@@ -716,8 +1157,8 @@ class FitqTrellisContract(unittest.TestCase):
             "#define __forceinline__ inline\n#define __launch_bounds__(...)\n#define __restrict__\n"
             "#define __align__(x)\n"
             "inline void __syncthreads() {}\n"
-            "inline unsigned __shfl_sync(unsigned, unsigned v, int) { return v; }\n"
-            "inline float __shfl_xor_sync(unsigned, float v, int) { return v; }\n"
+            "template <typename T> inline T __shfl_sync(unsigned, T v, int) { return v; }\n"
+            "template <typename T> inline T __shfl_xor_sync(unsigned, T v, int) { return v; }\n"
             "template <typename T> inline T __ldg(const T* p) { return *p; }\n"
             "template <typename T> inline cudaError_t cudaMalloc(T** p, size_t) { *p = nullptr; return cudaSuccess; }\n"
             "inline cudaError_t cudaFree(void*) { return cudaSuccess; }\n"
@@ -744,6 +1185,9 @@ class FitqTrellisContract(unittest.TestCase):
             (tp / "cuda_bf16.h").write_text(bf16_stub, encoding="utf-8")
             disp_src = re.sub(r"<<<[^>]+>>>", "", DISPATCH_CUH.read_text(encoding="utf-8"))
             (tp / "fitq_dispatch.cuh").write_text(disp_src, encoding="utf-8")
+            for hdr in (A8_CUH, A8_COMMON_CUH):
+                stripped = re.sub(r"<<<[^>]+>>>", "", hdr.read_text(encoding="utf-8"))
+                (tp / hdr.name).write_text(stripped, encoding="utf-8")
             src = re.sub(r"<<<[^>]+>>>", "", KERNEL_CU.read_text(encoding="utf-8"))
             syntax_cpp = tp / "champion_syntax.cpp"
             syntax_cpp.write_text(src, encoding="utf-8")
@@ -844,6 +1288,13 @@ class FitqTrellisSm121(unittest.TestCase):
             ctypes.c_void_p, ctypes.c_void_p, ctypes.c_int, ctypes.c_void_p,
         ]
         cls.gpu.fitq_trellis_prep_x_rot_cuda_launch.restype = ctypes.c_int
+        cls.gpu.fitq_trellis_gemm_a8_cuda_launch.argtypes = [
+            ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_float,
+            ctypes.c_int, ctypes.c_int, ctypes.c_int,
+            ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p,
+            ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p,
+        ]
+        cls.gpu.fitq_trellis_gemm_a8_cuda_launch.restype = ctypes.c_int
         cls.gpu.fitq_trellis_ensure_workspace_cuda_launch.argtypes = [
             ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int,
         ]
@@ -858,6 +1309,13 @@ class FitqTrellisSm121(unittest.TestCase):
             ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p,
         ]
         cls.cpu.fitq_trellis_gemm_rot_run.restype = ctypes.c_int
+        cls.cpu.fitq_trellis_gemm_a8_run.argtypes = [
+            ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_float,
+            ctypes.c_int, ctypes.c_int, ctypes.c_int,
+            ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p,
+            ctypes.c_void_p, ctypes.c_void_p,
+        ]
+        cls.cpu.fitq_trellis_gemm_a8_run.restype = ctypes.c_int
 
     @classmethod
     def tearDownClass(cls) -> None:
@@ -1053,6 +1511,217 @@ class FitqTrellisSm121(unittest.TestCase):
         self._run_rot_case(1, 256, 512, 1, MODES[1][6], 128, use_scale=True, use_signs=True, bf16=False)
         elapsed_ms = (time.perf_counter() - start) * 1000.0
         self.assertGreater(elapsed_ms, 0.0)
+
+    def _run_a8_gpu(
+        self,
+        m_rows: int,
+        n_cols: int,
+        k_cols: int,
+        mode: int,
+        unit: float,
+        rot_in: int,
+        rot_out: int,
+        a8_block: int,
+        streams: np.ndarray,
+        s_row: np.ndarray,
+        in_signs: np.ndarray | None,
+        out_signs: np.ndarray | None,
+        x: np.ndarray,
+    ) -> np.ndarray:
+        out_bytes = m_rows * n_cols * 4
+        streams_buf = cuda_harness.DeviceBuf(self.cudart, streams.nbytes)
+        s_row_buf = cuda_harness.DeviceBuf(self.cudart, s_row.nbytes)
+        x_buf = cuda_harness.DeviceBuf(self.cudart, x.nbytes)
+        in_buf = cuda_harness.DeviceBuf(self.cudart, in_signs.nbytes) if in_signs is not None else None
+        out_signs_buf = cuda_harness.DeviceBuf(self.cudart, out_signs.nbytes) if out_signs is not None else None
+        out_buf = cuda_harness.DeviceBuf(self.cudart, out_bytes)
+        try:
+            streams_buf.copy_from_bytes(streams.tobytes())
+            s_row_buf.copy_from_bytes(s_row.tobytes())
+            x_buf.copy_from_bytes(x.tobytes())
+            if in_buf is not None and in_signs is not None:
+                in_buf.copy_from_bytes(in_signs.tobytes())
+            if out_signs_buf is not None and out_signs is not None:
+                out_signs_buf.copy_from_bytes(out_signs.tobytes())
+            rc = self.gpu.fitq_trellis_gemm_a8_cuda_launch(
+                m_rows, n_cols, k_cols, mode, ctypes.c_float(unit), rot_in, rot_out, a8_block,
+                streams_buf.ptr, s_row_buf.ptr,
+                in_buf.ptr if in_buf is not None else None,
+                out_signs_buf.ptr if out_signs_buf is not None else None,
+                x_buf.ptr, out_buf.ptr, None,
+            )
+            self.assertEqual(rc, 0, f"CUDA A8 launch failed: rc={rc}")
+            self.assertEqual(self.cudart.cudaDeviceSynchronize(), 0, "CUDA A8 execution failed")
+            raw = out_buf.copy_to_bytes(out_bytes)
+        finally:
+            out_buf.close()
+            if out_signs_buf is not None:
+                out_signs_buf.close()
+            if in_buf is not None:
+                in_buf.close()
+            x_buf.close()
+            s_row_buf.close()
+            streams_buf.close()
+        return np.frombuffer(raw, dtype=np.float32).reshape(m_rows, n_cols).copy()
+
+    def test_a8_cuda_parity_official_e2e_vectors(self) -> None:
+        m_rows, n_cols, k_cols = E2E_SHAPE
+        x, _x_rot, sign_in, data = _official_e2e_data()
+        for name in ("fq2", "fq2p5", "fq3"):
+            mode, unit, streams, s_row, out_signs = data[name]
+            yrot_ref, _ = _py_a8_reference(
+                m_rows, n_cols, k_cols, mode, unit, 128, 1, 128, streams, s_row, sign_in, None, x
+            )
+            _, y_ref = _py_a8_reference(
+                m_rows, n_cols, k_cols, mode, unit, 128, 128, 128, streams, s_row, sign_in, out_signs, x
+            )
+            yrot_sha, y_sha = E2E_CODE_SHA256[name]
+            with self.subTest(code=name, stage="y_rot_a8"):
+                got_rot = self._run_a8_gpu(
+                    m_rows, n_cols, k_cols, mode, unit, 128, 1, 128,
+                    streams, s_row, sign_in, None, x,
+                )
+                self.assertTrue(np.array_equal(got_rot, yrot_ref))
+                self.assertEqual(_sha256_arr(got_rot), yrot_sha)
+            with self.subTest(code=name, stage="y_a8"):
+                got = self._run_a8_gpu(
+                    m_rows, n_cols, k_cols, mode, unit, 128, 128, 128,
+                    streams, s_row, sign_in, out_signs, x,
+                )
+                self.assertTrue(np.array_equal(got, y_ref))
+                self.assertEqual(_sha256_arr(got), y_sha)
+
+    def test_a8_cuda_parity_boundaries_and_extrema(self) -> None:
+        cases = (
+            ("blocks_one", 1, 16, 16, 128, 2, 32, 128, "random"),
+            ("blocks_two", 0, 128, 128, 128, 3, 48, 256, "random"),
+            ("ragged_k192_n80", 2, 128, 128, 128, 2, 80, 192, "random"),
+            ("odd_48", 1, 16, 16, 128, 2, 48, 48, "random"),
+            ("whole_token", 0, 1, 1, 0, 2, 32, 64, "random"),
+            ("no_rotation", 2, 1, 1, 16, 1, 16, 64, "random"),
+            ("zero_subnormal", 1, 1, 1, 16, 2, 32, 64, "special"),
+            ("rne_extrema", 2, 1, 1, 16, 2, 32, 64, "extrema"),
+        )
+        for idx, (name, mode, rot_in, rot_out, a8_block, m_rows, n_cols, k_cols, xkind) in enumerate(cases):
+            with self.subTest(case=name):
+                rng = np.random.default_rng(30000 + idx * 37 + mode)
+                streams = _det_streams(mode, n_cols, k_cols, 31000 + idx * 19)
+                s_row = rng.uniform(0.02, 0.25, size=n_cols).astype(np.float32)
+                unit = MODES[mode][6]
+                n_words_in = (k_cols + 31) // 32
+                n_words_out = (n_cols + 31) // 32
+                in_signs = rng.integers(0, 1 << 32, size=n_words_in, dtype=np.uint32)
+                out_signs = rng.integers(0, 1 << 32, size=n_words_out, dtype=np.uint32)
+                if k_cols % 32:
+                    in_signs[-1] |= np.uint32((0xFFFFFFFF << (k_cols % 32)) & 0xFFFFFFFF)
+                if n_cols % 32:
+                    out_signs[-1] |= np.uint32((0xFFFFFFFF << (n_cols % 32)) & 0xFFFFFFFF)
+                if rot_in < 2:
+                    in_signs = None
+                if rot_out < 2:
+                    out_signs = None
+
+                if xkind == "random":
+                    x = rng.uniform(-1.5, 1.5, size=(m_rows, k_cols)).astype(np.float32)
+                elif xkind == "special":
+                    x = np.zeros((m_rows, k_cols), dtype=np.float32)
+                    x[:, 16:32] = np.array(
+                        [1e-40, -1e-40, 1e-38, -1e-38, 1e-30, -1e-30, 0.5e-8, -0.5e-8,
+                         2e-9, -2e-9, 1e-12, -1e-12, 3e-20, -3e-20, 0.0, -0.0],
+                        dtype=np.float32,
+                    )
+                    x[:, 32:48] = np.float32(1e-9) * rng.choice(np.array([-1.0, 1.0], dtype=np.float32), size=(m_rows, 16))
+                    x[:, 48:64] = rng.uniform(-1.0, 1.0, size=(m_rows, 16)).astype(np.float32)
+                else:
+                    x = np.zeros((m_rows, k_cols), dtype=np.float32)
+                    ties = np.array(
+                        [127.0, -127.0, 0.5, -0.5, 1.5, -1.5, 2.5, -2.5,
+                         126.5, -126.5, 3.5, -3.5, 0.25, -0.25, 1.0, -1.0],
+                        dtype=np.float32,
+                    )
+                    huge = np.array(
+                        [1e30, -5e29, 2.5e29, -1.25e29, 7e28, -7e28, 1e20, -1e20,
+                         1e10, -1e10, 3e29, -3e29, 0.5e30, -0.5e30, 4e29, -4e29],
+                        dtype=np.float32,
+                    )
+                    tiny_floor = np.array(
+                        [1e-8, -1e-8, 0.5e-8, -0.5e-8, 1e-9, -1e-9, 3e-8, -3e-8,
+                         0.0, -0.0, 1e-12, -1e-12, 5e-9, -5e-9, 2e-8, -2e-8],
+                        dtype=np.float32,
+                    )
+                    subn = np.array(
+                        [1e-40, -1e-40, 1e-38, -1e-38, 1e-45, -1e-45, 0.0, -0.0,
+                         1e-41, -1e-41, 2e-40, -2e-40, 1e-39, -1e-39, 1e-44, -1e-44],
+                        dtype=np.float32,
+                    )
+                    x[0, 0:16] = ties
+                    x[0, 16:32] = huge
+                    x[0, 32:48] = tiny_floor
+                    x[0, 48:64] = subn
+                    if m_rows > 1:
+                        x[1, 0:16] = -ties
+                        x[1, 16:32] = -huge
+                        x[1, 32:48] = subn
+                        x[1, 48:64] = tiny_floor
+
+                got_gpu = self._run_a8_gpu(
+                    m_rows, n_cols, k_cols, mode, unit, rot_in, rot_out, a8_block,
+                    streams, s_row, in_signs, out_signs, x,
+                )
+                cpu_out = np.zeros((m_rows, n_cols), dtype=np.float32)
+                rc = self.cpu.fitq_trellis_gemm_a8_run(
+                    m_rows, n_cols, k_cols, mode, ctypes.c_float(unit), rot_in, rot_out, a8_block,
+                    streams.ctypes.data, s_row.ctypes.data,
+                    in_signs.ctypes.data if in_signs is not None else None,
+                    out_signs.ctypes.data if out_signs is not None else None,
+                    x.ctypes.data, cpu_out.ctypes.data,
+                )
+                self.assertEqual(rc, 0)
+                yrot_ref, y_ref = _py_a8_reference(
+                    m_rows, n_cols, k_cols, mode, unit, rot_in, rot_out, a8_block,
+                    streams, s_row, in_signs, out_signs, x,
+                )
+                want = yrot_ref if rot_out < 2 else y_ref
+                self.assertTrue(np.array_equal(got_gpu, want))
+                self.assertTrue(np.array_equal(got_gpu, cpu_out))
+
+    def test_a8_invalid_arguments_return_error(self) -> None:
+        m_rows, n_cols, k_cols, mode, unit = 1, 32, 32, 1, MODES[1][6]
+        streams = _det_streams(mode, n_cols, k_cols, 39991)
+        s_row = np.ones(n_cols, dtype=np.float32)
+        x = np.ones((m_rows, k_cols), dtype=np.float32)
+        streams_buf = cuda_harness.DeviceBuf(self.cudart, streams.nbytes)
+        s_row_buf = cuda_harness.DeviceBuf(self.cudart, s_row.nbytes)
+        x_buf = cuda_harness.DeviceBuf(self.cudart, x.nbytes)
+        out_buf = cuda_harness.DeviceBuf(self.cudart, m_rows * n_cols * 4)
+        try:
+            streams_buf.copy_from_bytes(streams.tobytes())
+            s_row_buf.copy_from_bytes(s_row.tobytes())
+            x_buf.copy_from_bytes(x.tobytes())
+            for bad_a8 in (8, 12, 24, 96, -16):
+                with self.subTest(bad_a8=bad_a8):
+                    rc = self.gpu.fitq_trellis_gemm_a8_cuda_launch(
+                        m_rows, n_cols, k_cols, mode, ctypes.c_float(unit), 16, 16, bad_a8,
+                        streams_buf.ptr, s_row_buf.ptr, None, None, x_buf.ptr, out_buf.ptr, None,
+                    )
+                    self.assertEqual(rc, 1, f"expected cudaErrorInvalidValue, got {rc}")
+            for bad_rot in (0, -16, 96, 256):
+                with self.subTest(bad_rot=bad_rot):
+                    rc = self.gpu.fitq_trellis_gemm_a8_cuda_launch(
+                        m_rows, n_cols, k_cols, mode, ctypes.c_float(unit), bad_rot, 16, 16,
+                        streams_buf.ptr, s_row_buf.ptr, None, None, x_buf.ptr, out_buf.ptr, None,
+                    )
+                    self.assertEqual(rc, 1)
+                    rc = self.gpu.fitq_trellis_gemm_a8_cuda_launch(
+                        m_rows, n_cols, k_cols, mode, ctypes.c_float(unit), 16, bad_rot, 16,
+                        streams_buf.ptr, s_row_buf.ptr, None, None, x_buf.ptr, out_buf.ptr, None,
+                    )
+                    self.assertEqual(rc, 1)
+        finally:
+            out_buf.close()
+            x_buf.close()
+            s_row_buf.close()
+            streams_buf.close()
 
     def test_splitk_parity_all_modes(self) -> None:
         tol = SPEC["tolerances"]

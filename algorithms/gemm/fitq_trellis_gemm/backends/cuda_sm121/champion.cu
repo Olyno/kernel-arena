@@ -6,6 +6,7 @@
 // capture or steady-state execution to prevent cudaMalloc/cudaFree during capture.
 
 #include "fitq_dispatch.cuh"
+#include "fitq_a8.cuh"
 
 namespace {
 
@@ -367,4 +368,13 @@ extern "C" cudaError_t fitq_trellis_prep_x_rot_cuda_launch(
         part = g_fitq_ws;
     }
     return fitq2::fitq_launch_prep_x_rot(M, K, eff_block, in_scale, signs, x, x_h, sum_x, part, use_tiled != 0, stream);
+}
+
+extern "C" cudaError_t fitq_trellis_gemm_a8_cuda_launch(
+    const int M, const int N, const int K, const int mode, const float unit,
+    const int rot_in, const int rot_out, const int a8_block_size,
+    const int32_t* streams, const float* s_row, const uint32_t* in_signs, const uint32_t* out_signs,
+    const float* x, float* out, cudaStream_t stream
+) {
+    return fitq2::fitq_a8_launch(M, N, K, mode, unit, rot_in, rot_out, a8_block_size, streams, s_row, in_signs, out_signs, x, out, stream);
 }
