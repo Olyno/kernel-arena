@@ -1,0 +1,68 @@
+{
+  "id": "kv8_affine",
+  "category": "quantization",
+  "title": "8.5-bit Affine KV8 Cache Quantization & Dequantization",
+  "priority": "sm121_priority",
+  "summary": "Group-64 8.5-bit affine KV-cache quantize/dequantize roundtrip (68 B per 64 values = 8.5 bpw) with half2(lo, scale) metadata, scalar I2F baseline (mode 0), and bit-exact UseStepU32/0x4B000000 zero-I2F magic decode plus hoisted affine-group scoring (mode 1). Independent implementation with MIT ROCm/plasm KV8/affine metadata provenance.",
+  "shapes": {
+    "target": {
+      "rows": 4096,
+      "head_dim": 128,
+      "mode": 1
+    },
+    "verify": {
+      "rows": 8,
+      "head_dim": 64,
+      "mode": 0
+    }
+  },
+  "seed": 4729,
+  "bytes_moved_target": 4194304,
+  "tolerances": {
+    "max_abs_err": 0.05,
+    "rel_l2": 0.01
+  },
+  "metric_unit": "GB/s",
+  "c_abi": {
+    "symbol": "kv8_affine_run",
+    "cuda_symbol": "kv8_affine_cuda_launch",
+    "workspace": {
+      "bytes": "rows*head_dim + rows*head_dim/16",
+      "alignment": 256
+    },
+    "args": [
+      {
+        "name": "rows",
+        "type": "int"
+      },
+      {
+        "name": "head_dim",
+        "type": "int"
+      },
+      {
+        "name": "mode",
+        "type": "int"
+      },
+      {
+        "name": "k_src",
+        "type": "float*",
+        "len_expr": "rows*head_dim",
+        "init": {
+          "kind": "uniform",
+          "low": -1.5,
+          "high": 1.5
+        }
+      },
+      {
+        "name": "out",
+        "type": "float*",
+        "role": "output",
+        "len_expr": "rows*head_dim"
+      }
+    ]
+  },
+  "target_backends": [
+    "cuda_sm121",
+    "cpu"
+  ]
+}

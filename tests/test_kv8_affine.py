@@ -1,8 +1,9 @@
-"""Test suite for kv/kv8_affine (8.5-bit affine KV8, UseStepU32/0x4B000000, tanh.approx SwiGLU)."""
+"""Test suite for quantization/kv8_affine (8.5-bit affine KV8, mode-1 zero-I2F magic, SwiGLU)."""
 
 from __future__ import annotations
 
 import ctypes
+import json
 import os
 import re
 import shutil
@@ -16,12 +17,17 @@ import numpy as np
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+sys.path.insert(0, str(ROOT / "scripts"))
 from _cuda_harness import DeviceBuf, find_nvcc, has_sm121_gpu, load_cudart  # noqa: E402
+import bench  # noqa: E402
 
-SUB_DIR = ROOT / "submissions" / "kv" / "kv8_affine" / "cuda_sm121" / "kv8_affine_opt"
-HEADER_H = SUB_DIR / "kv8_affine_opt.h"
-OPS_CUH = SUB_DIR / "kv8_affine_opt.cuh"
-CUDA_CU = SUB_DIR / "challenger.cu"
+ALGO_DIR = ROOT / "algorithms" / "quantization" / "kv8_affine"
+CPU_C = ALGO_DIR / "backends" / "cpu" / "champion.c"
+CUDA_DIR = ALGO_DIR / "backends" / "cuda_sm121"
+HEADER_H = CUDA_DIR / "kv8_affine_opt.h"
+OPS_CUH = CUDA_DIR / "kv8_affine_opt.cuh"
+CUDA_CU = CUDA_DIR / "champion.cu"
+SPEC = json.loads((ALGO_DIR / "spec.json").read_text(encoding="utf-8"))
 _MAX_LOC = 380
 _MODEL_RE = re.compile(
     r"\b("
@@ -34,9 +40,10 @@ _MODEL_RE = re.compile(
 def ref_kv8_quant_dequant(x: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     rows, dim = x.shape
     g = x.reshape(rows, dim // 64, 64).astype(np.float32)
-    lo = np.min(g, axis=-1).astype(np.float16)
+    lo_raw = np.min(g, axis=-1).astype(np.float32)
     hi = np.max(g, axis=-1).astype(np.float32)
-    scale = np.where(hi > lo.astype(np.float32), (hi - lo.astype(np.float32)) / 255.0, 0.0).astype(np.float16)
+    lo = lo_raw.astype(np.float16)
+    scale = np.where(hi > lo_raw, (hi - lo_raw) / 255.0, 0.0).astype(np.float16)
     lo_f = lo.astype(np.float32)[..., None]
     sc_f = scale.astype(np.float32)[..., None]
     inv = np.where(sc_f > 0.0, 1.0 / sc_f, 0.0)
@@ -91,11 +98,15 @@ def _time_gpu(cudart: ctypes.CDLL, fn, warmup: int = 20, iters: int = 200) -> fl
 
 
 class TestKv8AffineStatic(unittest.TestCase):
-    def test_loc_hygiene_and_header(self) -> None:
-        for path in (HEADER_H, OPS_CUH, CUDA_CU):
+    def test_loc_hygiene_header_and_provenance(self) -> None:
+        for path in (HEADER_H, OPS_CUH, CUDA_CU, CPU_C):
             text = path.read_text(encoding="utf-8")
             self.assertLessEqual(len(text.splitlines()), _MAX_LOC, f"{path.name} > {_MAX_LOC}")
             self.assertIsNone(_MODEL_RE.search(text), f"model name in {path.name}")
+        for path in (HEADER_H, OPS_CUH, CUDA_CU, CPU_C):
+            text = path.read_text(encoding="utf-8")
+            self.assertIn("SPDX-License-Identifier: Apache-2.0", text)
+            self.assertIn("ROCm/plasm", text)
         gcc = shutil.which("gcc")
         if gcc is not None:
             proc = subprocess.run(
@@ -104,8 +115,64 @@ class TestKv8AffineStatic(unittest.TestCase):
             )
             self.assertEqual(proc.returncode, 0, proc.stderr)
 
+    def test_spec_metadata_registration_and_lineage(self) -> None:
+        self.assertEqual(SPEC["id"], "kv8_affine")
+        self.assertEqual(SPEC["category"], "quantization")
+        self.assertEqual(SPEC["priority"], "sm121_priority")
+        self.assertEqual(SPEC["target_backends"], ["cuda_sm121", "cpu"])
+        summary = SPEC["summary"]
+        self.assertIn("8.5 bpw", summary)
+        self.assertIn("MIT", summary)
+        self.assertIn("ROCm/plasm", summary)
+        self.assertNotIn("Ult", summary)
+        self.assertLessEqual(SPEC["tolerances"]["max_abs_err"], 0.1)
+        abi = SPEC["c_abi"]
+        self.assertEqual(abi["symbol"], "kv8_affine_run")
+        self.assertEqual(abi["cuda_symbol"], "kv8_affine_cuda_launch")
+        self.assertEqual([a["name"] for a in abi["args"]], ["rows", "head_dim", "mode", "k_src", "out"])
+        for shape_key in ("target", "verify"):
+            shape = SPEC["shapes"][shape_key]
+            for name in ("rows", "head_dim", "mode"):
+                self.assertIn(name, shape)
+            self.assertEqual(shape["head_dim"] % 64, 0)
+        self.assertEqual(bench.logical_bytes_moved(SPEC), SPEC["bytes_moved_target"])
+        self.assertEqual(SPEC["bytes_moved_target"], 2 * 4096 * 128 * 4)
+        self.assertEqual(
+            bench.cuda_workspace_requirement(SPEC, SPEC["shapes"]["target"]),
+            {"declared": 1, "bytes": 4096 * 128 + 4096 * 128 // 16, "alignment": 256},
+        )
+        algos = {e["algo"]: e for e in bench.discover_algorithms(ROOT)}
+        self.assertIn("quantization/kv8_affine", algos)
+        self.assertEqual(
+            bench.resolve_cuda_launch_symbol(CUDA_CU, SPEC, "kv8_affine"), "kv8_affine_cuda_launch"
+        )
+
+    def test_source_contract_metadata_prefetch_hoist(self) -> None:
+        cu = CUDA_CU.read_text(encoding="utf-8")
+        cuh = OPS_CUH.read_text(encoding="utf-8")
+        self.assertRegex(
+            cu,
+            r'extern\s+"C"\s+void\s+kv8_affine_cuda_launch\s*\([^)]*void\* ws[^)]*'
+            r'unsigned long long ws_bytes[^)]*cudaStream_t stream',
+        )
+        self.assertIn("pack_meta_h2", cuh)
+        self.assertIn("unpack_meta_h2", cuh)
+        self.assertIn("0x4B000000u", cuh)
+        # Hoisted affine metadata: unpack group meta once, then apply scale*lo to
+        # the warp dot/sum outside the lane<16 prefetch block.
+        sc = cu[cu.index("kv8_scores_magic_u32_k"):]
+        sc = sc[: sc.index("\n}\n")]
+        self.assertLess(sc.index("unpack_meta_h2(__ldg(row_m + g))"), sc.index("if (lane < 16)"))
+        self.assertLess(sc.index("__ldg(row_u32 + step)"), sc.index("dot_q = fmaf"))
+        self.assertLess(sc.index("__ldg(q4_ptr + step)"), sc.index("dot_q = fmaf"))
+        self.assertIn("fmaf(meta.y, dot_q, fmaf(meta.x, sum_q, acc))", sc)
+        # Optimized dequant prefetches the packed u32 before the magic decode chain.
+        dq = cu[cu.index("kv8_dequant_magic_u32_k"):]
+        dq = dq[: dq.index("\n}\n")]
+        self.assertLess(dq.index("const uint32_t packed = __ldg("), dq.index("out4.x = fmaf"))
+        self.assertIn("u8_to_f32_magic(packed)", dq)
+
     def test_magic_u8_bit_exact_and_bpw(self) -> None:
-        # Prove 0x4B000000 | q - 8388608.0f is bit-exact for all 256 bytes.
         q = np.arange(256, dtype=np.uint32)
         magic = (np.uint32(0x4B000000) | q).view(np.float32) - np.float32(8388608.0)
         np.testing.assert_array_equal(magic, q.astype(np.float32))
@@ -119,6 +186,68 @@ class TestKv8AffineStatic(unittest.TestCase):
         self.assertLess(err, 0.1)
 
 
+class TestKv8AffineCpuOracle(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls) -> None:
+        gcc = os.environ.get("CC") or shutil.which("gcc") or shutil.which("clang")
+        if gcc is None:
+            raise unittest.SkipTest("no C compiler available")
+        cls._tmp = tempfile.TemporaryDirectory()
+        so = Path(cls._tmp.name) / "kv8_cpu.so"
+        proc = subprocess.run(
+            [gcc, "-std=c99", "-O2", "-shared", "-fPIC", "-Wall", "-Wextra", "-Werror",
+             str(CPU_C), "-lm", "-o", str(so)],
+            capture_output=True, text=True, check=False,
+        )
+        if proc.returncode != 0:
+            raise AssertionError(proc.stderr)
+        cls.lib = ctypes.CDLL(str(so))
+        cls.fn = cls.lib.kv8_affine_run
+        cls.fn.argtypes = [ctypes.c_int, ctypes.c_int, ctypes.c_int,
+                           ctypes.POINTER(ctypes.c_float), ctypes.POINTER(ctypes.c_float)]
+        cls.fn.restype = None
+
+    @classmethod
+    def tearDownClass(cls) -> None:
+        if hasattr(cls, "_tmp"):
+            cls._tmp.cleanup()
+
+    def _run(self, x: np.ndarray, mode: int) -> np.ndarray:
+        x = np.ascontiguousarray(x, dtype=np.float32)
+        out = np.empty_like(x)
+        self.fn(x.shape[0], x.shape[1], mode,
+                x.ctypes.data_as(ctypes.POINTER(ctypes.c_float)),
+                out.ctypes.data_as(ctypes.POINTER(ctypes.c_float)))
+        return out
+
+    def test_oracle_odd_shapes_modes_bpw_and_tolerance(self) -> None:
+        rng = np.random.default_rng(123)
+        for rows, head_dim in ((1, 64), (3, 64), (7, 192), (17, 256), (65, 192)):
+            x = rng.uniform(-1.5, 1.5, (rows, head_dim)).astype(np.float32)
+            out0 = self._run(x, 0)
+            out1 = self._run(x, 1)
+            np.testing.assert_array_equal(out0, out1)
+            codes, meta, ref_deq = ref_kv8_quant_dequant(x)
+            bpw = (codes.nbytes + meta.nbytes) * 8.0 / float(x.size)
+            self.assertAlmostEqual(bpw, 8.5, places=6)
+            self.assertLess(float(np.max(np.abs(out1 - ref_deq))), 1e-4)
+            self.assertLess(float(np.max(np.abs(out1 - x))), 0.1)
+            self.assertTrue(np.all(np.isfinite(out1)))
+
+    def test_oracle_constant_and_full_range_groups(self) -> None:
+        x = np.zeros((3, 128), dtype=np.float32)
+        x[0, :64] = 0.25
+        x[0, 64:] = 0.0
+        x[1, 0] = -1.5
+        x[1, 63] = 1.5
+        x[2] = np.linspace(-1.5, 1.5, 128, dtype=np.float32)
+        out = self._run(x, 1)
+        self.assertTrue(np.all(np.isfinite(out)))
+        self.assertLess(float(np.max(np.abs(out - x))), 0.1)
+        np.testing.assert_allclose(out[0, :64], 0.25, atol=1e-3)
+        np.testing.assert_array_equal(out[0, 64:], 0.0)
+
+
 class TestKv8AffineCuda(unittest.TestCase):
     @classmethod
     def setUpClass(cls) -> None:
@@ -129,7 +258,7 @@ class TestKv8AffineCuda(unittest.TestCase):
                 raise AssertionError("ARENA_STRICT_PTX=1 requires nvcc and SM121a GPU")
             cls.skipTest(cls, "SM121a GPU / nvcc unavailable locally")
         cls._tmp = tempfile.TemporaryDirectory()
-        cls.so = Path(cls._tmp.name) / "libkv8_affine_opt.so"
+        cls.so = Path(cls._tmp.name) / "libkv8_affine.so"
         proc = subprocess.run(
             [cls.nvcc, "-O3", "-arch=sm_121a", "-std=c++17", "--shared",
              "-Xcompiler", "-fPIC,-Wall,-Wextra,-Werror", "-Xptxas", "-v,-warn-spills",
@@ -143,6 +272,9 @@ class TestKv8AffineCuda(unittest.TestCase):
         cls.cudart = load_cudart()
         _bind_events(cls.cudart)
 
+        cls.abi_fn = cls.lib.kv8_affine_cuda_launch
+        cls.abi_fn.argtypes = [ctypes.c_int] * 3 + [ctypes.c_void_p] * 3 + [ctypes.c_ulonglong, ctypes.c_void_p]
+        cls.abi_fn.restype = None
         cls.q_fn = cls.lib.kv8_affine_quant_launch
         cls.q_fn.argtypes = [ctypes.c_int, ctypes.c_int] + [ctypes.c_void_p] * 4
         cls.q_fn.restype = ctypes.c_int
@@ -173,6 +305,59 @@ class TestKv8AffineCuda(unittest.TestCase):
             print(f"PTXAS_CLEAN=1 ODD_UR_DESCRIPTOR_COUNT={odd}")
             self.assertEqual(odd, 0)
 
+    def test_arena_abi_parity_modes_and_odd_shapes(self) -> None:
+        rng = np.random.default_rng(99)
+        for rows, head_dim in ((1, 64), (3, 192), (7, 64), (17, 256), (65, 128)):
+            x = rng.uniform(-1.5, 1.5, (rows, head_dim)).astype(np.float32)
+            _, _, ref_deq = ref_kv8_quant_dequant(x)
+            need = rows * head_dim + rows * (head_dim // 64) * 4
+            d_src = _alloc(self.cudart, x)
+            d_out = [DeviceBuf(self.cudart, rows * head_dim * 4) for _ in range(2)]
+            d_ws = DeviceBuf(self.cudart, need)
+            try:
+                self.abi_fn(rows, head_dim, 0, d_src.ptr, d_out[0].ptr, d_ws.ptr, need, None)
+                self.abi_fn(rows, head_dim, 1, d_src.ptr, d_out[1].ptr, d_ws.ptr, need, None)
+                self.cudart.cudaDeviceSynchronize()
+                o0 = _read(d_out[0], np.float32).reshape(rows, head_dim)
+                o1 = _read(d_out[1], np.float32).reshape(rows, head_dim)
+                np.testing.assert_array_equal(o1, o0)
+                self.assertLess(float(np.max(np.abs(o1 - ref_deq))), 1e-4)
+                self.assertLess(float(np.max(np.abs(o1 - x))), 0.1)
+                print(f"KV8_ARENA rows={rows} d={head_dim} mode0==mode1 bit-exact max_err={float(np.max(np.abs(o1 - x))):.4e}")
+            finally:
+                d_src.close()
+                d_ws.close()
+                for buf in d_out:
+                    buf.close()
+
+    def test_scores_hoisted_metadata_odd_shapes(self) -> None:
+        rng = np.random.default_rng(17)
+        for seq_len, head_dim in ((1, 64), (5, 192), (33, 320)):
+            k_src = rng.standard_normal((seq_len, head_dim), dtype=np.float32) * np.float32(1.5)
+            q_vec = rng.standard_normal((head_dim,), dtype=np.float32) * np.float32(0.5)
+            _, _, ref_deq = ref_kv8_quant_dequant(k_src)
+            ref_scores = ref_deq @ q_vec
+            d_src = _alloc(self.cudart, k_src)
+            d_q = _alloc(self.cudart, q_vec)
+            d_codes = DeviceBuf(self.cudart, seq_len * head_dim)
+            d_meta = DeviceBuf(self.cudart, seq_len * (head_dim // 64) * 4)
+            d_sc = [DeviceBuf(self.cudart, seq_len * 4) for _ in range(2)]
+            try:
+                self.assertEqual(self.q_fn(seq_len, head_dim, d_src.ptr, d_codes.ptr, d_meta.ptr, None), 0)
+                for mode in (0, 1):
+                    self.assertEqual(
+                        self.sc_fn(seq_len, head_dim, mode, d_q.ptr, d_codes.ptr, d_meta.ptr, d_sc[mode].ptr, None), 0
+                    )
+                self.cudart.cudaDeviceSynchronize()
+                sc0 = _read(d_sc[0], np.float32)
+                sc1 = _read(d_sc[1], np.float32)
+                self.assertLess(float(np.max(np.abs(sc1 - sc0))), 1e-3)
+                self.assertLess(float(np.max(np.abs(sc1 - (ref_deq @ q_vec)))), 1e-2)
+                self.assertLess(float(np.max(np.abs(sc1 - ref_scores))), 0.2)
+            finally:
+                for buf in (d_src, d_q, d_codes, d_meta, *d_sc):
+                    buf.close()
+
     def test_kv8_parity_and_bench(self) -> None:
         rng = np.random.default_rng(42)
         seq_len, head_dim = 4096, 128
@@ -202,7 +387,6 @@ class TestKv8AffineCuda(unittest.TestCase):
             sc0 = _read(d_sc0, np.float32)
             sc1 = _read(d_sc1, np.float32)
 
-            # Magic zero-I2F dequant must be BIT-EXACT against scalar I2F baseline.
             np.testing.assert_array_equal(deq1, deq0)
             dq_err = float(np.max(np.abs(deq1 - k_src)))
             sc_diff = float(np.max(np.abs(sc1 - sc0)))

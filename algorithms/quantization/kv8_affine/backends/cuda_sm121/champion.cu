@@ -1,5 +1,10 @@
-// SM121a 8.5-bit affine KV8 cache (group=64, 68 B/group) with UseStepU32 +
-// 0x4B000000 zero-I2F decode and hardware tanh.approx.f32 SwiGLU micro-opts.
+// SPDX-License-Identifier: Apache-2.0
+// SM121a champion for quantization/kv8_affine: 8.5-bit affine KV8 cache
+// (group=64, 68 B/group = 8.5 bpw) with half2(lo, scale) metadata, scalar I2F
+// baseline (mode 0), UseStepU32/0x4B000000 zero-I2F magic decode and hoisted
+// affine-group scoring (mode 1), plus tanh.approx.f32 SwiGLU micro-opt.
+// Provenance: independent implementation; KV8/affine metadata lineage is MIT
+// ROCm/plasm (no code from unlicensed sources).
 #include "kv8_affine_opt.h"
 #include "kv8_affine_opt.cuh"
 
@@ -231,4 +236,23 @@ extern "C" int swiglu_opt_launch(
 		kv8_opt::swiglu_vec4_k<true><<<blocks, 256, 0, st>>>(count4, g4, u4, o4);
 	}
 	return (cudaGetLastError() == cudaSuccess) ? 0 : 1;
+}
+
+// Arena ABI: quantize to packed 8.5-bit groups inside caller-owned workspace
+// (codes then half2 group metadata), then dequantize with mode 0 scalar I2F or
+// mode 1 UseStepU32/0x4B000000 zero-I2F magic. Both modes are bit-exact.
+extern "C" void kv8_affine_cuda_launch(
+	int rows, int head_dim, int mode, const float* k_src, float* out,
+	void* ws, unsigned long long ws_bytes, cudaStream_t stream
+) {
+	if (rows < 1 || head_dim < KV8_GROUP_SIZE || (head_dim & 63) != 0 || !k_src || !out || !ws) return;
+	const unsigned long long codes_bytes =
+		static_cast<unsigned long long>(rows) * static_cast<unsigned long long>(head_dim);
+	const unsigned long long meta_bytes =
+		static_cast<unsigned long long>(rows) * static_cast<unsigned long long>(head_dim / KV8_GROUP_SIZE) * 4ull;
+	if (ws_bytes < codes_bytes + meta_bytes || (reinterpret_cast<uintptr_t>(ws) & 255u) != 0u) return;
+	uint8_t* codes = static_cast<uint8_t*>(ws);
+	uint32_t* meta_h2 = reinterpret_cast<uint32_t*>(codes + codes_bytes);
+	if (kv8_affine_quant_launch(rows, head_dim, k_src, codes, meta_h2, stream) != 0) return;
+	(void)kv8_affine_dequant_launch(rows, head_dim, mode, codes, meta_h2, out, stream);
 }

@@ -1,5 +1,8 @@
-/* kv8_affine_opt.cuh — internal device primitives for 8.5-bit affine KV8
- * (UseStepU32 + 0x4B000000 zero-I2F magic) and tanh.approx.f32 SwiGLU. */
+/* SPDX-License-Identifier: Apache-2.0
+ * kv8_affine_opt.cuh — internal device primitives for 8.5-bit affine KV8
+ * (UseStepU32 + 0x4B000000 zero-I2F magic) and tanh.approx.f32 SwiGLU.
+ * Provenance: independent implementation; KV8/affine metadata lineage is MIT
+ * ROCm/plasm. */
 #ifndef KV8_AFFINE_OPT_CUH
 #define KV8_AFFINE_OPT_CUH
 

@@ -1,5 +1,8 @@
-/* kv8_affine_opt.h — C ABI for 8.5-bit affine KV8 cache (group=64) with
- * UseStepU32 / 0x4B000000 zero-I2F decode and tanh.approx.f32 SwiGLU kernels. */
+/* SPDX-License-Identifier: Apache-2.0
+ * kv8_affine_opt.h — C ABI for 8.5-bit affine KV8 cache (group=64, 68 B/group)
+ * with UseStepU32 / 0x4B000000 zero-I2F decode and tanh.approx.f32 SwiGLU
+ * kernels. Provenance: independent implementation; KV8/affine metadata lineage
+ * is MIT ROCm/plasm. */
 #ifndef KV8_AFFINE_OPT_H
 #define KV8_AFFINE_OPT_H
 
